@@ -174,6 +174,8 @@ pub(crate) fn initialize(open_window: bool) -> (App, Task<Message>) {
                 include_web: preferences.shuffle_include_web,
             },
             playlist_migration_completed: preferences.playlist_migration_completed,
+            live_update_in_flight: false,
+            live_update_dirty: false,
         },
         Task::batch({
             let mut tasks = vec![

@@ -22,9 +22,9 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use we_core::{
     install_layout::{expand_tilde, resolve_renderer_library},
-    wallpaper::{wallpaper_type_from_source, WallpaperType},
+    wallpaper::{settings::WallpaperFillMode, wallpaper_type_from_source, WallpaperType},
 };
-use we_renderer::{FillMode, Frame, RenderConfig, Source};
+use we_renderer::{FillMode, Frame, RenderConfig, RuntimeSettings, Source};
 
 use crate::{
     backend::{
@@ -75,12 +75,48 @@ fn frame_interval(fps: u32) -> Duration {
     Duration::from_secs_f64(1.0 / fps.max(1) as f64)
 }
 
-fn renderer_fill_mode(value: we_core::wallpaper::settings::WallpaperFillMode) -> FillMode {
+fn renderer_fill_mode(value: WallpaperFillMode) -> FillMode {
     match value {
-        we_core::wallpaper::settings::WallpaperFillMode::Cover => FillMode::Cover,
-        we_core::wallpaper::settings::WallpaperFillMode::Fit => FillMode::Fit,
-        we_core::wallpaper::settings::WallpaperFillMode::Stretch => FillMode::Stretch,
-        we_core::wallpaper::settings::WallpaperFillMode::Center => FillMode::Center,
+        WallpaperFillMode::Cover => FillMode::Cover,
+        WallpaperFillMode::Fit => FillMode::Fit,
+        WallpaperFillMode::Stretch => FillMode::Stretch,
+        WallpaperFillMode::Center => FillMode::Center,
+    }
+}
+
+fn extract_user_properties_json(options_json: Option<&str>) -> Option<String> {
+    let raw = options_json?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let properties = value.get("scene")?.get("userProperties")?;
+    properties.is_object().then(|| properties.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn diff_live_runtime_settings(
+    wallpaper_type: WallpaperType,
+    current_fps: u32,
+    next_fps: u32,
+    current_speed: f32,
+    next_speed: f32,
+    current_volume: f32,
+    next_volume: f32,
+    current_muted: bool,
+    next_muted: bool,
+    current_fill_mode: WallpaperFillMode,
+    next_fill_mode: WallpaperFillMode,
+) -> RuntimeSettings {
+    RuntimeSettings {
+        fps: (next_fps != current_fps).then_some(next_fps.max(1) as i32),
+        speed: (wallpaper_type != WallpaperType::Web
+            && (next_speed - current_speed).abs() > f32::EPSILON)
+            .then_some(next_speed),
+        volume: ((next_volume - current_volume).abs() > f32::EPSILON).then_some(next_volume),
+        muted: (next_muted != current_muted).then_some(next_muted),
+        fill_mode: (wallpaper_type == WallpaperType::Scene && next_fill_mode != current_fill_mode)
+            .then(|| renderer_fill_mode(next_fill_mode)),
     }
 }
 
@@ -611,7 +647,13 @@ pub(crate) fn run_output_with_role(
 
     let mut last_acquire_status: i32 = 1;
     let mut last_log = std::time::Instant::now();
-    let initial_fps = cfg.renderer.fps.min(initial_fps_cap.unwrap_or(cfg.renderer.fps)).max(1);
+    let mut configured_fps = cfg.renderer.fps.max(1);
+    let mut applied_speed = cfg.renderer.speed;
+    let mut applied_volume = cfg.renderer.volume;
+    let mut applied_fill_mode = cfg.renderer.fill_mode;
+    let mut applied_user_properties =
+        extract_user_properties_json(cfg.renderer.options_json.as_deref());
+    let initial_fps = configured_fps.min(initial_fps_cap.unwrap_or(configured_fps)).max(1);
     let mut render_interval = frame_interval(initial_fps);
     let mut next_tick_at = Instant::now();
 
@@ -663,6 +705,84 @@ pub(crate) fn run_output_with_role(
                     status_sink(state.snapshot());
                     return Ok(exit);
                 }
+                ControlCommand::LiveUpdate => {
+                    let next_cfg = match ctx.desired_cfg.lock() {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => {
+                            let exit = exit_runtime_loop(
+                                &conn,
+                                &mut state,
+                                RuntimeLoopExit::Reconfigure,
+                                "LiveUpdateFallback",
+                            )?;
+                            status_sink(state.snapshot());
+                            return Ok(exit);
+                        }
+                    };
+                    let next_fps = next_cfg.renderer.fps.max(1);
+                    let next_configured_muted =
+                        next_cfg.renderer.muted || next_cfg.renderer.suppress_audio;
+                    let next_desired_muted = next_configured_muted || state.rule_muted;
+                    let settings = diff_live_runtime_settings(
+                        state.wallpaper_type,
+                        configured_fps,
+                        next_fps,
+                        applied_speed,
+                        next_cfg.renderer.speed,
+                        applied_volume,
+                        next_cfg.renderer.volume,
+                        state.applied_muted,
+                        next_desired_muted,
+                        applied_fill_mode,
+                        next_cfg.renderer.fill_mode,
+                    );
+                    let next_user_properties =
+                        extract_user_properties_json(next_cfg.renderer.options_json.as_deref());
+                    let apply_result = (|| -> Result<()> {
+                        if let Some(session) = state.session.as_mut() {
+                            session.apply_runtime_settings(settings)?;
+                            if state.wallpaper_type == WallpaperType::Scene
+                                && next_user_properties != applied_user_properties
+                            {
+                                let payload = next_user_properties.as_deref().unwrap_or("{}");
+                                session.set_user_properties_json(payload)?;
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if let Err(error) = apply_result {
+                        warn!(
+                            output = %state.output_name,
+                            %error,
+                            "live runtime update failed; falling back to reconfigure"
+                        );
+                        let exit = exit_runtime_loop(
+                            &conn,
+                            &mut state,
+                            RuntimeLoopExit::Reconfigure,
+                            "LiveUpdateFallback",
+                        )?;
+                        status_sink(state.snapshot());
+                        return Ok(exit);
+                    }
+                    configured_fps = next_fps;
+                    applied_speed = next_cfg.renderer.speed;
+                    applied_volume = next_cfg.renderer.volume;
+                    applied_fill_mode = next_cfg.renderer.fill_mode;
+                    applied_user_properties = next_user_properties;
+                    state.configured_muted = next_configured_muted;
+                    state.applied_muted = next_desired_muted;
+                    state.refresh_renderer_diagnostics();
+                    status_sink(state.snapshot());
+                    info!(
+                        output = %state.output_name,
+                        fps = configured_fps,
+                        speed = applied_speed,
+                        volume = applied_volume,
+                        muted = state.applied_muted,
+                        "applied live runtime settings without session restart"
+                    );
+                }
                 // Handled globally in the IPC layer; a worker is never the
                 // target of a manual mute.
                 ControlCommand::Mute | ControlCommand::Unmute => {}
@@ -670,8 +790,7 @@ pub(crate) fn run_output_with_role(
         }
 
         let adaptive_fps_cap = apply_host_integrations(&mut state, &host_integrations);
-        let effective_fps =
-            cfg.renderer.fps.min(adaptive_fps_cap.unwrap_or(cfg.renderer.fps)).max(1);
+        let effective_fps = configured_fps.min(adaptive_fps_cap.unwrap_or(configured_fps)).max(1);
         let updated_interval = frame_interval(effective_fps);
         if updated_interval != render_interval {
             render_interval = updated_interval;
@@ -998,5 +1117,56 @@ mod tests {
         state.running = true;
         assert_eq!(poll_frame_ready(&state), 1);
         assert_eq!(poll_timeout(now, now + Duration::from_millis(20), &state), 20);
+    }
+
+    #[test]
+    fn live_runtime_settings_diff_only_includes_supported_changed_fields() {
+        let diff = super::diff_live_runtime_settings(
+            super::WallpaperType::Scene,
+            60,
+            30,
+            1.0,
+            1.5,
+            1.0,
+            0.5,
+            false,
+            true,
+            super::WallpaperFillMode::Cover,
+            super::WallpaperFillMode::Fit,
+        );
+        assert_eq!(diff.fps, Some(30));
+        assert_eq!(diff.speed, Some(1.5));
+        assert_eq!(diff.volume, Some(0.5));
+        assert_eq!(diff.muted, Some(true));
+        assert_eq!(diff.fill_mode, Some(super::FillMode::Fit));
+
+        let web_diff = super::diff_live_runtime_settings(
+            super::WallpaperType::Web,
+            60,
+            60,
+            1.0,
+            2.0,
+            1.0,
+            1.0,
+            false,
+            false,
+            super::WallpaperFillMode::Cover,
+            super::WallpaperFillMode::Stretch,
+        );
+        assert_eq!(web_diff.fps, None);
+        assert_eq!(web_diff.speed, None);
+        assert_eq!(web_diff.fill_mode, None);
+    }
+
+    #[test]
+    fn extract_user_properties_json_reads_scene_object() {
+        assert_eq!(
+            super::extract_user_properties_json(Some(
+                r#"{"version":1,"scene":{"userProperties":{"bloom":true}}}"#
+            )),
+            Some(r#"{"bloom":true}"#.to_string())
+        );
+        assert_eq!(super::extract_user_properties_json(Some(r#"{"version":1}"#)), None);
+        assert_eq!(super::extract_user_properties_json(None), None);
     }
 }

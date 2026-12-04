@@ -1104,6 +1104,7 @@ fn handle_runtime_control_command(
         ControlCommand::Reload => Ok(false),
         ControlCommand::Stop => Ok(false),
         ControlCommand::Reconfigure => Ok(false),
+        ControlCommand::LiveUpdate => Ok(false),
     }
 }
 

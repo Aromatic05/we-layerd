@@ -11,7 +11,11 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 use tracing::{info, warn};
-use we_core::config::OutputBinding;
+use we_core::{
+    config::OutputBinding,
+    install_layout::expand_tilde,
+    wallpaper::{settings::WallpaperFillMode, wallpaper_type_from_source, WallpaperType},
+};
 
 use crate::{
     backend::{
@@ -366,7 +370,7 @@ pub(crate) fn run_with_surface(
                     )?;
                 }
                 // Handled globally in the IPC layer; nothing to forward here.
-                ControlCommand::Mute | ControlCommand::Unmute => {}
+                ControlCommand::Mute | ControlCommand::Unmute | ControlCommand::LiveUpdate => {}
             }
         }
 
@@ -563,14 +567,88 @@ fn reconfigure_worker_in_place(worker: &mut OutputWorker, spec: &OutputSpec) -> 
     let Ok(mut config) = worker.desired_cfg.lock() else {
         return false;
     };
+    let command = if can_live_update_config(&config, &spec.config) {
+        ControlCommand::LiveUpdate
+    } else {
+        ControlCommand::Reconfigure
+    };
     *config = spec.config.clone();
     drop(config);
 
-    if worker.control_tx.send(ControlCommand::Reconfigure).is_err() {
+    if worker.control_tx.send(command).is_err() {
         return false;
     }
     worker.fingerprint = spec.fingerprint.clone();
     true
+}
+
+fn can_live_update_config(current: &Config, next: &Config) -> bool {
+    if current.renderer.source.trim().is_empty() || current.renderer.source != next.renderer.source
+    {
+        return false;
+    }
+    let wallpaper_type = wallpaper_type_from_source(&expand_tilde(&next.renderer.source))
+        .unwrap_or(WallpaperType::Unknown);
+    can_live_update_for_type(current, next, wallpaper_type)
+}
+
+fn can_live_update_for_type(
+    current: &Config,
+    next: &Config,
+    wallpaper_type: WallpaperType,
+) -> bool {
+    if current.renderer.source.trim().is_empty() || current.renderer.source != next.renderer.source
+    {
+        return false;
+    }
+    let Ok(left) = live_update_base_fingerprint(current, wallpaper_type) else {
+        return false;
+    };
+    let Ok(right) = live_update_base_fingerprint(next, wallpaper_type) else {
+        return false;
+    };
+    left == right
+}
+
+fn live_update_base_fingerprint(config: &Config, wallpaper_type: WallpaperType) -> Result<String> {
+    let mut base = config.clone();
+    base.outputs.clear();
+    base.profiles = Default::default();
+    base.gnome = Default::default();
+    base.hooks = Default::default();
+    base.integrations = Default::default();
+    base.rules = Default::default();
+    base.adaptive = Default::default();
+    base.scenes = Default::default();
+    base.playlists = Default::default();
+    base.wallpapers.clear();
+
+    base.renderer.fps = 60;
+    base.renderer.max_fps = None;
+    base.renderer.volume = 1.0;
+    base.renderer.muted = false;
+    base.renderer.suppress_audio = false;
+    if wallpaper_type != WallpaperType::Web {
+        base.renderer.speed = 1.0;
+    }
+    if wallpaper_type == WallpaperType::Scene {
+        base.renderer.fill_mode = WallpaperFillMode::Cover;
+        base.renderer.options_json =
+            strip_scene_user_properties(base.renderer.options_json.as_deref());
+    }
+    toml::to_string(&base).context("failed to fingerprint live-update baseline")
+}
+
+fn strip_scene_user_properties(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if let Some(scene) = value.get_mut("scene").and_then(serde_json::Value::as_object_mut) {
+        scene.remove("userProperties");
+    }
+    serde_json::to_string(&value).ok()
 }
 
 fn report_output_error(ctx: &mut BackendContext<'_>, output: &str, error: String) {
@@ -1457,5 +1535,80 @@ mod tests {
             .expect("rebuild output after daemon restart");
         assert_eq!(restarted["DP-1"].playlist_name(), None);
         assert_eq!(restarted["DP-1"].config.renderer.source, "/wallpapers/two");
+    }
+
+    #[test]
+    fn runtime_setting_changes_use_live_update_instead_of_reconfigure() {
+        let mut initial_config = Config::default();
+        initial_config.renderer.source = "/wallpapers/alpha".to_string();
+        initial_config.renderer.fps = 60;
+        initial_config.renderer.volume = 0.8;
+        let initial = build_output_specs(&initial_config, &["DP-1".to_string()])
+            .expect("initial specs")
+            .remove("DP-1")
+            .expect("initial DP-1 spec");
+
+        let (control_tx, control_rx) = mpsc::channel();
+        let mut worker = OutputWorker {
+            instance_id: 1,
+            fingerprint: initial.fingerprint,
+            control_tx,
+            desired_cfg: Arc::new(Mutex::new(initial.config)),
+            playlist_runtime: Arc::new(Mutex::new(None)),
+            pending_status: Arc::new(Mutex::new(None)),
+            stop_scheduler: Arc::new(AtomicBool::new(false)),
+            handle: Some(thread::spawn(|| {})),
+            scheduler_handle: None,
+            retry_at: None,
+        };
+
+        let mut next_config = initial_config.clone();
+        next_config.renderer.fps = 30;
+        next_config.renderer.volume = 0.25;
+        next_config.renderer.speed = 1.5;
+        let next = build_output_specs(&next_config, &["DP-1".to_string()])
+            .expect("next specs")
+            .remove("DP-1")
+            .expect("next DP-1 spec");
+
+        assert!(reconfigure_worker_in_place(&mut worker, &next));
+        assert!(matches!(
+            control_rx.recv_timeout(Duration::from_millis(100)),
+            Ok(ControlCommand::LiveUpdate)
+        ));
+    }
+
+    #[test]
+    fn live_update_classification_respects_wallpaper_type_capabilities() {
+        let mut scene_a = Config::default();
+        scene_a.renderer.source = "/wallpapers/scene".to_string();
+        scene_a.renderer.options_json = Some(
+            r#"{"version":1,"scene":{"audio":{"forceLoop":false},"userProperties":{"a":1}}}"#
+                .to_string(),
+        );
+        let mut scene_b = scene_a.clone();
+        scene_b.renderer.fill_mode = super::WallpaperFillMode::Fit;
+        scene_b.renderer.options_json = Some(
+            r#"{"version":1,"scene":{"audio":{"forceLoop":false},"userProperties":{"a":2}}}"#
+                .to_string(),
+        );
+        assert!(super::can_live_update_for_type(&scene_a, &scene_b, super::WallpaperType::Scene));
+        assert!(!super::can_live_update_for_type(&scene_a, &scene_b, super::WallpaperType::Video));
+
+        // Changing forceLoop still requires a full reconfigure.
+        let mut scene_c = scene_a.clone();
+        scene_c.renderer.options_json = Some(
+            r#"{"version":1,"scene":{"audio":{"forceLoop":true},"userProperties":{"a":1}}}"#
+                .to_string(),
+        );
+        assert!(!super::can_live_update_for_type(&scene_a, &scene_c, super::WallpaperType::Scene));
+
+        // Changing speed on a Web wallpaper requires a reconfigure (speed is unsupported live on Web).
+        let mut web_a = Config::default();
+        web_a.renderer.source = "/wallpapers/web".to_string();
+        let mut web_b = web_a.clone();
+        web_b.renderer.speed = 2.0;
+        assert!(!super::can_live_update_for_type(&web_a, &web_b, super::WallpaperType::Web));
+        assert!(super::can_live_update_for_type(&web_a, &web_b, super::WallpaperType::Video));
     }
 }
