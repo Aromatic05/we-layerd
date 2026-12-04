@@ -13,7 +13,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
-use we_core::config::{RuntimeRuleAction, RuntimeRulesConfig};
+use we_core::config::{AppRule, AppRuleCondition, RuntimeRuleAction, RuntimeRulesConfig};
 
 use crate::backend::wayland_common::{connection, registry};
 
@@ -25,7 +25,7 @@ pub(crate) enum RuleAction {
     Pause,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RuleSet {
     pub(crate) focused: RuleAction,
     pub(crate) maximized: RuleAction,
@@ -35,13 +35,16 @@ pub(crate) struct RuleSet {
     /// Apply the fullscreen rule to every output when any output has a
     /// fullscreen (or monitor-covering borderless) window, e.g. a game.
     pub(crate) fullscreen_all_outputs: bool,
+    /// Ordered per-application overrides; first match wins for a toplevel.
+    pub(crate) apps: Vec<AppRule>,
 }
 
 impl RuleSet {
-    pub(crate) fn is_keep(self) -> bool {
+    pub(crate) fn is_keep(&self) -> bool {
         self.focused == RuleAction::Keep
             && self.maximized == RuleAction::Keep
             && self.fullscreen == RuleAction::Keep
+            && self.apps.is_empty()
     }
 }
 
@@ -53,6 +56,7 @@ impl From<RuntimeRulesConfig> for RuleSet {
             fullscreen: value.fullscreen.into(),
             all_outputs: value.all_outputs,
             fullscreen_all_outputs: value.fullscreen_all_outputs,
+            apps: value.apps,
         }
     }
 }
@@ -70,6 +74,8 @@ impl From<RuntimeRuleAction> for RuleAction {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ToplevelActivity {
     pub(crate) outputs: Vec<String>,
+    pub(crate) app_id: String,
+    pub(crate) title: String,
     pub(crate) activated: bool,
     pub(crate) maximized: bool,
     pub(crate) fullscreen: bool,
@@ -86,7 +92,7 @@ pub(crate) struct RuntimePolicy {
 /// taking focus from the terminal or Steam), so its fullscreen state is never
 /// stale. Only scrolling compositors such as niri need the focus heuristic.
 pub(crate) fn policies_for_outputs(
-    rules: RuleSet,
+    rules: &RuleSet,
     outputs: impl IntoIterator<Item = String>,
     toplevels: &[ToplevelActivity],
     fullscreen_always_covers: bool,
@@ -103,7 +109,47 @@ pub(crate) fn policies_for_outputs(
         .collect::<BTreeSet<_>>();
 
     let mut fullscreen_anywhere = false;
+    let mut shared = RuntimePolicy::default();
     for toplevel in toplevels {
+        let matched_app_rule = matching_app_rule(&rules.apps, toplevel);
+        if let Some(app_rule) = matched_app_rule {
+            let action = RuleAction::from(app_rule.action);
+            if app_rule.all_outputs {
+                let effective_any_fullscreen = toplevel.fullscreen
+                    && (fullscreen_always_covers
+                        || toplevel.outputs.iter().any(|output| {
+                            !outputs_with_active_non_fullscreen.contains(output.as_str())
+                        })
+                        || toplevel.outputs.is_empty());
+                if app_rule_condition_matches(
+                    app_rule.when,
+                    toplevel.activated,
+                    toplevel.maximized,
+                    effective_any_fullscreen,
+                ) {
+                    apply_rule_action(&mut shared, action);
+                }
+            }
+            for output in &toplevel.outputs {
+                let Some(policy) = policies.get_mut(output) else {
+                    continue;
+                };
+                let effective_fullscreen = toplevel.fullscreen
+                    && !outputs_with_active_non_fullscreen.contains(output.as_str());
+                if app_rule_condition_matches(
+                    app_rule.when,
+                    toplevel.activated,
+                    toplevel.maximized,
+                    effective_fullscreen,
+                ) {
+                    apply_rule_action(policy, action);
+                }
+            }
+            // Per-app rules override global rules (allowing `action = "keep"` whitelists
+            // as well as stricter `pause`/`mute` overrides).
+            continue;
+        }
+
         for output in &toplevel.outputs {
             let Some(policy) = policies.get_mut(output) else {
                 continue;
@@ -126,7 +172,6 @@ pub(crate) fn policies_for_outputs(
     // Monitor-wide scopes. On GNOME the output list only names monitors that
     // currently show a window, so a monitor with nothing on it would be missed;
     // ALL_OUTPUTS_POLICY_KEY carries the shared policy for those.
-    let mut shared = RuntimePolicy::default();
     if rules.fullscreen_all_outputs && fullscreen_anywhere {
         apply_rule_action(&mut shared, rules.fullscreen);
     }
@@ -142,6 +187,86 @@ pub(crate) fn policies_for_outputs(
         policies.insert(ALL_OUTPUTS_POLICY_KEY.to_string(), shared);
     }
     policies
+}
+
+fn matching_app_rule<'a>(rules: &'a [AppRule], toplevel: &ToplevelActivity) -> Option<&'a AppRule> {
+    rules.iter().find(|rule| app_rule_identity_matches(rule, toplevel))
+}
+
+fn app_rule_identity_matches(rule: &AppRule, toplevel: &ToplevelActivity) -> bool {
+    let app_id_pattern = rule.app_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let title_pattern = rule.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if app_id_pattern.is_none() && title_pattern.is_none() {
+        return false;
+    }
+    if let Some(pattern) = app_id_pattern {
+        if !matches_app_pattern(pattern, &toplevel.app_id) {
+            return false;
+        }
+    }
+    if let Some(pattern) = title_pattern {
+        if !matches_app_pattern(pattern, &toplevel.title) {
+            return false;
+        }
+    }
+    true
+}
+
+fn app_rule_condition_matches(
+    when: AppRuleCondition,
+    activated: bool,
+    maximized: bool,
+    effective_fullscreen: bool,
+) -> bool {
+    match when {
+        AppRuleCondition::Any => true,
+        AppRuleCondition::Focused => activated,
+        AppRuleCondition::Maximized => maximized,
+        AppRuleCondition::Fullscreen => effective_fullscreen,
+    }
+}
+
+/// Case-insensitive matcher: supports `*` wildcards when present, otherwise
+/// matches as a case-insensitive substring so `mpv` matches `io.mpv.Mpv`.
+pub(crate) fn matches_app_pattern(pattern: &str, value: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern.is_empty() || value.is_empty() {
+        return false;
+    }
+    let pattern_lower = pattern.to_ascii_lowercase();
+    let value_lower = value.to_ascii_lowercase();
+    if !pattern_lower.contains('*') {
+        return value_lower.contains(&pattern_lower);
+    }
+    glob_match(&pattern_lower, &value_lower)
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(star) = star_idx {
+            pi = star + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 /// Policy entry that applies to outputs not listed by name.
@@ -178,6 +303,8 @@ impl PauseState {
 #[derive(Debug, Clone, Default)]
 struct ToplevelRecord {
     outputs: BTreeSet<u32>,
+    app_id: String,
+    title: String,
     activated: bool,
     maximized: bool,
     fullscreen: bool,
@@ -236,6 +363,8 @@ impl ForeignToplevelProbe {
                     .iter()
                     .filter_map(|id| self.output_names.get(id).cloned())
                     .collect(),
+                app_id: toplevel.app_id.clone(),
+                title: toplevel.title.clone(),
                 activated: toplevel.activated,
                 maximized: toplevel.maximized,
                 fullscreen: toplevel.fullscreen,
@@ -406,6 +535,12 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ForeignToplevelProbe {
         let id = proxy.id().protocol_id();
         let record = state.toplevels.entry(id).or_default();
         match event {
+            zwlr_foreign_toplevel_handle_v1::Event::Title { title } => {
+                record.title = title;
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
+                record.app_id = app_id;
+            }
             zwlr_foreign_toplevel_handle_v1::Event::OutputEnter { output } => {
                 record.outputs.insert(output.id().protocol_id());
             }
@@ -459,17 +594,19 @@ impl GnomeToplevelMonitor {
 }
 
 fn gnome_activities(
-    states: Vec<(String, bool, bool, bool)>,
+    states: Vec<(String, String, String, bool, bool, bool)>,
 ) -> (Vec<String>, Vec<ToplevelActivity>) {
     let mut outputs = BTreeSet::new();
     let mut activities = Vec::with_capacity(states.len());
-    for (output, activated, maximized, fullscreen) in states {
+    for (output, app_id, title, activated, maximized, fullscreen) in states {
         if output.is_empty() {
             continue;
         }
         outputs.insert(output.clone());
         activities.push(ToplevelActivity {
             outputs: vec![output],
+            app_id,
+            title,
             activated,
             maximized,
             fullscreen,
@@ -519,20 +656,21 @@ mod tests {
     #[test]
     fn gnome_window_states_keep_output_identity_and_rule_precedence() {
         let (outputs, windows) = gnome_activities(vec![
-            ("DP-1".into(), false, true, false),
-            ("eDP-1".into(), true, false, false),
-            ("DP-1".into(), false, false, true),
-            ("".into(), true, true, true),
+            ("DP-1".into(), "org.mozilla.firefox".into(), "Browser".into(), false, true, false),
+            ("eDP-1".into(), "kitty".into(), "Shell".into(), true, false, false),
+            ("DP-1".into(), "steam_app_123".into(), "Game".into(), false, false, true),
+            ("".into(), "ignored".into(), "Ignored".into(), true, true, true),
         ]);
         assert_eq!(outputs, ["DP-1", "eDP-1"]);
         assert_eq!(windows.len(), 3, "unresolved output names are ignored");
         let policies = policies_for_outputs(
-            RuleSet {
+            &RuleSet {
                 focused: RuleAction::Mute,
                 maximized: RuleAction::Pause,
                 fullscreen: RuleAction::Pause,
                 all_outputs: false,
                 fullscreen_all_outputs: false,
+                apps: Vec::new(),
             },
             outputs,
             &windows,
@@ -548,7 +686,7 @@ mod tests {
         assert!(outputs.is_empty());
         assert!(windows.is_empty());
         let policies = policies_for_outputs(
-            RuleSet { focused: RuleAction::Pause, ..RuleSet::default() },
+            &RuleSet { focused: RuleAction::Pause, ..RuleSet::default() },
             outputs,
             &windows,
             true,
@@ -618,7 +756,7 @@ mod tests {
     #[test]
     fn fullscreen_rule_ignores_unfocused_fullscreen_behind_an_active_window() {
         let policies = policies_for_outputs(
-            RuleSet { fullscreen: RuleAction::Pause, ..RuleSet::default() },
+            &RuleSet { fullscreen: RuleAction::Pause, ..RuleSet::default() },
             ["DP-1".to_string()],
             &[
                 ToplevelActivity {
@@ -648,7 +786,7 @@ mod tests {
         }];
         let outputs = ["DP-3".to_string(), "HDMI-1".to_string()];
         let per_output = policies_for_outputs(
-            RuleSet { maximized: RuleAction::Pause, ..RuleSet::default() },
+            &RuleSet { maximized: RuleAction::Pause, ..RuleSet::default() },
             outputs.clone(),
             &toplevels,
             true,
@@ -657,7 +795,7 @@ mod tests {
         assert_eq!(per_output["HDMI-1"], RuntimePolicy { pause: true, mute: false });
 
         let all = policies_for_outputs(
-            RuleSet { maximized: RuleAction::Pause, all_outputs: true, ..RuleSet::default() },
+            &RuleSet { maximized: RuleAction::Pause, all_outputs: true, ..RuleSet::default() },
             outputs,
             &toplevels,
             true,
@@ -682,11 +820,11 @@ mod tests {
             fullscreen: true,
             ..ToplevelActivity::default()
         }];
-        let policies = policies_for_outputs(rules, outputs.clone(), &game, true);
+        let policies = policies_for_outputs(&rules, outputs.clone(), &game, true);
         assert_eq!(policies["DP-3"], RuntimePolicy { pause: true, mute: false });
         assert_eq!(policies["HDMI-1"], RuntimePolicy { pause: true, mute: false });
         // A monitor with no windows is not in GNOME's output list at all.
-        let only_game_output = policies_for_outputs(rules, ["DP-3".to_string()], &game, true);
+        let only_game_output = policies_for_outputs(&rules, ["DP-3".to_string()], &game, true);
         assert_eq!(
             only_game_output[super::ALL_OUTPUTS_POLICY_KEY],
             RuntimePolicy { pause: true, mute: false }
@@ -698,7 +836,7 @@ mod tests {
             maximized: true,
             ..ToplevelActivity::default()
         }];
-        let policies = policies_for_outputs(rules, outputs, &maximized, true);
+        let policies = policies_for_outputs(&rules, outputs, &maximized, true);
         assert_eq!(policies["DP-3"], RuntimePolicy { pause: true, mute: false });
         assert_eq!(policies["HDMI-1"], RuntimePolicy::default());
         assert!(!policies.contains_key(super::ALL_OUTPUTS_POLICY_KEY));
@@ -722,7 +860,7 @@ mod tests {
             },
         ];
         let policies = policies_for_outputs(
-            RuleSet { fullscreen: RuleAction::Pause, ..RuleSet::default() },
+            &RuleSet { fullscreen: RuleAction::Pause, ..RuleSet::default() },
             ["DP-3".to_string(), "HDMI-1".to_string()],
             &toplevels,
             true,
@@ -734,12 +872,13 @@ mod tests {
     #[test]
     fn pause_outranks_mute_and_rules_are_scoped_to_the_toplevel_output() {
         let policies = policies_for_outputs(
-            RuleSet {
+            &RuleSet {
                 focused: RuleAction::Mute,
                 maximized: RuleAction::Mute,
                 fullscreen: RuleAction::Pause,
                 all_outputs: false,
                 fullscreen_all_outputs: false,
+                apps: Vec::new(),
             },
             ["DP-1".to_string(), "HDMI-A-1".to_string()],
             &[
@@ -748,12 +887,14 @@ mod tests {
                     activated: true,
                     maximized: false,
                     fullscreen: false,
+                    ..ToplevelActivity::default()
                 },
                 ToplevelActivity {
                     outputs: vec!["HDMI-A-1".to_string()],
                     activated: false,
                     maximized: true,
                     fullscreen: true,
+                    ..ToplevelActivity::default()
                 },
             ],
             false,
@@ -761,5 +902,95 @@ mod tests {
 
         assert_eq!(policies["DP-1"], RuntimePolicy { pause: false, mute: true });
         assert_eq!(policies["HDMI-A-1"], RuntimePolicy { pause: true, mute: true });
+    }
+
+    #[test]
+    fn per_app_rules_support_whitelist_exemption_and_all_outputs_pause() {
+        use we_core::config::{AppRule, AppRuleCondition, RuntimeRuleAction};
+
+        let rules = RuleSet {
+            maximized: RuleAction::Pause,
+            fullscreen: RuleAction::Pause,
+            apps: vec![
+                // Transparent terminal stays exempt even when maximized.
+                AppRule {
+                    app_id: Some("kitty".into()),
+                    title: None,
+                    when: AppRuleCondition::Any,
+                    action: RuntimeRuleAction::Keep,
+                    all_outputs: false,
+                },
+                // Blender pauses every monitor whenever open.
+                AppRule {
+                    app_id: Some("blender*".into()),
+                    title: None,
+                    when: AppRuleCondition::Any,
+                    action: RuntimeRuleAction::Pause,
+                    all_outputs: true,
+                },
+                // Title match mutes only when focused.
+                AppRule {
+                    app_id: None,
+                    title: Some("*youtube*".into()),
+                    when: AppRuleCondition::Focused,
+                    action: RuntimeRuleAction::Mute,
+                    all_outputs: false,
+                },
+            ],
+            ..RuleSet::default()
+        };
+        assert!(!rules.is_keep());
+
+        let outputs = ["DP-1".to_string(), "HDMI-1".to_string()];
+
+        // Maximized kitty is exempted from global maximized=pause.
+        let policies = policies_for_outputs(
+            &rules,
+            outputs.clone(),
+            &[ToplevelActivity {
+                outputs: vec!["DP-1".into()],
+                app_id: "org.kovidgoyal.kitty".into(),
+                maximized: true,
+                activated: true,
+                ..ToplevelActivity::default()
+            }],
+            false,
+        );
+        assert_eq!(policies["DP-1"], RuntimePolicy::default());
+        assert_eq!(policies["HDMI-1"], RuntimePolicy::default());
+
+        // Blender on DP-1 pauses all outputs even when unfocused and unmaximized.
+        let policies = policies_for_outputs(
+            &rules,
+            outputs.clone(),
+            &[ToplevelActivity {
+                outputs: vec!["DP-1".into()],
+                app_id: "blender-4.2".into(),
+                ..ToplevelActivity::default()
+            }],
+            false,
+        );
+        assert_eq!(policies["DP-1"], RuntimePolicy { pause: true, mute: false });
+        assert_eq!(policies["HDMI-1"], RuntimePolicy { pause: true, mute: false });
+        assert_eq!(
+            policies[super::ALL_OUTPUTS_POLICY_KEY],
+            RuntimePolicy { pause: true, mute: false }
+        );
+
+        // Focused YouTube window mutes only its output; unfocused does nothing.
+        let policies = policies_for_outputs(
+            &rules,
+            outputs,
+            &[ToplevelActivity {
+                outputs: vec!["HDMI-1".into()],
+                app_id: "firefox".into(),
+                title: "Music - YouTube - Mozilla Firefox".into(),
+                activated: true,
+                ..ToplevelActivity::default()
+            }],
+            false,
+        );
+        assert_eq!(policies["DP-1"], RuntimePolicy::default());
+        assert_eq!(policies["HDMI-1"], RuntimePolicy { pause: false, mute: true });
     }
 }

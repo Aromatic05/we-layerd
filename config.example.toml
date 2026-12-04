@@ -46,6 +46,20 @@ focused = "keep"
 maximized = "keep"
 fullscreen = "keep"
 
+# Optional per-application window overrides (first matching rule wins).
+# Matches Wayland app_id / GNOME wm_class and/or window title (case-insensitive substring or `*` glob).
+# Use action = "keep" to exempt a transparent terminal or widget from global maximized/fullscreen rules.
+# [[rules.apps]]
+# app_id = "kitty"
+# when = "any"       # "any", "focused", "maximized", or "fullscreen"
+# action = "keep"
+#
+# [[rules.apps]]
+# app_id = "blender"
+# when = "any"
+# action = "pause"
+# all_outputs = true
+
 # Optional battery-aware runtime limits; the existing window rules still apply.
 # [adaptive]
 # on_battery_fps = 24

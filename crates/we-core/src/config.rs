@@ -140,6 +140,34 @@ pub enum RuntimeRuleAction {
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRuleCondition {
+    /// Matches whenever a window of this application is present on the workspace.
+    #[default]
+    Any,
+    Focused,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppRule {
+    /// Case-insensitive substring or `*` glob matched against Wayland `app_id` / GNOME `wm_class`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    /// Case-insensitive substring or `*` glob matched against the window title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub when: AppRuleCondition,
+    #[serde(default)]
+    pub action: RuntimeRuleAction,
+    /// When true, a matching window applies `action` to every output, not just its own.
+    #[serde(default)]
+    pub all_outputs: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeRulesConfig {
     #[serde(default)]
     pub focused: RuntimeRuleAction,
@@ -155,6 +183,10 @@ pub struct RuntimeRulesConfig {
     /// (typically a game) applies the fullscreen rule to every monitor.
     #[serde(default)]
     pub fullscreen_all_outputs: bool,
+    /// Ordered per-application overrides. The first matching rule wins for a window;
+    /// an action of `keep` exempts the window from global focused/maximized/fullscreen rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppRule>,
 }
 
 /// Optional power-aware limits; no effect until configured.
@@ -518,7 +550,7 @@ pub fn build_config(settings: &LaunchSettings, project_json: &Path) -> AppConfig
     cfg.outputs = settings.outputs.clone();
     cfg.profiles = settings.profiles.clone();
     cfg.integrations = settings.integrations.clone();
-    cfg.rules = settings.rules;
+    cfg.rules = settings.rules.clone();
     cfg.adaptive = settings.adaptive;
     cfg.scenes = settings.scenes.clone();
     cfg.renderer.source = project_json.parent().unwrap_or(project_json).display().to_string();
@@ -1370,6 +1402,13 @@ fullscreen = "pause"
             fullscreen: RuntimeRuleAction::Pause,
             all_outputs: true,
             fullscreen_all_outputs: true,
+            apps: vec![super::AppRule {
+                app_id: Some("kitty".to_string()),
+                title: None,
+                when: super::AppRuleCondition::Any,
+                action: RuntimeRuleAction::Keep,
+                all_outputs: false,
+            }],
         };
 
         save_integrations_and_rules(&path, &integrations, &rules)

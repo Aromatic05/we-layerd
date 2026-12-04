@@ -933,7 +933,7 @@ fn spawn_rule_collector(
                         let gnome = crate::app::resolve_backend(&config)
                             == crate::backend::traits::BackendKind::Gnome;
                         (
-                            RuleSet::from(config.rules),
+                            RuleSet::from(config.rules.clone()),
                             gnome.then(|| config.gnome.extension_dbus_name.clone()),
                         )
                     })
@@ -986,7 +986,7 @@ fn spawn_rule_collector(
                             true,
                             true,
                             policies_for_outputs(
-                                rules,
+                                &rules,
                                 outputs,
                                 &toplevels,
                                 fullscreen_always_covers,

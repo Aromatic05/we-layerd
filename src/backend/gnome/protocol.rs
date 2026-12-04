@@ -7,6 +7,7 @@ pub(crate) const PING_METHOD: &str = "Ping";
 pub(crate) const REGISTER_WINDOW_METHOD: &str = "RegisterWindow";
 pub(crate) const UNREGISTER_WINDOW_METHOD: &str = "UnregisterWindow";
 pub(crate) const GET_WINDOW_STATES_METHOD: &str = "GetWindowStates";
+pub(crate) const GET_WINDOW_STATES_V2_METHOD: &str = "GetWindowStatesV2";
 pub(crate) const REGISTER_OUTPUT_WINDOW_METHOD: &str = "RegisterOutputWindow";
 pub(crate) const SHOW_BACKGROUND_MENU_METHOD: &str = "ShowBackgroundMenu";
 
