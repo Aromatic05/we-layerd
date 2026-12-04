@@ -71,15 +71,34 @@ impl OutputBinding {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HooksConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallpaper_applied: Option<HookCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_switched: Option<HookCommand>,
+    /// Extract dominant colors from the wallpaper preview image for theme-sync hooks.
+    #[serde(default = "default_extract_palette", skip_serializing_if = "is_true")]
+    pub extract_palette: bool,
+}
+
+fn default_extract_palette() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+impl Default for HooksConfig {
+    fn default() -> Self {
+        Self { wallpaper_applied: None, profile_switched: None, extract_palette: true }
+    }
 }
 
 impl HooksConfig {
     pub fn is_empty(&self) -> bool {
-        self.wallpaper_applied.is_none()
+        self.wallpaper_applied.is_none() && self.profile_switched.is_none()
     }
 }
 
@@ -1108,6 +1127,7 @@ mod tests {
                 command: "theme-sync".to_string(),
                 args: vec!["--force".to_string()],
             }),
+            ..HooksConfig::default()
         };
         let settings = LaunchSettings {
             assets_path: "/steam/steamapps/common/wallpaper_engine".to_string(),

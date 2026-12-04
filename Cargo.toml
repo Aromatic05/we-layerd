@@ -18,6 +18,7 @@ resolver = "2"
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 ctrlc = "3.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 libc = "0.2"
 libpulse-binding = "2.30"
 serde = { version = "1.0", features = ["derive"] }
