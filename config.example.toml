@@ -60,10 +60,14 @@ fullscreen = "keep"
 # action = "pause"
 # all_outputs = true
 
-# Optional battery-aware runtime limits; the existing window rules still apply.
+# Optional battery-aware and session-aware runtime limits; the existing window rules still apply.
 # [adaptive]
 # on_battery_fps = 24
 # on_battery = "keep" # "keep", "mute", or "pause"
+# low_battery_percent = 20
+# on_low_battery = "pause" # defaults to "pause" when low_battery_percent is set
+# pause_on_lock = true
+# pause_on_idle_secs = 300
 
 # Optional ordered scene conditions for profiles defined under [profiles.definitions].
 # [[scenes.rules]]

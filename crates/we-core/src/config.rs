@@ -189,18 +189,39 @@ pub struct RuntimeRulesConfig {
     pub apps: Vec<AppRule>,
 }
 
-/// Optional power-aware limits; no effect until configured.
+/// Optional power-aware and session-aware limits; no effect until configured.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdaptiveConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_battery_fps: Option<u32>,
     #[serde(default)]
     pub on_battery: RuntimeRuleAction,
+    /// Battery percentage threshold (1..=100) at or below which `on_low_battery` applies on battery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_battery_percent: Option<u8>,
+    /// Action when battery percentage is at or below `low_battery_percent` (defaults to `pause`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_low_battery: Option<RuntimeRuleAction>,
+    /// Pause wallpapers while the user session is locked or preparing for sleep.
+    #[serde(default)]
+    pub pause_on_lock: bool,
+    /// Pause wallpapers after this many seconds of Wayland input idle (`ext-idle-notify-v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_on_idle_secs: Option<u32>,
 }
 
 impl AdaptiveConfig {
     pub fn is_disabled(&self) -> bool {
-        self.on_battery_fps.is_none() && self.on_battery == RuntimeRuleAction::Keep
+        self.on_battery_fps.is_none()
+            && self.on_battery == RuntimeRuleAction::Keep
+            && self.low_battery_percent.is_none()
+            && self.on_low_battery.is_none()
+            && !self.pause_on_lock
+            && self.pause_on_idle_secs.is_none()
+    }
+
+    pub fn effective_low_battery_action(&self) -> RuntimeRuleAction {
+        self.on_low_battery.unwrap_or(RuntimeRuleAction::Pause)
     }
 }
 
@@ -736,6 +757,15 @@ pub fn save_scene_settings(
             (1..=360).contains(&fps),
             "adaptive.on_battery_fps must be between 1 and 360"
         );
+    }
+    if let Some(percent) = adaptive.low_battery_percent {
+        anyhow::ensure!(
+            (1..=100).contains(&percent),
+            "adaptive.low_battery_percent must be between 1 and 100"
+        );
+    }
+    if let Some(secs) = adaptive.pause_on_idle_secs {
+        anyhow::ensure!(secs >= 1, "adaptive.pause_on_idle_secs must be at least 1");
     }
     let mut document = load_config_document(path)?;
     let Some(root) = document.as_table_mut() else {
@@ -1555,8 +1585,14 @@ fullscreen = "pause"
                 outputs: vec!["DP-1".into()],
             }],
         };
-        let adaptive =
-            AdaptiveConfig { on_battery_fps: Some(24), on_battery: RuntimeRuleAction::Mute };
+        let adaptive = AdaptiveConfig {
+            on_battery_fps: Some(24),
+            on_battery: RuntimeRuleAction::Mute,
+            low_battery_percent: Some(20),
+            on_low_battery: Some(RuntimeRuleAction::Pause),
+            pause_on_lock: true,
+            pause_on_idle_secs: Some(300),
+        };
         save_scene_settings(&path, &scenes, &adaptive).unwrap();
         let value = toml::from_str::<toml::Value>(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["renderer"]["source"].as_str(), Some("/keep/source"));

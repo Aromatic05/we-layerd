@@ -8,4 +8,5 @@ pub(crate) mod power;
 pub(crate) mod renderer_session;
 pub(crate) mod rules;
 pub(crate) mod scenes;
+pub(crate) mod session;
 pub(crate) mod status;
