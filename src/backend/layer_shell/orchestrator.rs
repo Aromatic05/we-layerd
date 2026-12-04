@@ -27,7 +27,9 @@ use crate::{
     config::Config,
     ipc::{ControlCommand, OutputPlaylistAction, OutputPlaylistRequest, RuntimeLoopExit},
     runtime::{
-        playlist::{self, AdvanceDirection, PlaylistRuntime, PlaylistSelection},
+        playlist::{
+            self, AdvanceDirection, OutputPlaylistStateStore, PlaylistRuntime, PlaylistSelection,
+        },
         status::RuntimeStatusSnapshot,
     },
 };
@@ -388,7 +390,11 @@ pub(crate) fn run_with_surface(
                         continue;
                     }
                 }
-                let result = handle_output_playlist_request(&request, &mut workers);
+                let result = handle_output_playlist_request(
+                    &request,
+                    &mut workers,
+                    &ctx.output_playlist_state,
+                );
                 let _ = request.reply.send(result.map_err(|error| error.to_string()));
             }
         }
@@ -497,6 +503,7 @@ fn reconcile_live_workers(
                         spec,
                         ctx.shutdown_requested.clone(),
                         ctx.host_integrations.clone(),
+                        ctx.output_playlist_state.clone(),
                         worker_event_tx.clone(),
                         surface.clone(),
                     ) {
@@ -524,6 +531,7 @@ fn reconcile_live_workers(
                         spec,
                         ctx.shutdown_requested.clone(),
                         ctx.host_integrations.clone(),
+                        ctx.output_playlist_state.clone(),
                         worker_event_tx.clone(),
                         surface.clone(),
                     ) {
@@ -665,13 +673,15 @@ fn spawn_worker(
     spec: OutputSpec,
     shutdown_requested: Arc<AtomicBool>,
     host_integrations: crate::runtime::integrations::HostIntegrations,
+    output_playlist_state: OutputPlaylistStateStore,
     worker_event_tx: mpsc::Sender<WorkerExit>,
     surface: WorkerSurface,
 ) -> Result<OutputWorker> {
     let output_name = spec.output_name.clone();
     let instance_id = WORKER_INSTANCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut initial_config = spec.config.clone();
-    let playlist_runtime = prepare_output_playlist(&spec, &mut initial_config)?;
+    let playlist_runtime =
+        prepare_output_playlist(&spec, &mut initial_config, &output_playlist_state)?;
     let playlist_runtime = Arc::new(Mutex::new(playlist_runtime));
     let desired_cfg = Arc::new(Mutex::new(initial_config));
     let (control_tx, control_rx) = mpsc::channel::<ControlCommand>();
@@ -684,6 +694,7 @@ fn spawn_worker(
     let worker_stop_scheduler = stop_scheduler.clone();
     let worker_shutdown = shutdown_requested.clone();
     let worker_host_integrations = host_integrations.clone();
+    let worker_playlist_state = output_playlist_state.clone();
     let worker_output = output_name.clone();
     let handle = thread::Builder::new()
         .name(format!("we-layerd-output-{output_name}"))
@@ -745,6 +756,7 @@ fn spawn_worker(
                     host_integrations: worker_host_integrations.clone(),
                     control_rx: &control_rx,
                     output_playlist_rx: None,
+                    output_playlist_state: worker_playlist_state.clone(),
                     status_sink: &mut sink,
                 };
                 let run_result = match &surface {
@@ -779,6 +791,7 @@ fn spawn_worker(
             playlist_runtime.clone(),
             desired_cfg.clone(),
             control_tx.clone(),
+            output_playlist_state,
             stop_scheduler.clone(),
             shutdown_requested.clone(),
         ) {
@@ -837,9 +850,11 @@ fn output_playlist_action_requires_reconcile(action: &OutputPlaylistAction) -> b
 fn prepare_output_playlist(
     spec: &OutputSpec,
     config: &mut Config,
+    state_store: &OutputPlaylistStateStore,
 ) -> Result<Option<PlaylistRuntime>> {
     let Some(playlist_name) = spec.playlist_name() else {
         config.playlists.active = None;
+        state_store.save(&spec.output_name, None);
         return Ok(None);
     };
     if !config.playlists.definitions.contains_key(playlist_name) {
@@ -847,7 +862,10 @@ fn prepare_output_playlist(
     }
     config.playlists.active = Some(playlist_name.to_string());
     let now = Instant::now();
-    let mut runtime = PlaylistRuntime::new(config.playlists.clone(), playlist::random_seed());
+    let mut runtime = match state_store.snapshot_for(&spec.output_name, playlist_name) {
+        Some(snapshot) => PlaylistRuntime::restore(config.playlists.clone(), snapshot, now),
+        None => PlaylistRuntime::new(config.playlists.clone(), playlist::random_seed()),
+    };
     let selection = runtime
         .ensure_started(now)
         .filter(playlist_selection_is_available)
@@ -859,6 +877,7 @@ fn prepare_output_playlist(
             )
         })?;
     playlist::apply_selection_to_config(config, &selection)?;
+    state_store.save(&spec.output_name, runtime.snapshot());
     Ok(Some(runtime))
 }
 
@@ -867,6 +886,7 @@ fn spawn_playlist_scheduler(
     runtime: Arc<Mutex<Option<PlaylistRuntime>>>,
     desired_cfg: Arc<Mutex<Config>>,
     control_tx: mpsc::Sender<ControlCommand>,
+    state_store: OutputPlaylistStateStore,
     stop: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<thread::JoinHandle<()>> {
@@ -896,6 +916,7 @@ fn spawn_playlist_scheduler(
                             .and_then(|mut config| {
                                 playlist::apply_selection_to_config(&mut config, &selection)
                             })?;
+                        state_store.save(&output_name, runtime.snapshot());
                         Ok(true)
                     }) {
                     Ok(advanced) => advanced,
@@ -918,6 +939,7 @@ fn spawn_playlist_scheduler(
 fn handle_output_playlist_request(
     request: &OutputPlaylistRequest,
     workers: &mut BTreeMap<String, OutputWorker>,
+    state_store: &OutputPlaylistStateStore,
 ) -> Result<Option<OutputBinding>> {
     let worker = workers
         .get_mut(&request.output)
@@ -940,6 +962,11 @@ fn handle_output_playlist_request(
         Instant::now(),
         playlist_item_is_available,
     )?;
+    if matches!(&request.action, OutputPlaylistAction::Stop) {
+        state_store.save(&request.output, None);
+    } else {
+        state_store.save(&request.output, runtime.snapshot());
+    }
     drop(config);
     drop(runtime_guard);
 
