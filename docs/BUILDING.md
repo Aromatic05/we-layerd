@@ -193,7 +193,7 @@ Install the result with:
 sudo dnf install package/fedora/out/RPMS/x86_64/we-layerd-*.rpm
 ```
 
-The RPM uses Fedora's system CEF and bundles the pinned DXC runtime. `package/common/renderer-system-cef.patch` only relaxes the renderer's system-CEF layout detection so Fedora's own `FindCEF.cmake` can handle `/usr/lib64/cef` and `/usr/src/cef-*`.
+The RPM uses Fedora's system CEF (via Fedora's `FindCEF.cmake` for `/usr/lib64/cef` and `/usr/src/cef-*`, supported directly by the vendored renderer) and bundles the pinned DXC runtime.
 
 ## Ubuntu 26.04 LTS
 

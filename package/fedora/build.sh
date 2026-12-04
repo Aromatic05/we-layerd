@@ -30,8 +30,6 @@ mkdir -p \
 
 source_archive="$("${common_dir}/prepare-source.sh" "${top_dir}/SOURCES")"
 cp -f "${WE_LAYERD_DOWNLOAD_CACHE}/${DXC_ARCHIVE}" "${top_dir}/SOURCES/${DXC_ARCHIVE}"
-cp -f "${common_dir}/renderer-system-cef.patch" \
-  "${top_dir}/SOURCES/renderer-system-cef.patch"
 cp -f "${common_dir}/build-without-git-metadata.patch" \
   "${top_dir}/SOURCES/build-without-git-metadata.patch"
 cp -f "${script_dir}/we-layerd.spec" "${top_dir}/SPECS/we-layerd.spec"

@@ -169,7 +169,7 @@ package/fedora/out/SRPMS/
 sudo dnf install package/fedora/out/RPMS/x86_64/we-layerd-*.rpm
 ```
 
-RPM 使用 Fedora 的系统 CEF，并把固定版本 DXC 随包安装。`package/common/renderer-system-cef.patch` 只放宽上游渲染器对系统 CEF 布局的检测，使 Fedora 的 `/usr/lib64/cef` 和 `/usr/src/cef-*` 布局可以被发行版自带的 `FindCEF.cmake` 处理。
+RPM 使用 Fedora 的系统 CEF（vendored 渲染器已原生兼容 Fedora 通过 `FindCEF.cmake` 提供的 `/usr/lib64/cef` 和 `/usr/src/cef-*` 布局），并把固定版本 DXC 随包安装。
 
 ## Ubuntu 26.04 LTS
 

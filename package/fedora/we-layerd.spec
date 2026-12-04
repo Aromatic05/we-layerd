@@ -9,8 +9,7 @@ License:        GPL-2.0-or-later AND GPL-2.0-only
 URL:            https://github.com/Aromatic05/we-layerd
 Source0:        %{name}-%{version}.tar.xz
 Source1:        linux_dxc_2026_05_26.x86_64.tar.gz
-Patch0:         renderer-system-cef.patch
-Patch1:         build-without-git-metadata.patch
+Patch0:         build-without-git-metadata.patch
 
 ExclusiveArch:  x86_64
 
