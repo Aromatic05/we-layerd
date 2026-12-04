@@ -429,6 +429,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         | Message::SceneAllDay
         | Message::SceneDayToggled(_, _)
         | Message::ScenePowerSelected(_)
+        | Message::SceneAppearanceSelected(_)
         | Message::SceneOutputToggled(_, _)
         | Message::SceneOutputNameChanged(_)
         | Message::SceneAddOutput
@@ -439,6 +440,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         | Message::ScenePreviewTimeChanged(_)
         | Message::ScenePreviewDaySelected(_)
         | Message::ScenePreviewPowerSelected(_)
+        | Message::ScenePreviewAppearanceSelected(_)
         | Message::ScenePreviewOutputToggled(_, _) => super::scene_update::update(app, message),
         Message::PlaylistsPressed => {
             app.sidebar = match app.sidebar {

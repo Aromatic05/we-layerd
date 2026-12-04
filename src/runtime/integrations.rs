@@ -11,12 +11,13 @@ use std::{
 
 use serde::Serialize;
 use tracing::warn;
-use we_core::config::{AdaptiveConfig, IntegrationsConfig, RuntimeRuleAction};
+use we_core::config::{AdaptiveConfig, IntegrationsConfig, RuntimeRuleAction, SceneAppearance};
 use we_renderer::MediaState;
 
 use crate::config::Config;
 
 use super::{
+    appearance::detect_desktop_appearance,
     audio::{PulseAudioCapture, AUDIO_SPECTRUM_BINS},
     media::{self, MediaBridgeState},
     power::{detect_power_reading, PowerReading, PowerState},
@@ -66,6 +67,7 @@ struct IntegrationState {
     power_state: PowerState,
     battery_percent: Option<u8>,
     session_state: SessionState,
+    appearance: Option<SceneAppearance>,
 }
 
 impl Default for IntegrationState {
@@ -93,6 +95,7 @@ impl Default for IntegrationState {
             power_state: PowerState::Unknown,
             battery_percent: None,
             session_state: SessionState::default(),
+            appearance: None,
         }
     }
 }
@@ -193,6 +196,10 @@ impl HostIntegrations {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).power_state
     }
 
+    pub(crate) fn appearance(&self) -> Option<SceneAppearance> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).appearance
+    }
+
     pub(crate) fn snapshot_for_output(&self, output: &str) -> OutputIntegrationSnapshot {
         let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut policy = state
@@ -266,6 +273,8 @@ impl HostIntegrations {
             battery_percent: Option<u8>,
             session_locked: bool,
             session_idle: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            appearance: Option<&'a str>,
             adaptive_enabled: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             adaptive_fps_cap: Option<u32>,
@@ -290,6 +299,10 @@ impl HostIntegrations {
                 battery_percent: state.battery_percent,
                 session_locked: state.session_state.locked || state.session_state.sleeping,
                 session_idle: state.session_state.idle,
+                appearance: state.appearance.map(|a| match a {
+                    SceneAppearance::Light => "light",
+                    SceneAppearance::Dark => "dark",
+                }),
                 adaptive_enabled: !state.adaptive.is_disabled(),
                 adaptive_fps_cap: if state.power_state == PowerState::Battery {
                     state.adaptive.on_battery_fps
@@ -382,6 +395,11 @@ impl HostIntegrations {
             state.session_state = session_state;
             state.policy_generation = state.policy_generation.wrapping_add(1);
         }
+    }
+
+    fn update_appearance(&self, appearance: Option<SceneAppearance>) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.appearance = appearance;
     }
 }
 
@@ -1060,6 +1078,7 @@ fn spawn_power_collector(
                 let adaptive = desired_cfg.lock().map(|cfg| cfg.adaptive).unwrap_or_default();
                 let reading = detect_power_reading(std::path::Path::new("/sys/class/power_supply"));
                 shared.update_power(reading, adaptive);
+                shared.update_appearance(detect_desktop_appearance());
                 for _ in 0..20 {
                     if shutdown.load(Ordering::Relaxed) {
                         break;

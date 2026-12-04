@@ -481,6 +481,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                             &cfg.scenes,
                             clock,
                             host_integrations.power_state(),
+                            host_integrations.appearance(),
                             &connected_outputs,
                         )
                     } else {
@@ -1922,6 +1923,7 @@ user_properties = { enabled = false }
             end: None,
             days: Vec::new(),
             power: None,
+            appearance: None,
             outputs: Vec::new(),
         });
         let mut automation = crate::runtime::scenes::SceneRuntime::default();

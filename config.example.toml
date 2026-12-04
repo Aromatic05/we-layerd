@@ -77,12 +77,19 @@ fullscreen = "keep"
 # pause_on_idle_secs = 300
 
 # Optional ordered scene conditions for profiles defined under [profiles.definitions].
+# Supports fixed HH:MM times, solar times ("sunrise", "sunset", "sunrise+30", "sunset-15" with latitude/longitude),
+# weekday filters, power state ("ac"/"battery"), system appearance ("light"/"dark"), and output presence.
+# [scenes]
+# latitude = 39.9042
+# longitude = 116.4074
+#
 # [[scenes.rules]]
 # profile = "Desk"
-# start = "09:00"
-# end = "18:00"
+# start = "sunrise"
+# end = "sunset"
 # days = ["mon", "tue", "wed", "thu", "fri"]
 # power = "ac"
+# appearance = "light"
 # outputs = ["DP-1"]
 
 # Runs asynchronously after an output presents the first frame of a successful apply or switch.

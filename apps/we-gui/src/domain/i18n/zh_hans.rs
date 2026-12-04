@@ -70,6 +70,9 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::SceneDays => "适用星期（不选表示每天）",
         Text::SceneEveryDay => "每天",
         Text::ScenePower => "电源条件",
+        Text::SceneAppearance => "系统外观",
+        Text::SceneLight => "浅色",
+        Text::SceneDark => "深色",
         Text::SceneAny => "不限",
         Text::SceneAc => "接通电源",
         Text::SceneBattery => "电池供电",
@@ -163,7 +166,9 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::AspectConfirmTitle => "应用此壁纸之前",
         Text::AspectConfirmApply => "仍然应用",
         Text::AspectConfirmCancel => "取消",
-        Text::RulesApplyToAllOutputs => "应用到所有显示器（任一显示器上的窗口会暂停或静音所有显示器）",
+        Text::RulesApplyToAllOutputs => {
+            "应用到所有显示器（任一显示器上的窗口会暂停或静音所有显示器）"
+        }
         Text::RuleKeep => "保持运行",
         Text::RuleMute => "静音壁纸",
         Text::RulePause => "暂停壁纸",

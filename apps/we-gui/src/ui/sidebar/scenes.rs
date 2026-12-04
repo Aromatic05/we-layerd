@@ -5,7 +5,7 @@ use iced::{
     widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input},
     Background, Border, Element, Fill, Theme,
 };
-use we_core::config::{RuntimeRuleAction, SceneDay, ScenePower};
+use we_core::config::{RuntimeRuleAction, SceneAppearance, SceneDay, ScenePower};
 
 use crate::{
     app::{App, Message},
@@ -31,6 +31,14 @@ fn power_options(language: Language) -> Vec<Localized<Option<ScenePower>>> {
         Localized::new(None, language.text(Text::SceneAny)),
         Localized::new(Some(ScenePower::Ac), language.text(Text::SceneAc)),
         Localized::new(Some(ScenePower::Battery), language.text(Text::SceneBattery)),
+    ]
+}
+
+fn appearance_options(language: Language) -> Vec<Localized<Option<SceneAppearance>>> {
+    vec![
+        Localized::new(None, language.text(Text::SceneAny)),
+        Localized::new(Some(SceneAppearance::Light), language.text(Text::SceneLight)),
+        Localized::new(Some(SceneAppearance::Dark), language.text(Text::SceneDark)),
     ]
 }
 
@@ -158,6 +166,9 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
             let powers = power_options(language);
             let selected_power = powers.iter().find(|option| option.value == rule.power).cloned();
+            let appearances = appearance_options(language);
+            let selected_appearance =
+                appearances.iter().find(|option| option.value == rule.appearance).cloned();
             let mut editor_panel = column![
                 row![
                     text(language.text(Text::SceneProfile)).size(15).width(Fill),
@@ -195,6 +206,11 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                     option.value
                 ))
                 .width(Fill),
+                text(language.text(Text::SceneAppearance)).size(13),
+                pick_list(appearances, selected_appearance, |option| {
+                    Message::SceneAppearanceSelected(option.value)
+                })
+                .width(Fill),
                 display_conditions,
                 row![
                     button(text(language.text(Text::SceneDuplicate)).size(13))
@@ -207,8 +223,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(9);
             if let Err(error) = editor.rules.validate() {
-                editor_panel =
-                    editor_panel.push(text(error).size(12).color(colors().error));
+                editor_panel = editor_panel.push(text(error).size(12).color(colors().error));
             }
             content = content.push(container(editor_panel).padding(14).style(panel_style));
         }
@@ -243,16 +258,14 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
     content = content.push(divider()).push(preview(app));
     if dirty {
-        content = content.push(
-            text(language.text(Text::SceneUnsaved)).size(13).color(colors().warning),
-        );
+        content =
+            content.push(text(language.text(Text::SceneUnsaved)).size(13).color(colors().warning));
     }
     if let Some(error) = &editor.error {
         content = content.push(text(error.clone()).size(13).color(colors().error));
     }
     if let Some(notice) = &editor.notice {
-        content =
-            content.push(text(notice.clone()).size(13).color(colors().success));
+        content = content.push(text(notice.clone()).size(13).color(colors().success));
     }
 
     container(scrollable(content.spacing(14)).height(Fill))
@@ -270,6 +283,9 @@ fn preview(app: &App) -> Element<'_, Message> {
     let selected_day = days.iter().find(|day| day.value == editor.preview_day).cloned();
     let powers = power_options(language);
     let selected_power = powers.iter().find(|p| p.value == editor.preview_power).cloned();
+    let appearances = appearance_options(language);
+    let selected_appearance =
+        appearances.iter().find(|a| a.value == editor.preview_appearance).cloned();
     let matching = match editor.preview() {
         Some((index, profile)) => {
             format!("{} #{:02} · {profile}", language.text(Text::SceneMatch), index + 1)
@@ -347,6 +363,10 @@ fn preview(app: &App) -> Element<'_, Message> {
             pick_list(powers, selected_power, |power| Message::ScenePreviewPowerSelected(
                 power.value
             ))
+            .width(Fill),
+            pick_list(appearances, selected_appearance, |appearance| {
+                Message::ScenePreviewAppearanceSelected(appearance.value)
+            })
             .width(Fill),
             outputs,
             text(matching).size(13),
