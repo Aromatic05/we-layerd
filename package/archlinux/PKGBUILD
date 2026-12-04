@@ -86,6 +86,13 @@ package() {
   install -Dm755 \
     target/we-renderer-upstream/install/lib/we-cef-helper \
     "${pkgdir}/usr/lib/we-cef-helper"
+  install -d "${pkgdir}/usr/share/gnome-shell/extensions/we-layerd@aromatic"
+  cp -a contrib/gnome-shell-extension/we-layerd@aromatic/. \
+    "${pkgdir}/usr/share/gnome-shell/extensions/we-layerd@aromatic/"
+  find "${pkgdir}/usr/share/gnome-shell/extensions/we-layerd@aromatic" \
+    -type d -exec chmod 0755 {} +
+  find "${pkgdir}/usr/share/gnome-shell/extensions/we-layerd@aromatic" \
+    -type f -exec chmod 0644 {} +
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 third_party/wallpaper-engine-renderer/LICENSE \
     "${pkgdir}/usr/share/licenses/${pkgname}/RENDERER-LICENSE"
