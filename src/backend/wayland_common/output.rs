@@ -1,3 +1,4 @@
+use crate::backend::wayland_common::outputs::SpanRegion;
 use crate::config::ScaleMode;
 
 pub(crate) const FRACTIONAL_SCALE_DENOMINATOR: u32 = 120;
@@ -190,6 +191,7 @@ pub(crate) struct OutputState {
     pub(crate) fallback_height: u32,
     pub(crate) scale_mode: ScaleMode,
     pub(crate) render_size_override: Option<(u32, u32)>,
+    pub(crate) span_region: Option<SpanRegion>,
     pub(crate) geometry: PresentationGeometry,
 }
 
@@ -208,6 +210,7 @@ impl OutputState {
             fallback_height: 1080,
             scale_mode,
             render_size_override: None,
+            span_region: None,
             geometry: PresentationGeometry {
                 render_width: 1920,
                 render_height: 1080,
@@ -264,6 +267,21 @@ impl OutputState {
             if self.logical_width > 0 { self.logical_width } else { self.fallback_width }.max(1);
         let viewport_height =
             if self.logical_height > 0 { self.logical_height } else { self.fallback_height }.max(1);
+        if let Some(region) = self.span_region {
+            let fw = frame_width.max(1) as f64;
+            let fh = frame_height.max(1) as f64;
+            let x = (region.x * fw).clamp(0.0, (fw - 1.0).max(0.0));
+            let y = (region.y * fh).clamp(0.0, (fh - 1.0).max(0.0));
+            let width = (region.width * fw).clamp(1.0, (fw - x).max(1.0));
+            let height = (region.height * fh).clamp(1.0, (fh - y).max(1.0));
+            return PresentationGeometry {
+                render_width: frame_width.max(1),
+                render_height: frame_height.max(1),
+                viewport_width,
+                viewport_height,
+                viewport_source: Some(ViewportSource { x, y, width, height }),
+            };
+        }
         geometry_with_render_extent(
             self.scale_mode,
             frame_width.max(1),
@@ -277,6 +295,7 @@ impl OutputState {
 #[cfg(test)]
 mod tests {
     use super::{OutputState, FRACTIONAL_SCALE_DENOMINATOR};
+    use crate::backend::wayland_common::outputs::SpanRegion;
     use crate::config::ScaleMode;
 
     #[test]
@@ -289,6 +308,22 @@ mod tests {
         output.recompute_geometry();
         assert_eq!(output.geometry.render_width, 2560);
         assert_eq!(output.geometry.render_height, 1440);
+    }
+
+    #[test]
+    fn span_region_crops_shared_frame_to_output_slice() {
+        let mut output = OutputState::new(ScaleMode::Cover);
+        output.logical_width = 1920;
+        output.logical_height = 1080;
+        output.span_region = Some(SpanRegion { x: 0.5, y: 0.0, width: 0.5, height: 1.0 });
+
+        let geom = output.geometry_for_frame(3840, 1080);
+        let source = geom.viewport_source.expect("span viewport source");
+        assert!((source.x - 1920.0).abs() < 1e-6);
+        assert!((source.y - 0.0).abs() < 1e-6);
+        assert!((source.width - 1920.0).abs() < 1e-6);
+        assert!((source.height - 1080.0).abs() < 1e-6);
+        assert_eq!((geom.viewport_width, geom.viewport_height), (1920, 1080));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use we_core::{
     config::{
-        AdaptiveConfig, HooksConfig, InputMode, IntegrationsConfig, OutputBinding,
+        AdaptiveConfig, HooksConfig, InputMode, IntegrationsConfig, MultiOutputMode, OutputBinding,
         RuntimeRulesConfig, SceneConfig,
     },
     playlist::PlaylistConfig,
@@ -59,6 +59,8 @@ pub struct GeneralConfig {
     pub fps_report_interval_secs: u64,
     #[serde(default)]
     pub scale_mode: ScaleMode,
+    #[serde(default)]
+    pub multi_output_mode: MultiOutputMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +179,7 @@ impl Default for GeneralConfig {
             show_fps: false,
             fps_report_interval_secs: default_fps_report_interval_secs(),
             scale_mode: ScaleMode::default(),
+            multi_output_mode: MultiOutputMode::default(),
         }
     }
 }
