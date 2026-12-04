@@ -14,9 +14,14 @@ use wayland_client::{
         wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
+};
+use wayland_protocols::wp::alpha_modifier::v1::client::{
+    wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
 };
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -46,8 +51,11 @@ use we_core::config::InputMode;
 use we_renderer::{DmabufFrame, Frame};
 
 use crate::backend::{
-    layer_shell::input_proxy,
-    layer_shell::state::{DmabufKey, DmabufPlaneKey, LayerShellState, WaylandBuffer},
+    layer_shell::{
+        input_proxy,
+        state::{DmabufKey, DmabufPlaneKey, LayerShellState, WaylandBuffer},
+        transition::FadeOverlay,
+    },
     wayland_common::{
         input::PointerAxis, output::FRACTIONAL_SCALE_DENOMINATOR, surface_role::SurfaceRole,
     },
@@ -636,6 +644,8 @@ impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListConten
 }
 
 delegate_noop!(LayerShellState: ignore WlCompositor);
+delegate_noop!(LayerShellState: ignore WlSubcompositor);
+delegate_noop!(LayerShellState: ignore WlSubsurface);
 delegate_noop!(LayerShellState: ignore WlSurface);
 delegate_noop!(LayerShellState: ignore WlRegion);
 delegate_noop!(LayerShellState: ignore ZwlrLayerShellV1);
@@ -644,6 +654,8 @@ delegate_noop!(LayerShellState: ignore WlShmPool);
 delegate_noop!(LayerShellState: ignore ZwpLinuxBufferParamsV1);
 delegate_noop!(LayerShellState: ignore WpViewporter);
 delegate_noop!(LayerShellState: ignore WpViewport);
+delegate_noop!(LayerShellState: ignore WpAlphaModifierV1);
+delegate_noop!(LayerShellState: ignore WpAlphaModifierSurfaceV1);
 delegate_noop!(LayerShellState: ignore WpCursorShapeManagerV1);
 delegate_noop!(LayerShellState: ignore WpCursorShapeDeviceV1);
 delegate_noop!(
@@ -783,11 +795,57 @@ pub(super) fn present_frame(
         state.frame_callback.pending = true;
         state.frame_callback.ready_for_next_frame = false;
     }
+    step_fade_transition(state, qh, std::time::Instant::now(), false);
+    let surface = state.objects.surface.as_ref().ok_or_else(|| anyhow!("no surface"))?;
     surface.commit();
     state.frame_stats.presented = state.frame_stats.presented.saturating_add(1);
     state.frame_stats.in_flight_count = state.buffers.in_flight.len() + 1;
     state.buffers.in_flight.push(entry);
     Ok(())
+}
+
+/// Advances an active fade-in transition using `wp_alpha_modifier_v1` when available,
+/// or the universal SHM subsurface overlay otherwise.
+pub(super) fn step_fade_transition(
+    state: &mut LayerShellState,
+    qh: &QueueHandle<LayerShellState>,
+    now: std::time::Instant,
+    commit_parent: bool,
+) {
+    let Some(fade) = state.fade_transition.as_mut() else {
+        return;
+    };
+    if let Some(alpha_surface) = state.objects.alpha_modifier_surface.as_ref() {
+        let multiplier = fade.sample_alpha_multiplier(now);
+        alpha_surface.set_multiplier(multiplier);
+        if commit_parent {
+            if let Some(surface) = state.objects.surface.as_ref() {
+                surface.commit();
+            }
+        }
+        if !fade.is_active() {
+            state.fade_transition = None;
+        }
+        return;
+    }
+
+    if let (Some(overlay), Some(shm)) = (state.fade_overlay.as_mut(), state.objects.shm.as_ref()) {
+        let alpha = fade.sample_overlay_alpha(now);
+        overlay.update(
+            shm,
+            qh,
+            state.presentation_geometry.viewport_width,
+            state.presentation_geometry.viewport_height,
+            alpha,
+        );
+        if !fade.is_active() {
+            state.fade_transition = None;
+            state.fade_overlay = None;
+        }
+        return;
+    }
+
+    state.fade_transition = None;
 }
 
 pub(super) fn begin_stop_teardown(state: &mut LayerShellState) -> Result<()> {
@@ -799,6 +857,11 @@ pub(super) fn begin_stop_teardown(state: &mut LayerShellState) -> Result<()> {
     state.pending_input_events.clear();
     state.clear_pointer_input();
     state.pointer_surface = None;
+    state.fade_transition = None;
+    if let Some(overlay) = state.fade_overlay.as_mut() {
+        overlay.detach();
+    }
+    state.fade_overlay = None;
     input_proxy::detach(state);
     if let Some(pointer) = state.objects.pointer.take() {
         release_wayland_pointer(pointer);
@@ -831,6 +894,8 @@ pub(super) fn init_wayland(
     seat: Option<WlSeat>,
     viewporter: Option<WpViewporter>,
     fractional_scale_manager: Option<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+    alpha_modifier: Option<WpAlphaModifierV1>,
+    subcompositor: Option<WlSubcompositor>,
 ) -> Result<()> {
     state.objects.compositor = Some(compositor.clone());
     state.compositor_version = compositor.version();
@@ -876,6 +941,22 @@ pub(super) fn init_wayland(
     }
     if fractional_scale_manager.is_none() {
         tracing::info!("fractional-scale-v1 unavailable, falling back to wl_output integer scale");
+    }
+
+    if state.fade_transition.is_some() {
+        if let Some(ref modifier) = alpha_modifier {
+            let alpha_surface = modifier.get_surface(surface, qh, ());
+            alpha_surface.set_multiplier(0);
+            state.objects.alpha_modifier_surface = Some(alpha_surface);
+        } else if let Some(ref subcompositor) = subcompositor {
+            state.fade_overlay = Some(FadeOverlay::create(
+                &compositor,
+                subcompositor,
+                surface,
+                viewporter.as_ref(),
+                qh,
+            ));
+        }
     }
 
     match role {

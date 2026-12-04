@@ -9,9 +9,13 @@ use tracing::{info, warn};
 use wayland_backend::client::WaylandError;
 use wayland_client::{
     globals::GlobalList,
-    protocol::{wl_compositor::WlCompositor, wl_output::WlOutput, wl_seat::WlSeat, wl_shm::WlShm},
+    protocol::{
+        wl_compositor::WlCompositor, wl_output::WlOutput, wl_seat::WlSeat, wl_shm::WlShm,
+        wl_subcompositor::WlSubcompositor,
+    },
     Connection, EventQueue, QueueHandle,
 };
+use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -33,6 +37,7 @@ use crate::{
             shared_frame::{FollowerReceiver, SharedFrameHub},
             state::{BufferBookkeeping, FrameCallbackState, LayerShellState, WaylandObjects},
             surface,
+            transition::FadeTransition,
         },
         traits::BackendContext,
         wayland_common::{
@@ -235,15 +240,22 @@ fn apply_host_integrations(
 }
 
 fn poll_timeout(now: Instant, next_tick_at: Instant, state: &LayerShellState) -> i32 {
-    if can_present_next_frame(state) {
-        return next_tick_at
+    let base = if can_present_next_frame(state) {
+        next_tick_at
             .checked_duration_since(now)
             .unwrap_or_default()
             .min(Duration::from_millis(100))
-            .as_millis() as i32;
+            .as_millis() as i32
+    } else {
+        100
+    };
+    if state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+        && state.frame_stats.presented > 0
+    {
+        base.min(16)
+    } else {
+        base
     }
-
-    100
 }
 
 fn poll_wayland(poll_fds: &mut [libc::pollfd; 2], timeout_ms: i32) -> Result<i32> {
@@ -435,6 +447,8 @@ pub(crate) fn run_output_with_shared(
     let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
     let fractional_scale_manager =
         globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
+    let alpha_modifier = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok();
+    let subcompositor = globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok();
 
     let cache_path = expand_tilde(&cfg.renderer.cache_path);
     let source_path = expand_tilde(&cfg.renderer.source);
@@ -540,6 +554,12 @@ pub(crate) fn run_output_with_shared(
         stopping: false,
         pending_input_events: crate::runtime::input::PendingInput::default(),
         discovered_output_names: Default::default(),
+        fade_transition: if matches!(role, SurfaceRole::LayerShell) {
+            FadeTransition::from_config(cfg.general.transition, cfg.general.transition_duration_ms)
+        } else {
+            None
+        },
+        fade_overlay: None,
     };
     state.output.render_size_override =
         match (cfg.renderer.render_width, cfg.renderer.render_height) {
@@ -569,6 +589,8 @@ pub(crate) fn run_output_with_shared(
         seat,
         viewporter,
         fractional_scale_manager,
+        alpha_modifier,
+        subcompositor,
     )?;
     status_sink(state.snapshot());
 
@@ -839,6 +861,11 @@ pub(crate) fn run_output_with_shared(
         }
 
         state.collect_released_buffers();
+        if state.frame_stats.presented > 0
+            && state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+        {
+            surface::step_fade_transition(&mut state, &qh, Instant::now(), true);
+        }
         status_sink(state.snapshot());
 
         // Tick at the configured rate. The renderer eventfd signals when that work produces a frame.
@@ -986,6 +1013,11 @@ pub(crate) fn run_output_with_shared(
         }
 
         state.collect_released_buffers();
+        if state.frame_stats.presented > 0
+            && state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+        {
+            surface::step_fade_transition(&mut state, &qh, Instant::now(), true);
+        }
         status_sink(state.snapshot());
     }
 }
@@ -1023,6 +1055,8 @@ pub(crate) fn run_follower_output(
     let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
     let fractional_scale_manager =
         globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
+    let alpha_modifier = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok();
+    let subcompositor = globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok();
 
     let mut output = OutputState::new(cfg.general.scale_mode);
     output.span_region = span_region;
@@ -1075,6 +1109,11 @@ pub(crate) fn run_follower_output(
         stopping: false,
         pending_input_events: crate::runtime::input::PendingInput::default(),
         discovered_output_names: Default::default(),
+        fade_transition: FadeTransition::from_config(
+            cfg.general.transition,
+            cfg.general.transition_duration_ms,
+        ),
+        fade_overlay: None,
     };
     state.objects.cursor_shape_manager = cursor_shape_manager;
 
@@ -1096,6 +1135,8 @@ pub(crate) fn run_follower_output(
         seat,
         viewporter,
         fractional_scale_manager,
+        alpha_modifier,
+        subcompositor,
     )?;
     surface::update_input_region(&mut state, &qh, true);
 

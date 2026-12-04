@@ -6,3 +6,4 @@ pub(crate) mod presenter;
 pub(crate) mod shared_frame;
 pub(crate) mod state;
 pub(crate) mod surface;
+pub(crate) mod transition;

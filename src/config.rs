@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use we_core::{
     config::{
         AdaptiveConfig, HooksConfig, InputMode, IntegrationsConfig, MultiOutputMode, OutputBinding,
-        RuntimeRulesConfig, SceneConfig,
+        RuntimeRulesConfig, SceneConfig, TransitionMode,
     },
     playlist::PlaylistConfig,
     profile::ProfileConfig,
@@ -61,6 +61,10 @@ pub struct GeneralConfig {
     pub scale_mode: ScaleMode,
     #[serde(default)]
     pub multi_output_mode: MultiOutputMode,
+    #[serde(default)]
+    pub transition: TransitionMode,
+    #[serde(default = "default_transition_duration_ms")]
+    pub transition_duration_ms: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +137,10 @@ fn default_fps_report_interval_secs() -> u64 {
     1
 }
 
+fn default_transition_duration_ms() -> u32 {
+    400
+}
+
 fn default_renderer_library_path() -> String {
     String::new()
 }
@@ -180,6 +188,8 @@ impl Default for GeneralConfig {
             fps_report_interval_secs: default_fps_report_interval_secs(),
             scale_mode: ScaleMode::default(),
             multi_output_mode: MultiOutputMode::default(),
+            transition: TransitionMode::default(),
+            transition_duration_ms: default_transition_duration_ms(),
         }
     }
 }
