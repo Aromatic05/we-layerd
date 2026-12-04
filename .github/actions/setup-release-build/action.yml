@@ -72,7 +72,7 @@ runs:
         } >> "${GITHUB_OUTPUT}"
 
     - name: Restore pinned Rust toolchain
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: |
           ${{ steps.paths.outputs.cargo-home }}/bin
@@ -80,7 +80,7 @@ runs:
         key: release-rustup-v6-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}
 
     - name: Restore Cargo source cache
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: |
           ${{ steps.paths.outputs.cargo-home }}/registry/index
@@ -91,7 +91,7 @@ runs:
           release-cargo-sources-v6-${{ runner.arch }}-
 
     - name: Restore checksum-verified packaging downloads
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: ${{ steps.paths.outputs.download-cache }}
         key: release-downloads-v6-${{ inputs.download-cache-key }}

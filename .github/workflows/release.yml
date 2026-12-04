@@ -37,7 +37,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -114,7 +114,7 @@ jobs:
             xdotool xz-utils zstd
 
       - name: Check out source and submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           submodules: recursive
@@ -211,7 +211,7 @@ jobs:
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.deb' -print -quit)"
 
       - name: Upload Ubuntu artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-ubuntu-amd64
           path: release-assets/*.deb
@@ -247,7 +247,7 @@ jobs:
             xdotool xz-utils zstd
 
       - name: Check out source and submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           submodules: recursive
@@ -347,7 +347,7 @@ jobs:
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.deb' -print -quit)"
 
       - name: Upload Ubuntu 24.04 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-ubuntu2404-amd64
           path: release-assets/*.deb
@@ -385,7 +385,7 @@ jobs:
             tar wayland-protocols xdotool xz-utils zstd
 
       - name: Check out source and submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           submodules: recursive
@@ -482,7 +482,7 @@ jobs:
           cp -v "${artifact}" release-assets/
 
       - name: Upload AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-appimage-x86_64
           path: release-assets/*.AppImage
@@ -520,7 +520,7 @@ jobs:
             wayland-devel wayland-protocols-devel xz
 
       - name: Check out source and submodules
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -549,7 +549,7 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       - name: Restore Cargo source cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ${{ steps.cache-paths.outputs.cargo-home }}/registry/index
@@ -560,7 +560,7 @@ jobs:
             fedora44-cargo-sources-v6-${{ runner.arch }}-
 
       - name: Restore pinned packaging downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ steps.cache-paths.outputs.download-cache }}
           key: release-downloads-v6-${{ hashFiles('package/common/versions.env') }}
@@ -623,7 +623,7 @@ jobs:
             -exec cp -v {} release-assets/ \;
 
       - name: Upload Fedora artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-fedora44-x86_64
           path: release-assets/*.rpm
@@ -649,25 +649,25 @@ jobs:
       contents: write
     steps:
       - name: Download Ubuntu 26.04 package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-ubuntu-amd64
           path: downloaded-artifacts/ubuntu2604
 
       - name: Download Ubuntu 24.04 package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-ubuntu2404-amd64
           path: downloaded-artifacts/ubuntu2404
 
       - name: Download AppImage package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-appimage-x86_64
           path: downloaded-artifacts/appimage
 
       - name: Download Fedora packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-fedora44-x86_64
           path: downloaded-artifacts/fedora
@@ -722,7 +722,7 @@ jobs:
       contents: write
     steps:
       - name: Check out default branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
