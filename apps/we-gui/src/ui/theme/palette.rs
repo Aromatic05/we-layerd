@@ -105,7 +105,7 @@ impl Colors {
         let field_bg = mix(window_bg, fg, 0.10);
         let hover = mix(window_bg, fg, 0.10);
         let track = mix(window_bg, fg, 0.20);
-        let border = mix(window_bg, fg, if dark { 0.15 } else { 0.15 });
+        let border = mix(window_bg, fg, 0.15);
         let outline = mix(window_bg, fg, 0.40);
         let fg_dim = mix(window_bg, fg, 0.70);
 

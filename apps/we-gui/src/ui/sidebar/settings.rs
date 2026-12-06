@@ -14,6 +14,7 @@ use iced::{
 };
 use we_core::config::{InputMode, RuntimeRuleAction};
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_settings_overlay<'a>(
     ui_settings: &'a UiSettings,
     language: Language,

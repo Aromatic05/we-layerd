@@ -1534,8 +1534,7 @@ fullscreen = "pause"
         save_scene_settings(&path, &paused, &adaptive).unwrap();
         assert_eq!(load_launch_settings(&path).unwrap().scenes, paused);
         assert_eq!(paused.rules, scenes.rules);
-        let mut empty_and_paused = SceneConfig::default();
-        empty_and_paused.enabled = false;
+        let empty_and_paused = SceneConfig { enabled: false, ..SceneConfig::default() };
         save_scene_settings(&path, &empty_and_paused, &adaptive).unwrap();
         assert_eq!(load_launch_settings(&path).unwrap().scenes, empty_and_paused);
         save_scene_settings(&path, &SceneConfig::default(), &AdaptiveConfig::default()).unwrap();

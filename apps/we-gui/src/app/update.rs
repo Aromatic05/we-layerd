@@ -2058,6 +2058,43 @@ fn output_runtime_state(runtime: &toml::value::Table) -> OutputRuntimeState {
     OutputRuntimeState { source, playlist_active, playlist_index }
 }
 
+/// Warnings shown in a confirmation dialog before applying the selected
+/// wallpaper (an empty display selection targets every display):
+/// - a web wallpaper targeting several displays only runs on one of them;
+/// - one line per landscape display targeted by a portrait wallpaper.
+///
+/// Computed when applying, so it also works for a wallpaper selected before
+/// we-gui started.
+fn aspect_mismatch_warnings(app: &App) -> Vec<String> {
+    if app.sidebar == Some(Sidebar::Playlist) {
+        return Vec::new();
+    }
+    let Some(entry) = app
+        .selected_id
+        .as_deref()
+        .and_then(|id| app.entries.iter().find(|entry| entry.id == id))
+    else {
+        return Vec::new();
+    };
+    let targets: Vec<&String> = app
+        .outputs
+        .iter()
+        .filter(|output| app.selected_outputs.is_empty() || app.selected_outputs.contains(*output))
+        .collect();
+    let mut warnings = Vec::new();
+    if entry.ty == we_core::wallpaper::WallpaperType::Web && targets.len() > 1 {
+        warnings.push(app.language.web_single_display_warning(targets.len()));
+    }
+    let canvas = crate::domain::aspect::scene_canvas_size(entry);
+    let portrait = crate::domain::aspect::is_portrait_wallpaper(canvas, &entry.title);
+    warnings.extend(targets.iter().filter_map(|output| {
+        let display = *app.output_geometry.get(*output)?;
+        crate::domain::aspect::should_warn_orientation(portrait, display)
+            .then(|| app.language.aspect_warning(canvas, output, display))
+    }));
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -2217,40 +2254,4 @@ playlist_index = -1
         // A window too narrow for both minimums keeps the requested ratio.
         assert_eq!(clamp_library_ratio(400.0, 0.9), 0.9);
     }
-}
-
-/// Warnings shown in a confirmation dialog before applying the selected
-/// wallpaper (an empty display selection targets every display):
-/// - a web wallpaper targeting several displays only runs on one of them;
-/// - one line per landscape display targeted by a portrait wallpaper.
-/// Computed when applying, so it also works for a wallpaper selected before
-/// we-gui started.
-fn aspect_mismatch_warnings(app: &App) -> Vec<String> {
-    if app.sidebar == Some(Sidebar::Playlist) {
-        return Vec::new();
-    }
-    let Some(entry) = app
-        .selected_id
-        .as_deref()
-        .and_then(|id| app.entries.iter().find(|entry| entry.id == id))
-    else {
-        return Vec::new();
-    };
-    let targets: Vec<&String> = app
-        .outputs
-        .iter()
-        .filter(|output| app.selected_outputs.is_empty() || app.selected_outputs.contains(*output))
-        .collect();
-    let mut warnings = Vec::new();
-    if entry.ty == we_core::wallpaper::WallpaperType::Web && targets.len() > 1 {
-        warnings.push(app.language.web_single_display_warning(targets.len()));
-    }
-    let canvas = crate::domain::aspect::scene_canvas_size(entry);
-    let portrait = crate::domain::aspect::is_portrait_wallpaper(canvas, &entry.title);
-    warnings.extend(targets.iter().filter_map(|output| {
-        let display = *app.output_geometry.get(*output)?;
-        crate::domain::aspect::should_warn_orientation(portrait, display)
-            .then(|| app.language.aspect_warning(canvas, output, display))
-    }));
-    warnings
 }

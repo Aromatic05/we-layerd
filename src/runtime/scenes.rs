@@ -138,7 +138,7 @@ impl SceneRuntime {
         let mut next = config.clone();
         if let Err(error) = apply_profile_to_outputs(
             &config.profiles,
-            &profile,
+            profile,
             &config.playlists,
             &mut next.outputs,
             source_available,

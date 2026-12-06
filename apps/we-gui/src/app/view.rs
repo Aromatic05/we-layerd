@@ -134,7 +134,7 @@ fn aspect_confirm_dialog<'a>(app: &'a App, warnings: &'a [String]) -> Element<'a
                 button(text(language.text(Text::AspectConfirmApply)).size(14))
                     .on_press(Message::AspectConfirmApply)
                     .padding([8, 16])
-                    .style(|theme, status| iced::widget::button::primary(theme, status)),
+                    .style(iced::widget::button::primary),
             ]
             .spacing(10),
         ]

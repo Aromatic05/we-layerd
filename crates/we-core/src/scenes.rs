@@ -139,7 +139,7 @@ mod tests {
         }
     }
 
-    fn matching<'a>(scenes: &'a SceneConfig, minute: u16, day: SceneDay) -> Option<&'a str> {
+    fn matching(scenes: &SceneConfig, minute: u16, day: SceneDay) -> Option<&str> {
         matching_scene(scenes, minute, day, None, &[]).map(|(_, rule)| rule.profile.as_str())
     }
 
