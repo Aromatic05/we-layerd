@@ -2,7 +2,7 @@ use iced::Task;
 use we_core::wallpaper::settings::{RenderResolution, WallpaperSettings};
 
 use crate::{
-    domain::runtime_status::RuntimeStatus,
+    domain::runtime_status::{NoticeLevel, RuntimeStatus},
     services::{config, runtime},
     ui::sidebar::detail as wallpaper_detail,
 };
@@ -42,19 +42,16 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
             // running. Re-applying the config (PlayPressed) would leave the manual pause in
             // place forever; resume it instead.
             if app.playback_paused {
-                if runtime::send_control("resume") {
-                    app.playback_paused = false;
-                    app.playback_running = true;
-                }
-                return Task::none();
+                return Task::perform(runtime::send_control_async("resume"), |result| {
+                    Message::PlaybackControlCompleted { pause: false, result }
+                });
             }
             if !app.selected_wallpaper_is_running() {
                 return super::update::update(app, Message::PlayPressed);
             }
-            if runtime::send_control("pause") {
-                app.playback_paused = true;
-            }
-            return Task::none();
+            return Task::perform(runtime::send_control_async("pause"), |result| {
+                Message::PlaybackControlCompleted { pause: true, result }
+            });
         }
         DetailMessage::Stop => return super::update::update(app, Message::StopPressed),
         DetailMessage::ToggleOutput(output) => {
@@ -158,7 +155,7 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         return schedule_live_update(app);
     }
     if let Err(error) = persist_wallpaper_profiles(app) {
-        app.runtime_status = RuntimeStatus::ConfigSaveFailed(error.clone());
+        app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
         eprintln!("failed to save config: {error}");
     }
     Task::none()
@@ -176,7 +173,7 @@ pub(crate) fn on_live_update_completed(app: &mut App) -> Task<Message> {
 
 fn schedule_live_update(app: &mut App) -> Task<Message> {
     if let Err(error) = persist_playback_config(app) {
-        app.runtime_status = RuntimeStatus::ConfigSaveFailed(error.clone());
+        app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
         eprintln!("failed to save config: {error}");
         return Task::none();
     }
@@ -189,7 +186,7 @@ fn schedule_live_update(app: &mut App) -> Task<Message> {
 
 fn dispatch_live_update(app: &mut App) -> Task<Message> {
     if let Err(error) = persist_playback_config(app) {
-        app.runtime_status = RuntimeStatus::ConfigSaveFailed(error.clone());
+        app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
         eprintln!("failed to save config: {error}");
         app.live_update_in_flight = false;
         return Task::none();

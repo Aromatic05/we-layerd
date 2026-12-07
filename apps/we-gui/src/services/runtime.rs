@@ -1,8 +1,9 @@
 use std::{
     ffi::OsStr,
+    fs,
     io,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::Duration,
 };
 
@@ -16,6 +17,22 @@ pub(crate) enum DaemonStatus {
     Running(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoctorSeverity {
+    Ok,
+    Warn,
+    Err,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DoctorEntry {
+    pub severity: DoctorSeverity,
+    pub key: String,
+    pub detail: String,
+    pub raw: String,
+}
+
 pub fn layerd_is_available() -> bool {
     resolve_layerd_executable().is_some()
 }
@@ -25,56 +42,63 @@ pub fn layerd_executable() -> Option<PathBuf> {
 }
 
 pub fn try_switch(config_path: &Path) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
-    command.arg("switch").arg("--config").arg(config_path);
-    command_succeeds_quietly(&mut command)
+    try_switch_result(config_path).is_ok()
 }
 
-pub fn reload_scene_settings(config_path: &Path) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+pub fn try_switch_result(config_path: &Path) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
+    command.arg("switch").arg("--config").arg(config_path);
+    run_command_capture(&mut command)
+}
+
+pub fn reload_scene_settings_result(config_path: &Path) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("reload-scenes").arg("--config").arg(config_path);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn send_control(action: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+    send_control_result(action).is_ok()
+}
+
+pub fn send_control_result(action: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("ctl").arg(action);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn play_playlist(name: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+    play_playlist_result(name).is_ok()
+}
+
+pub fn play_playlist_result(name: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("playlist").arg("play").arg(name);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn send_playlist_action(action: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
-    command.arg("playlist").arg(action);
-    command_succeeds_quietly(&mut command)
+    send_playlist_action_result(action).is_ok()
 }
 
-pub fn send_output_playlist_action(output: &str, action: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+pub fn send_playlist_action_result(action: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
+    command.arg("playlist").arg(action);
+    run_command_capture(&mut command)
+}
+
+pub fn send_output_playlist_action_result(output: &str, action: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("playlist").arg(action).arg("--output").arg(output);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn start(config_path: &Path) -> std::io::Result<Child> {
     let mut command = layerd_command()?;
     command.arg("run").arg("--config").arg(config_path).stdin(Stdio::null());
+    if let Some(log_file) = open_daemon_log_file() {
+        command.stderr(Stdio::from(log_file));
+    }
     // Run the daemon in its own process group so it outlives the GUI: a
     // Ctrl+C or hangup aimed at we-gui (e.g. from a terminal) must not stop
     // the wallpaper.
@@ -122,6 +146,143 @@ pub fn fetch_status_sync() -> Result<DaemonStatus, String> {
 
 pub async fn fetch_status() -> Result<DaemonStatus, String> {
     fetch_status_sync()
+}
+
+pub async fn send_control_async(action: &'static str) -> Result<(), String> {
+    send_control_result(action)
+}
+
+pub async fn stop_async(mut child: Option<Child>) -> bool {
+    stop(&mut child)
+}
+
+pub async fn reload_scene_settings_async(config_path: PathBuf) -> Result<bool, String> {
+    if !daemon_is_running() {
+        return Ok(false);
+    }
+    reload_scene_settings_result(&config_path)?;
+    Ok(true)
+}
+
+pub async fn run_doctor(config_path: PathBuf) -> Result<Vec<DoctorEntry>, String> {
+    let output = layerd_command()
+        .map_err(|error| error.to_string())?
+        .arg("doctor")
+        .arg("--config")
+        .arg(&config_path)
+        .output()
+        .map_err(|error| error.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let entries = parse_doctor_output(&stdout);
+    if !entries.is_empty() {
+        return Ok(entries);
+    }
+    if !output.status.success() {
+        return Err(summarize_output(&output.stderr, &output.stdout, output.status));
+    }
+    let fallback = stderr.trim();
+    if !fallback.is_empty() {
+        return Ok(parse_doctor_output(fallback));
+    }
+    Err("we-layerd doctor returned no output".to_string())
+}
+
+pub(crate) fn parse_doctor_output(raw: &str) -> Vec<DoctorEntry> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (severity, rest) = if let Some(rest) = line.strip_prefix("OK ") {
+                (DoctorSeverity::Ok, rest)
+            } else if let Some(rest) = line.strip_prefix("WARN ") {
+                (DoctorSeverity::Warn, rest)
+            } else if let Some(rest) = line.strip_prefix("ERR ") {
+                (DoctorSeverity::Err, rest)
+            } else {
+                (DoctorSeverity::Info, line)
+            };
+            let (key, detail) = match rest.split_once(" = ") {
+                Some((key, detail)) => (key.trim().to_string(), detail.trim().to_string()),
+                None => (String::new(), rest.trim().to_string()),
+            };
+            DoctorEntry { severity, key, detail, raw: line.to_string() }
+        })
+        .collect()
+}
+
+pub(crate) fn build_diagnostic_report(
+    doctor: &[DoctorEntry],
+    doctor_error: Option<&str>,
+    runtime_status_text: &str,
+    recent_log: Option<&str>,
+) -> String {
+    let mut sections = Vec::new();
+    sections.push(format!("=== we-gui {} diagnostics ===", env!("CARGO_PKG_VERSION")));
+    if !doctor.is_empty() {
+        let lines = doctor.iter().map(|entry| entry.raw.as_str()).collect::<Vec<_>>().join("\n");
+        sections.push(format!("[doctor]\n{lines}"));
+    } else if let Some(error) = doctor_error {
+        sections.push(format!("[doctor]\nERROR: {error}"));
+    } else {
+        sections.push("[doctor]\n(not run)".to_string());
+    }
+    sections.push(format!("[runtime_status]\n{runtime_status_text}"));
+    if let Some(log) = recent_log {
+        sections.push(format!("[daemon_log_tail]\n{log}"));
+    }
+    sections.join("\n\n")
+}
+
+pub fn daemon_log_path() -> Option<PathBuf> {
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(state_home).join("we-layerd").join("we-layerd.log"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".local").join("state").join("we-layerd").join("we-layerd.log"))
+}
+
+fn open_daemon_log_file() -> Option<fs::File> {
+    let path = daemon_log_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).ok()?;
+    }
+    fs::OpenOptions::new().create(true).write(true).truncate(true).open(path).ok()
+}
+
+pub fn read_recent_daemon_log(max_lines: usize) -> Option<String> {
+    let path = daemon_log_path()?;
+    read_recent_daemon_log_from(&path, max_lines)
+}
+
+fn read_recent_daemon_log_from(path: &Path, max_lines: usize) -> Option<String> {
+    let content = fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> =
+        content.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(max_lines.max(1));
+    Some(lines[start..].join("\n"))
+}
+
+pub fn inspect_exited_child(child: &mut Option<Child>) -> Option<String> {
+    let process = child.as_mut()?;
+    let status = match process.try_wait() {
+        Ok(Some(status)) => status,
+        Ok(None) => return None,
+        Err(error) => return Some(format!("failed to check daemon process status: {error}")),
+    };
+    *child = None;
+    if status.success() {
+        return None;
+    }
+    let tail = read_recent_daemon_log(4);
+    Some(match tail {
+        Some(log) => format!("daemon exited immediately ({status}): {log}"),
+        None => format!("daemon exited immediately ({status})"),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,11 +448,29 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn command_succeeds_quietly(command: &mut Command) -> bool {
-    command
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    run_command_capture(command).is_ok()
+}
+
+fn run_command_capture(command: &mut Command) -> Result<(), String> {
+    let output = command.output().map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(summarize_output(&output.stderr, &output.stdout, output.status))
+}
+
+fn summarize_output(stderr: &[u8], stdout: &[u8], status: ExitStatus) -> String {
+    let pick_last_line = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string)
+    };
+    pick_last_line(stderr)
+        .or_else(|| pick_last_line(stdout))
+        .unwrap_or_else(|| format!("command exited with {status}"))
 }
 
 fn classify_daemon_status(succeeded: bool, stdout: &[u8]) -> DaemonStatus {
@@ -431,5 +610,57 @@ mod tests {
         );
 
         assert!(!succeeded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_capture_returns_stderr_without_leaking() {
+        let err = super::run_command_capture(
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg("printf 'first line\\nreal failure\\n' >&2; exit 1"),
+        )
+        .expect_err("failing command should return stderr");
+        assert_eq!(err, "real failure");
+    }
+
+    #[test]
+    fn read_recent_daemon_log_returns_last_non_empty_lines() {
+        let root = std::env::temp_dir().join(format!("we-gui-log-test-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("create temp dir");
+        let log = root.join("we-layerd.log");
+        fs::write(&log, "line 1\n\nline 2\nline 3\nline 4\n").expect("write log");
+        let tail = super::read_recent_daemon_log_from(&log, 2).expect("log tail");
+        assert_eq!(tail, "line 3\nline 4");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn parse_doctor_output_classifies_severities() {
+        let parsed = super::parse_doctor_output(
+            "OK backend = layer-shell\nWARN config = using built-in defaults\nERR renderer_library = not found\n",
+        );
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].severity, super::DoctorSeverity::Ok);
+        assert_eq!(parsed[0].key, "backend");
+        assert_eq!(parsed[0].detail, "layer-shell");
+        assert_eq!(parsed[1].severity, super::DoctorSeverity::Warn);
+        assert_eq!(parsed[2].severity, super::DoctorSeverity::Err);
+        assert_eq!(parsed[2].key, "renderer_library");
+    }
+
+    #[test]
+    fn build_diagnostic_report_includes_all_sections() {
+        let doctor = super::parse_doctor_output("OK backend = layer-shell\nERR wayland = missing");
+        let report = super::build_diagnostic_report(
+            &doctor,
+            None,
+            "phase = \"running\"",
+            Some("ERROR egl init failed"),
+        );
+        assert!(report.contains("[doctor]"));
+        assert!(report.contains("ERR wayland = missing"));
+        assert!(report.contains("[runtime_status]\nphase = \"running\""));
+        assert!(report.contains("[daemon_log_tail]\nERROR egl init failed"));
     }
 }

@@ -1,13 +1,14 @@
 use crate::ui::theme::colors;
 use iced::{
-    alignment::Horizontal,
-    widget::{container, pane_grid, stack, text},
-    window, Element, Fill,
+    alignment::Vertical,
+    widget::{button, column, container, pane_grid, row, stack, text},
+    window, Background, Border, Element, Fill,
 };
 
 use crate::{
     domain::{
         i18n::Text,
+        runtime_status::{NoticeLevel, RuntimeStatus},
         ui_state::{Pane, Sidebar},
     },
     ui::sidebar::{detail, playlist, profile, scenes, settings},
@@ -37,26 +38,70 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         None => content,
     };
 
-    if app.layerd_available {
-        content
-    } else {
-        stack![
-            content,
-            container(
-                text(
-                    app.language.runtime_status(
-                        &crate::domain::runtime_status::RuntimeStatus::DaemonNotFound,
-                    )
-                )
-                .size(18)
-                .color(colors().error),
-            )
-            .width(Fill)
-            .align_x(Horizontal::Center)
-            .padding(16),
-        ]
-        .into()
+    let mut banners = column![].spacing(6);
+    let mut has_banner = false;
+    if !app.layerd_available {
+        has_banner = true;
+        banners = banners.push(notice_banner(
+            NoticeLevel::Error,
+            app.language.runtime_status(&RuntimeStatus::DaemonNotFound),
+            false,
+        ));
     }
+    if let Some(notice) = &app.notice {
+        has_banner = true;
+        banners = banners.push(notice_banner(notice.level, notice.message.clone(), true));
+    }
+
+    if has_banner {
+        column![
+            container(banners)
+                .width(Fill)
+                .padding(iced::Padding { top: 10.0, right: 16.0, bottom: 0.0, left: 16.0 })
+                .style(|_| container::Style {
+                    background: Some(Background::Color(colors().window_bg)),
+                    ..Default::default()
+                }),
+            content,
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into()
+    } else {
+        content
+    }
+}
+
+fn notice_banner<'a>(
+    level: NoticeLevel,
+    message: String,
+    dismissible: bool,
+) -> Element<'a, Message> {
+    let accent = match level {
+        NoticeLevel::Info => colors().accent,
+        NoticeLevel::Warning => colors().warning,
+        NoticeLevel::Error => colors().error,
+    };
+    let mut bar = row![text(message).size(13).color(accent).width(Fill)]
+        .spacing(12)
+        .align_y(Vertical::Center);
+    if dismissible {
+        bar = bar.push(
+            button(text("×").size(15))
+                .on_press(Message::DismissNotice)
+                .padding([2, 8])
+                .style(detail::outlined_button_style),
+        );
+    }
+    container(bar)
+        .width(Fill)
+        .padding([8, 12])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(colors().card_bg)),
+            border: Border { radius: 10.0.into(), width: 1.0, color: accent },
+            ..Default::default()
+        })
+        .into()
 }
 
 pub(crate) fn daemon_view(app: &App, _window: window::Id) -> Element<'_, Message> {
@@ -69,6 +114,9 @@ fn sidebar_view(app: &App, sidebar: Sidebar) -> Element<'_, Message> {
             &app.ui_settings,
             app.language,
             &app.runtime_status,
+            &app.doctor_entries,
+            app.doctor_pending,
+            app.doctor_error.as_deref(),
             app.autostart_enabled,
             app.autostart_system_managed,
             app.autostart_pending,

@@ -17,13 +17,13 @@ use crate::{
         i18n::Language,
         library_scan::LibraryScanScheduler,
         playlist_editor::{LegacyShuffleMigration, MoveDirection},
-        runtime_status::RuntimeStatus,
+        runtime_status::{NoticeLevel, RuntimeStatus, UiNotice},
         scene_editor::SceneEditor,
         settings::{ScaleModeOption, UiSettings},
         ui_state::{AnimatedPreview, GifFrame, Pane, Sidebar},
     },
     platform::tray,
-    services::runtime::DaemonStatus,
+    services::runtime::{DaemonStatus, DoctorEntry},
     ui::sidebar::detail::DetailMessage,
 };
 
@@ -72,6 +72,10 @@ pub(crate) struct App {
     pub language: Language,
     pub preferences_path: Option<PathBuf>,
     pub runtime_status: RuntimeStatus,
+    pub notice: Option<UiNotice>,
+    pub doctor_entries: Vec<DoctorEntry>,
+    pub doctor_pending: bool,
+    pub doctor_error: Option<String>,
     pub autostart_enabled: bool,
     pub autostart_system_managed: bool,
     pub autostart_pending: bool,
@@ -134,16 +138,6 @@ impl App {
             && self.running_source.as_deref() == Some(source.as_ref())
     }
 
-    pub(crate) fn shutdown_runtime(&mut self) -> bool {
-        if self.runtime_shutdown {
-            return true;
-        }
-        self.runtime_shutdown = true;
-        let stopped = crate::services::runtime::stop(&mut self.runtime_child);
-        self.clear_playback_state();
-        stopped
-    }
-
     /// Quitting the GUI must not take the wallpaper down with it: the daemon
     /// runs detached and only the explicit Stop action ends it. Forget the
     /// child handle (dropping a `Child` never kills the process).
@@ -163,6 +157,15 @@ impl App {
         self.runtime_playlist_active = None;
         self.runtime_playlist_index = None;
         self.runtime_outputs.clear();
+    }
+
+    pub(crate) fn set_notice(&mut self, level: NoticeLevel, message: impl Into<String>) {
+        self.notice = Some(UiNotice { level, message: message.into() });
+    }
+
+    pub(crate) fn set_status_notice(&mut self, level: NoticeLevel, status: RuntimeStatus) {
+        let message = self.language.runtime_status(&status);
+        self.set_notice(level, message);
     }
 }
 
@@ -294,4 +297,11 @@ pub(crate) enum Message {
     OutputGeometryLoaded(Result<Vec<crate::services::runtime::OutputGeometry>, String>),
     ToggleOutput(String),
     LiveUpdateCompleted,
+    DismissNotice,
+    RunDoctor,
+    DoctorLoaded(Result<Vec<DoctorEntry>, String>),
+    CopyDiagnostics,
+    StopCompleted(bool),
+    PlaybackControlCompleted { pause: bool, result: Result<(), String> },
+    SceneReloadCompleted(Result<bool, String>),
 }

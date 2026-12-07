@@ -187,6 +187,12 @@ impl Language {
             (Self::SimplifiedChinese, RuntimeStatus::ProfileError(detail)) => {
                 format!("配置档错误：{detail}")
             }
+            (Self::English, RuntimeStatus::ScanFailed(detail)) => {
+                format!("failed to scan wallpaper library: {detail}")
+            }
+            (Self::SimplifiedChinese, RuntimeStatus::ScanFailed(detail)) => {
+                format!("扫描壁纸库失败：{detail}")
+            }
         }
     }
 }
@@ -391,6 +397,12 @@ pub(crate) enum Text {
     MsaaSceneOnly,
     RendererDiagnostics,
     NoRendererDiagnostics,
+    EnvironmentDiagnostics,
+    RunDiagnostics,
+    RunningDiagnostics,
+    CopyDiagnosticReport,
+    DiagnosticsNotRun,
+    DiagnosticsCopied,
     FillCover,
     FillFit,
     FillStretch,
