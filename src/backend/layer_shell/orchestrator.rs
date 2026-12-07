@@ -11,7 +11,11 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 use tracing::{info, warn};
-use we_core::config::OutputBinding;
+use we_core::{
+    config::OutputBinding,
+    install_layout::expand_tilde,
+    wallpaper::{settings::WallpaperFillMode, wallpaper_type_from_source, WallpaperType},
+};
 
 use crate::{
     backend::{
@@ -23,7 +27,9 @@ use crate::{
     config::Config,
     ipc::{ControlCommand, OutputPlaylistAction, OutputPlaylistRequest, RuntimeLoopExit},
     runtime::{
-        playlist::{self, AdvanceDirection, PlaylistRuntime, PlaylistSelection},
+        playlist::{
+            self, AdvanceDirection, OutputPlaylistStateStore, PlaylistRuntime, PlaylistSelection,
+        },
         status::RuntimeStatusSnapshot,
     },
 };
@@ -366,7 +372,7 @@ pub(crate) fn run_with_surface(
                     )?;
                 }
                 // Handled globally in the IPC layer; nothing to forward here.
-                ControlCommand::Mute | ControlCommand::Unmute => {}
+                ControlCommand::Mute | ControlCommand::Unmute | ControlCommand::LiveUpdate => {}
             }
         }
 
@@ -384,7 +390,11 @@ pub(crate) fn run_with_surface(
                         continue;
                     }
                 }
-                let result = handle_output_playlist_request(&request, &mut workers);
+                let result = handle_output_playlist_request(
+                    &request,
+                    &mut workers,
+                    &ctx.output_playlist_state,
+                );
                 let _ = request.reply.send(result.map_err(|error| error.to_string()));
             }
         }
@@ -493,6 +503,7 @@ fn reconcile_live_workers(
                         spec,
                         ctx.shutdown_requested.clone(),
                         ctx.host_integrations.clone(),
+                        ctx.output_playlist_state.clone(),
                         worker_event_tx.clone(),
                         surface.clone(),
                     ) {
@@ -520,6 +531,7 @@ fn reconcile_live_workers(
                         spec,
                         ctx.shutdown_requested.clone(),
                         ctx.host_integrations.clone(),
+                        ctx.output_playlist_state.clone(),
                         worker_event_tx.clone(),
                         surface.clone(),
                     ) {
@@ -563,14 +575,88 @@ fn reconfigure_worker_in_place(worker: &mut OutputWorker, spec: &OutputSpec) -> 
     let Ok(mut config) = worker.desired_cfg.lock() else {
         return false;
     };
+    let command = if can_live_update_config(&config, &spec.config) {
+        ControlCommand::LiveUpdate
+    } else {
+        ControlCommand::Reconfigure
+    };
     *config = spec.config.clone();
     drop(config);
 
-    if worker.control_tx.send(ControlCommand::Reconfigure).is_err() {
+    if worker.control_tx.send(command).is_err() {
         return false;
     }
     worker.fingerprint = spec.fingerprint.clone();
     true
+}
+
+fn can_live_update_config(current: &Config, next: &Config) -> bool {
+    if current.renderer.source.trim().is_empty() || current.renderer.source != next.renderer.source
+    {
+        return false;
+    }
+    let wallpaper_type = wallpaper_type_from_source(&expand_tilde(&next.renderer.source))
+        .unwrap_or(WallpaperType::Unknown);
+    can_live_update_for_type(current, next, wallpaper_type)
+}
+
+fn can_live_update_for_type(
+    current: &Config,
+    next: &Config,
+    wallpaper_type: WallpaperType,
+) -> bool {
+    if current.renderer.source.trim().is_empty() || current.renderer.source != next.renderer.source
+    {
+        return false;
+    }
+    let Ok(left) = live_update_base_fingerprint(current, wallpaper_type) else {
+        return false;
+    };
+    let Ok(right) = live_update_base_fingerprint(next, wallpaper_type) else {
+        return false;
+    };
+    left == right
+}
+
+fn live_update_base_fingerprint(config: &Config, wallpaper_type: WallpaperType) -> Result<String> {
+    let mut base = config.clone();
+    base.outputs.clear();
+    base.profiles = Default::default();
+    base.gnome = Default::default();
+    base.hooks = Default::default();
+    base.integrations = Default::default();
+    base.rules = Default::default();
+    base.adaptive = Default::default();
+    base.scenes = Default::default();
+    base.playlists = Default::default();
+    base.wallpapers.clear();
+
+    base.renderer.fps = 60;
+    base.renderer.max_fps = None;
+    base.renderer.volume = 1.0;
+    base.renderer.muted = false;
+    base.renderer.suppress_audio = false;
+    if wallpaper_type != WallpaperType::Web {
+        base.renderer.speed = 1.0;
+    }
+    if wallpaper_type == WallpaperType::Scene {
+        base.renderer.fill_mode = WallpaperFillMode::Cover;
+        base.renderer.options_json =
+            strip_scene_user_properties(base.renderer.options_json.as_deref());
+    }
+    toml::to_string(&base).context("failed to fingerprint live-update baseline")
+}
+
+fn strip_scene_user_properties(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if let Some(scene) = value.get_mut("scene").and_then(serde_json::Value::as_object_mut) {
+        scene.remove("userProperties");
+    }
+    serde_json::to_string(&value).ok()
 }
 
 fn report_output_error(ctx: &mut BackendContext<'_>, output: &str, error: String) {
@@ -587,13 +673,15 @@ fn spawn_worker(
     spec: OutputSpec,
     shutdown_requested: Arc<AtomicBool>,
     host_integrations: crate::runtime::integrations::HostIntegrations,
+    output_playlist_state: OutputPlaylistStateStore,
     worker_event_tx: mpsc::Sender<WorkerExit>,
     surface: WorkerSurface,
 ) -> Result<OutputWorker> {
     let output_name = spec.output_name.clone();
     let instance_id = WORKER_INSTANCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut initial_config = spec.config.clone();
-    let playlist_runtime = prepare_output_playlist(&spec, &mut initial_config)?;
+    let playlist_runtime =
+        prepare_output_playlist(&spec, &mut initial_config, &output_playlist_state)?;
     let playlist_runtime = Arc::new(Mutex::new(playlist_runtime));
     let desired_cfg = Arc::new(Mutex::new(initial_config));
     let (control_tx, control_rx) = mpsc::channel::<ControlCommand>();
@@ -606,6 +694,7 @@ fn spawn_worker(
     let worker_stop_scheduler = stop_scheduler.clone();
     let worker_shutdown = shutdown_requested.clone();
     let worker_host_integrations = host_integrations.clone();
+    let worker_playlist_state = output_playlist_state.clone();
     let worker_output = output_name.clone();
     let handle = thread::Builder::new()
         .name(format!("we-layerd-output-{output_name}"))
@@ -667,6 +756,7 @@ fn spawn_worker(
                     host_integrations: worker_host_integrations.clone(),
                     control_rx: &control_rx,
                     output_playlist_rx: None,
+                    output_playlist_state: worker_playlist_state.clone(),
                     status_sink: &mut sink,
                 };
                 let run_result = match &surface {
@@ -701,6 +791,7 @@ fn spawn_worker(
             playlist_runtime.clone(),
             desired_cfg.clone(),
             control_tx.clone(),
+            output_playlist_state,
             stop_scheduler.clone(),
             shutdown_requested.clone(),
         ) {
@@ -759,9 +850,11 @@ fn output_playlist_action_requires_reconcile(action: &OutputPlaylistAction) -> b
 fn prepare_output_playlist(
     spec: &OutputSpec,
     config: &mut Config,
+    state_store: &OutputPlaylistStateStore,
 ) -> Result<Option<PlaylistRuntime>> {
     let Some(playlist_name) = spec.playlist_name() else {
         config.playlists.active = None;
+        state_store.save(&spec.output_name, None);
         return Ok(None);
     };
     if !config.playlists.definitions.contains_key(playlist_name) {
@@ -769,7 +862,10 @@ fn prepare_output_playlist(
     }
     config.playlists.active = Some(playlist_name.to_string());
     let now = Instant::now();
-    let mut runtime = PlaylistRuntime::new(config.playlists.clone(), playlist::random_seed());
+    let mut runtime = match state_store.snapshot_for(&spec.output_name, playlist_name) {
+        Some(snapshot) => PlaylistRuntime::restore(config.playlists.clone(), snapshot, now),
+        None => PlaylistRuntime::new(config.playlists.clone(), playlist::random_seed()),
+    };
     let selection = runtime
         .ensure_started(now)
         .filter(playlist_selection_is_available)
@@ -781,6 +877,7 @@ fn prepare_output_playlist(
             )
         })?;
     playlist::apply_selection_to_config(config, &selection)?;
+    state_store.save(&spec.output_name, runtime.snapshot());
     Ok(Some(runtime))
 }
 
@@ -789,6 +886,7 @@ fn spawn_playlist_scheduler(
     runtime: Arc<Mutex<Option<PlaylistRuntime>>>,
     desired_cfg: Arc<Mutex<Config>>,
     control_tx: mpsc::Sender<ControlCommand>,
+    state_store: OutputPlaylistStateStore,
     stop: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<thread::JoinHandle<()>> {
@@ -818,6 +916,7 @@ fn spawn_playlist_scheduler(
                             .and_then(|mut config| {
                                 playlist::apply_selection_to_config(&mut config, &selection)
                             })?;
+                        state_store.save(&output_name, runtime.snapshot());
                         Ok(true)
                     }) {
                     Ok(advanced) => advanced,
@@ -840,6 +939,7 @@ fn spawn_playlist_scheduler(
 fn handle_output_playlist_request(
     request: &OutputPlaylistRequest,
     workers: &mut BTreeMap<String, OutputWorker>,
+    state_store: &OutputPlaylistStateStore,
 ) -> Result<Option<OutputBinding>> {
     let worker = workers
         .get_mut(&request.output)
@@ -862,6 +962,11 @@ fn handle_output_playlist_request(
         Instant::now(),
         playlist_item_is_available,
     )?;
+    if matches!(&request.action, OutputPlaylistAction::Stop) {
+        state_store.save(&request.output, None);
+    } else {
+        state_store.save(&request.output, runtime.snapshot());
+    }
     drop(config);
     drop(runtime_guard);
 
@@ -1457,5 +1562,80 @@ mod tests {
             .expect("rebuild output after daemon restart");
         assert_eq!(restarted["DP-1"].playlist_name(), None);
         assert_eq!(restarted["DP-1"].config.renderer.source, "/wallpapers/two");
+    }
+
+    #[test]
+    fn runtime_setting_changes_use_live_update_instead_of_reconfigure() {
+        let mut initial_config = Config::default();
+        initial_config.renderer.source = "/wallpapers/alpha".to_string();
+        initial_config.renderer.fps = 60;
+        initial_config.renderer.volume = 0.8;
+        let initial = build_output_specs(&initial_config, &["DP-1".to_string()])
+            .expect("initial specs")
+            .remove("DP-1")
+            .expect("initial DP-1 spec");
+
+        let (control_tx, control_rx) = mpsc::channel();
+        let mut worker = OutputWorker {
+            instance_id: 1,
+            fingerprint: initial.fingerprint,
+            control_tx,
+            desired_cfg: Arc::new(Mutex::new(initial.config)),
+            playlist_runtime: Arc::new(Mutex::new(None)),
+            pending_status: Arc::new(Mutex::new(None)),
+            stop_scheduler: Arc::new(AtomicBool::new(false)),
+            handle: Some(thread::spawn(|| {})),
+            scheduler_handle: None,
+            retry_at: None,
+        };
+
+        let mut next_config = initial_config.clone();
+        next_config.renderer.fps = 30;
+        next_config.renderer.volume = 0.25;
+        next_config.renderer.speed = 1.5;
+        let next = build_output_specs(&next_config, &["DP-1".to_string()])
+            .expect("next specs")
+            .remove("DP-1")
+            .expect("next DP-1 spec");
+
+        assert!(reconfigure_worker_in_place(&mut worker, &next));
+        assert!(matches!(
+            control_rx.recv_timeout(Duration::from_millis(100)),
+            Ok(ControlCommand::LiveUpdate)
+        ));
+    }
+
+    #[test]
+    fn live_update_classification_respects_wallpaper_type_capabilities() {
+        let mut scene_a = Config::default();
+        scene_a.renderer.source = "/wallpapers/scene".to_string();
+        scene_a.renderer.options_json = Some(
+            r#"{"version":1,"scene":{"audio":{"forceLoop":false},"userProperties":{"a":1}}}"#
+                .to_string(),
+        );
+        let mut scene_b = scene_a.clone();
+        scene_b.renderer.fill_mode = super::WallpaperFillMode::Fit;
+        scene_b.renderer.options_json = Some(
+            r#"{"version":1,"scene":{"audio":{"forceLoop":false},"userProperties":{"a":2}}}"#
+                .to_string(),
+        );
+        assert!(super::can_live_update_for_type(&scene_a, &scene_b, super::WallpaperType::Scene));
+        assert!(!super::can_live_update_for_type(&scene_a, &scene_b, super::WallpaperType::Video));
+
+        // Changing forceLoop still requires a full reconfigure.
+        let mut scene_c = scene_a.clone();
+        scene_c.renderer.options_json = Some(
+            r#"{"version":1,"scene":{"audio":{"forceLoop":true},"userProperties":{"a":1}}}"#
+                .to_string(),
+        );
+        assert!(!super::can_live_update_for_type(&scene_a, &scene_c, super::WallpaperType::Scene));
+
+        // Changing speed on a Web wallpaper requires a reconfigure (speed is unsupported live on Web).
+        let mut web_a = Config::default();
+        web_a.renderer.source = "/wallpapers/web".to_string();
+        let mut web_b = web_a.clone();
+        web_b.renderer.speed = 2.0;
+        assert!(!super::can_live_update_for_type(&web_a, &web_b, super::WallpaperType::Web));
+        assert!(super::can_live_update_for_type(&web_a, &web_b, super::WallpaperType::Video));
     }
 }

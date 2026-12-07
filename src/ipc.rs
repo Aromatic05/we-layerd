@@ -24,6 +24,7 @@ pub enum ControlCommand {
     Unmute,
     Reload,
     Reconfigure,
+    LiveUpdate,
 }
 
 impl ControlCommand {
@@ -36,6 +37,7 @@ impl ControlCommand {
             Self::Unmute => "unmute",
             Self::Reload => "reload",
             Self::Reconfigure => "reconfigure",
+            Self::LiveUpdate => "live-update",
         }
     }
 

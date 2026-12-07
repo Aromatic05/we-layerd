@@ -159,6 +159,17 @@ export default class WeLayerdExtension extends Extension {
     // toplevel so the daemon can drive its pause/mute window rules on GNOME,
     // which lacks the wlr foreign-toplevel protocol.
     GetWindowStates() {
+        return this.GetWindowStatesV2().map(([output, _appId, _title, activated, maximized, fullscreen]) => [
+            output,
+            activated,
+            maximized,
+            fullscreen,
+        ]);
+    }
+
+    // Extended window state snapshot including wm_class (app_id) and title for
+    // per-application window rules.
+    GetWindowStatesV2() {
         const states = [];
         if (!this._targets?.size)
             return states;
@@ -223,8 +234,12 @@ export default class WeLayerdExtension extends Extension {
             const maximizedFlag = Boolean(win.maximized_horizontally && win.maximized_vertically);
             const fullscreen = Boolean(win.is_fullscreen?.() ?? win.fullscreen) ||
                 (isX11(win) && !maximizedFlag && coversMonitor(win));
+            const appId = win.get_wm_class?.() ?? win.get_wm_class_instance?.() ?? '';
+            const title = win.get_title?.() ?? '';
             states.push([
                 connectorFor(win.get_monitor()),
+                appId,
+                title,
                 win === focusWindow,
                 !fullscreen && (maximizedFlag || fillsWorkArea(win)),
                 fullscreen,

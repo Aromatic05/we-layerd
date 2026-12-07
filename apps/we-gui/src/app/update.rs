@@ -920,6 +920,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::LiveUpdateCompleted => super::detail_update::on_live_update_completed(app),
         Message::WindowResized(size) => {
             app.viewport_width = size.width;
             app.library_viewport_height = size.height.max(1.0);

@@ -57,9 +57,9 @@ we-layerd playlist stop --output DP-1
 ```
 
 `playlist stop` stops playlist progression and leaves the currently rendered wallpaper running.
-Playlist position is restored after daemon restart; the restored entry starts with a fresh timer.
-That persistence currently applies to the global playlist runtime. Output-scoped playlist workers
-own independent in-memory cursors and timers.
+Playlist position is restored after daemon restart for both the global playlist runtime and
+output-scoped playlist workers (keyed by stable `wl_output.name`); each restored entry starts with
+a fresh timer.
 
 The GUI **Playlists** sidebar controls these commands directly. Closing the wallpaper library window
 does not drive playlist timing: progression remains daemon-owned. GUI playlist edits are persisted in

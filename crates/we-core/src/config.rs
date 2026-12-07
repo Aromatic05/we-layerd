@@ -140,6 +140,34 @@ pub enum RuntimeRuleAction {
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRuleCondition {
+    /// Matches whenever a window of this application is present on the workspace.
+    #[default]
+    Any,
+    Focused,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppRule {
+    /// Case-insensitive substring or `*` glob matched against Wayland `app_id` / GNOME `wm_class`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    /// Case-insensitive substring or `*` glob matched against the window title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub when: AppRuleCondition,
+    #[serde(default)]
+    pub action: RuntimeRuleAction,
+    /// When true, a matching window applies `action` to every output, not just its own.
+    #[serde(default)]
+    pub all_outputs: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeRulesConfig {
     #[serde(default)]
     pub focused: RuntimeRuleAction,
@@ -155,20 +183,45 @@ pub struct RuntimeRulesConfig {
     /// (typically a game) applies the fullscreen rule to every monitor.
     #[serde(default)]
     pub fullscreen_all_outputs: bool,
+    /// Ordered per-application overrides. The first matching rule wins for a window;
+    /// an action of `keep` exempts the window from global focused/maximized/fullscreen rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppRule>,
 }
 
-/// Optional power-aware limits; no effect until configured.
+/// Optional power-aware and session-aware limits; no effect until configured.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AdaptiveConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_battery_fps: Option<u32>,
     #[serde(default)]
     pub on_battery: RuntimeRuleAction,
+    /// Battery percentage threshold (1..=100) at or below which `on_low_battery` applies on battery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_battery_percent: Option<u8>,
+    /// Action when battery percentage is at or below `low_battery_percent` (defaults to `pause`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_low_battery: Option<RuntimeRuleAction>,
+    /// Pause wallpapers while the user session is locked or preparing for sleep.
+    #[serde(default)]
+    pub pause_on_lock: bool,
+    /// Pause wallpapers after this many seconds of Wayland input idle (`ext-idle-notify-v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_on_idle_secs: Option<u32>,
 }
 
 impl AdaptiveConfig {
     pub fn is_disabled(&self) -> bool {
-        self.on_battery_fps.is_none() && self.on_battery == RuntimeRuleAction::Keep
+        self.on_battery_fps.is_none()
+            && self.on_battery == RuntimeRuleAction::Keep
+            && self.low_battery_percent.is_none()
+            && self.on_low_battery.is_none()
+            && !self.pause_on_lock
+            && self.pause_on_idle_secs.is_none()
+    }
+
+    pub fn effective_low_battery_action(&self) -> RuntimeRuleAction {
+        self.on_low_battery.unwrap_or(RuntimeRuleAction::Pause)
     }
 }
 
@@ -518,7 +571,7 @@ pub fn build_config(settings: &LaunchSettings, project_json: &Path) -> AppConfig
     cfg.outputs = settings.outputs.clone();
     cfg.profiles = settings.profiles.clone();
     cfg.integrations = settings.integrations.clone();
-    cfg.rules = settings.rules;
+    cfg.rules = settings.rules.clone();
     cfg.adaptive = settings.adaptive;
     cfg.scenes = settings.scenes.clone();
     cfg.renderer.source = project_json.parent().unwrap_or(project_json).display().to_string();
@@ -704,6 +757,15 @@ pub fn save_scene_settings(
             (1..=360).contains(&fps),
             "adaptive.on_battery_fps must be between 1 and 360"
         );
+    }
+    if let Some(percent) = adaptive.low_battery_percent {
+        anyhow::ensure!(
+            (1..=100).contains(&percent),
+            "adaptive.low_battery_percent must be between 1 and 100"
+        );
+    }
+    if let Some(secs) = adaptive.pause_on_idle_secs {
+        anyhow::ensure!(secs >= 1, "adaptive.pause_on_idle_secs must be at least 1");
     }
     let mut document = load_config_document(path)?;
     let Some(root) = document.as_table_mut() else {
@@ -1370,6 +1432,13 @@ fullscreen = "pause"
             fullscreen: RuntimeRuleAction::Pause,
             all_outputs: true,
             fullscreen_all_outputs: true,
+            apps: vec![super::AppRule {
+                app_id: Some("kitty".to_string()),
+                title: None,
+                when: super::AppRuleCondition::Any,
+                action: RuntimeRuleAction::Keep,
+                all_outputs: false,
+            }],
         };
 
         save_integrations_and_rules(&path, &integrations, &rules)
@@ -1516,8 +1585,14 @@ fullscreen = "pause"
                 outputs: vec!["DP-1".into()],
             }],
         };
-        let adaptive =
-            AdaptiveConfig { on_battery_fps: Some(24), on_battery: RuntimeRuleAction::Mute };
+        let adaptive = AdaptiveConfig {
+            on_battery_fps: Some(24),
+            on_battery: RuntimeRuleAction::Mute,
+            low_battery_percent: Some(20),
+            on_low_battery: Some(RuntimeRuleAction::Pause),
+            pause_on_lock: true,
+            pause_on_idle_secs: Some(300),
+        };
         save_scene_settings(&path, &scenes, &adaptive).unwrap();
         let value = toml::from_str::<toml::Value>(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["renderer"]["source"].as_str(), Some("/keep/source"));

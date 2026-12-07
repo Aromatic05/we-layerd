@@ -19,11 +19,12 @@ use crate::config::Config;
 use super::{
     audio::{PulseAudioCapture, AUDIO_SPECTRUM_BINS},
     media::{self, MediaBridgeState},
-    power::{detect_power_state, PowerState},
+    power::{detect_power_reading, PowerReading, PowerState},
     rules::{
         policies_for_outputs, ForeignToplevelMonitor, GnomeToplevelMonitor, RuleSet, RuntimePolicy,
         ToplevelActivity,
     },
+    session::{LockStateMonitor, SessionState, WaylandIdleMonitor},
 };
 
 const INTEGRATION_SUPERVISOR_POLL: Duration = Duration::from_millis(50);
@@ -63,6 +64,8 @@ struct IntegrationState {
     rules_error: Option<String>,
     adaptive: AdaptiveConfig,
     power_state: PowerState,
+    battery_percent: Option<u8>,
+    session_state: SessionState,
 }
 
 impl Default for IntegrationState {
@@ -88,6 +91,8 @@ impl Default for IntegrationState {
             rules_error: None,
             adaptive: AdaptiveConfig::default(),
             power_state: PowerState::Unknown,
+            battery_percent: None,
+            session_state: SessionState::default(),
         }
     }
 }
@@ -163,7 +168,8 @@ impl HostIntegrationRuntime {
             spawn_media_collector(shared.clone(), desired_cfg.clone(), shutdown.clone()),
             spawn_audio_collector(shared.clone(), desired_cfg.clone(), shutdown.clone()),
             spawn_rule_collector(shared.clone(), desired_cfg.clone(), shutdown.clone()),
-            spawn_power_collector(shared.clone(), desired_cfg, shutdown.clone()),
+            spawn_power_collector(shared.clone(), desired_cfg.clone(), shutdown.clone()),
+            spawn_session_collector(shared.clone(), desired_cfg, shutdown.clone()),
         ];
         Self { shared, handles, shutdown }
     }
@@ -198,11 +204,28 @@ impl HostIntegrations {
         if state.manual_muted {
             policy.mute = true;
         }
+        if state
+            .session_state
+            .should_pause(state.adaptive.pause_on_lock, state.adaptive.pause_on_idle_secs.is_some())
+        {
+            policy.pause = true;
+        }
         let fps_limit = if state.power_state == PowerState::Battery {
             match state.adaptive.on_battery {
                 RuntimeRuleAction::Keep => {}
                 RuntimeRuleAction::Mute => policy.mute = true,
                 RuntimeRuleAction::Pause => policy.pause = true,
+            }
+            if let (Some(threshold), Some(percent)) =
+                (state.adaptive.low_battery_percent, state.battery_percent)
+            {
+                if percent <= threshold {
+                    match state.adaptive.effective_low_battery_action() {
+                        RuntimeRuleAction::Keep => {}
+                        RuntimeRuleAction::Mute => policy.mute = true,
+                        RuntimeRuleAction::Pause => policy.pause = true,
+                    }
+                }
             }
             state.adaptive.on_battery_fps
         } else {
@@ -239,6 +262,10 @@ impl HostIntegrations {
             rules_error: &'a str,
             manual_muted: bool,
             power_state: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            battery_percent: Option<u8>,
+            session_locked: bool,
+            session_idle: bool,
             adaptive_enabled: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             adaptive_fps_cap: Option<u32>,
@@ -260,6 +287,9 @@ impl HostIntegrations {
                 rules_error: state.rules_error.as_deref().unwrap_or(""),
                 manual_muted: state.manual_muted,
                 power_state: state.power_state.as_str(),
+                battery_percent: state.battery_percent,
+                session_locked: state.session_state.locked || state.session_state.sleeping,
+                session_idle: state.session_state.idle,
                 adaptive_enabled: !state.adaptive.is_disabled(),
                 adaptive_fps_cap: if state.power_state == PowerState::Battery {
                     state.adaptive.on_battery_fps
@@ -333,11 +363,23 @@ impl HostIntegrations {
         state.rules_error = error;
     }
 
-    fn update_power(&self, power_state: PowerState, adaptive: AdaptiveConfig) {
+    fn update_power(&self, reading: PowerReading, adaptive: AdaptiveConfig) {
         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.power_state != power_state || state.adaptive != adaptive {
-            state.power_state = power_state;
+        if state.power_state != reading.state
+            || state.battery_percent != reading.battery_percent
+            || state.adaptive != adaptive
+        {
+            state.power_state = reading.state;
+            state.battery_percent = reading.battery_percent;
             state.adaptive = adaptive;
+            state.policy_generation = state.policy_generation.wrapping_add(1);
+        }
+    }
+
+    fn update_session(&self, session_state: SessionState) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.session_state != session_state {
+            state.session_state = session_state;
             state.policy_generation = state.policy_generation.wrapping_add(1);
         }
     }
@@ -933,7 +975,7 @@ fn spawn_rule_collector(
                         let gnome = crate::app::resolve_backend(&config)
                             == crate::backend::traits::BackendKind::Gnome;
                         (
-                            RuleSet::from(config.rules),
+                            RuleSet::from(config.rules.clone()),
                             gnome.then(|| config.gnome.extension_dbus_name.clone()),
                         )
                     })
@@ -986,7 +1028,7 @@ fn spawn_rule_collector(
                             true,
                             true,
                             policies_for_outputs(
-                                rules,
+                                &rules,
                                 outputs,
                                 &toplevels,
                                 fullscreen_always_covers,
@@ -1016,8 +1058,8 @@ fn spawn_power_collector(
         .spawn(move || {
             while !shutdown.load(Ordering::Relaxed) {
                 let adaptive = desired_cfg.lock().map(|cfg| cfg.adaptive).unwrap_or_default();
-                let power = detect_power_state(std::path::Path::new("/sys/class/power_supply"));
-                shared.update_power(power, adaptive);
+                let reading = detect_power_reading(std::path::Path::new("/sys/class/power_supply"));
+                shared.update_power(reading, adaptive);
                 for _ in 0..20 {
                     if shutdown.load(Ordering::Relaxed) {
                         break;
@@ -1027,6 +1069,99 @@ fn spawn_power_collector(
             }
         })
         .expect("failed to spawn power collector")
+}
+
+fn spawn_session_collector(
+    shared: HostIntegrations,
+    desired_cfg: Arc<Mutex<Config>>,
+    shutdown: Arc<AtomicBool>,
+) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .name("we-layerd-session".to_string())
+        .spawn(move || {
+            let mut lock_monitor: Option<LockStateMonitor> = None;
+            let mut idle_monitor: Option<WaylandIdleMonitor> = None;
+            let mut idle_retry_at: Option<Instant> = None;
+            let mut last_lock_poll = Instant::now() - Duration::from_secs(1);
+            let mut locked = false;
+            let mut sleeping = false;
+            let mut idle = false;
+
+            while !shutdown.load(Ordering::Relaxed) {
+                let adaptive = desired_cfg.lock().map(|cfg| cfg.adaptive).unwrap_or_default();
+                if !adaptive.pause_on_lock && adaptive.pause_on_idle_secs.is_none() {
+                    lock_monitor = None;
+                    idle_monitor = None;
+                    idle_retry_at = None;
+                    locked = false;
+                    sleeping = false;
+                    idle = false;
+                    shared.update_session(SessionState::default());
+                    thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+
+                if adaptive.pause_on_lock {
+                    if last_lock_poll.elapsed() >= Duration::from_millis(500) {
+                        let monitor = lock_monitor.get_or_insert_with(LockStateMonitor::connect);
+                        let (next_locked, next_sleeping) = monitor.poll();
+                        locked = next_locked;
+                        sleeping = next_sleeping;
+                        last_lock_poll = Instant::now();
+                    }
+                } else {
+                    lock_monitor = None;
+                    locked = false;
+                    sleeping = false;
+                }
+
+                if let Some(timeout_secs) = adaptive.pause_on_idle_secs {
+                    if idle_monitor
+                        .as_ref()
+                        .is_some_and(|monitor| monitor.timeout_secs() != timeout_secs)
+                    {
+                        idle_monitor = None;
+                        idle_retry_at = None;
+                        idle = false;
+                    }
+                    if idle_monitor.is_none()
+                        && idle_retry_at.map_or(true, |retry| Instant::now() >= retry)
+                    {
+                        match WaylandIdleMonitor::connect(timeout_secs) {
+                            Ok(monitor) => {
+                                idle_monitor = Some(monitor);
+                                idle_retry_at = None;
+                            }
+                            Err(error) => {
+                                warn!(%error, "Wayland idle notification unavailable");
+                                idle_retry_at = Some(Instant::now() + Duration::from_secs(10));
+                            }
+                        }
+                    }
+                    if let Some(monitor) = idle_monitor.as_mut() {
+                        match monitor.poll(Duration::from_millis(250)) {
+                            Ok(is_idle) => idle = is_idle,
+                            Err(error) => {
+                                warn!(%error, "Wayland idle monitor disconnected");
+                                idle_monitor = None;
+                                idle = false;
+                                idle_retry_at = Some(Instant::now() + Duration::from_secs(2));
+                            }
+                        }
+                    } else {
+                        thread::sleep(Duration::from_millis(250));
+                    }
+                } else {
+                    idle_monitor = None;
+                    idle_retry_at = None;
+                    idle = false;
+                    thread::sleep(Duration::from_millis(250));
+                }
+
+                shared.update_session(SessionState { locked, sleeping, idle });
+            }
+        })
+        .expect("failed to spawn session collector")
 }
 
 #[cfg(test)]
@@ -1171,18 +1306,68 @@ mod tests {
             [("DP-1".to_string(), RuntimePolicy { pause: true, mute: false })].into(),
             None,
         );
-        let battery =
-            AdaptiveConfig { on_battery_fps: Some(24), on_battery: RuntimeRuleAction::Mute };
-        host.update_power(PowerState::Battery, battery);
+        let battery = AdaptiveConfig {
+            on_battery_fps: Some(24),
+            on_battery: RuntimeRuleAction::Mute,
+            ..AdaptiveConfig::default()
+        };
+        host.update_power(
+            super::PowerReading { state: PowerState::Battery, battery_percent: Some(65) },
+            battery,
+        );
         let snapshot = host.snapshot_for_output("DP-1");
         assert!(snapshot.policy.pause);
         assert!(snapshot.policy.mute);
         assert_eq!(snapshot.fps_limit, Some(24));
-        host.update_power(PowerState::Ac, battery);
+        host.update_power(
+            super::PowerReading { state: PowerState::Ac, battery_percent: Some(65) },
+            battery,
+        );
         let snapshot = host.snapshot_for_output("DP-1");
         assert!(snapshot.policy.pause);
         assert!(!snapshot.policy.mute);
         assert_eq!(snapshot.fps_limit, None);
+    }
+
+    #[test]
+    fn low_battery_threshold_and_session_lock_or_idle_pause_outputs() {
+        let host = HostIntegrations::default();
+        let adaptive = AdaptiveConfig {
+            low_battery_percent: Some(20),
+            on_low_battery: None, // defaults to Pause
+            pause_on_lock: true,
+            pause_on_idle_secs: Some(120),
+            ..AdaptiveConfig::default()
+        };
+        host.update_power(
+            super::PowerReading { state: PowerState::Battery, battery_percent: Some(50) },
+            adaptive,
+        );
+        assert!(!host.snapshot_for_output("DP-1").policy.pause);
+
+        host.update_power(
+            super::PowerReading { state: PowerState::Battery, battery_percent: Some(20) },
+            adaptive,
+        );
+        assert!(host.snapshot_for_output("DP-1").policy.pause);
+
+        // Plugging AC clears the low-battery pause.
+        host.update_power(
+            super::PowerReading { state: PowerState::Ac, battery_percent: Some(15) },
+            adaptive,
+        );
+        assert!(!host.snapshot_for_output("DP-1").policy.pause);
+
+        // Screen lock pauses even on AC.
+        host.update_session(super::SessionState { locked: true, sleeping: false, idle: false });
+        assert!(host.snapshot_for_output("DP-1").policy.pause);
+
+        // Unlocking resumes; Wayland idle pauses again.
+        host.update_session(super::SessionState { locked: false, sleeping: false, idle: true });
+        assert!(host.snapshot_for_output("DP-1").policy.pause);
+
+        host.update_session(super::SessionState::default());
+        assert!(!host.snapshot_for_output("DP-1").policy.pause);
     }
 
     #[test]

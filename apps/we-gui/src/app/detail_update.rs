@@ -74,6 +74,19 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         );
     }
 
+    let is_live_updatable = matches!(
+        message,
+        DetailMessage::FpsChanged(_)
+            | DetailMessage::SpeedChanged(_)
+            | DetailMessage::VolumeChanged(_)
+            | DetailMessage::MutedChanged(_)
+            | DetailMessage::FillModeChanged(_)
+            | DetailMessage::PropertyChanged { .. }
+            | DetailMessage::PathPicked { path: Some(_), .. }
+            | DetailMessage::ResetProperty(_)
+            | DetailMessage::ResetProperties
+    );
+
     let Some(selected_id) = app.selected_id.clone() else {
         return Task::none();
     };
@@ -141,11 +154,54 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         }
         DetailMessage::ResetProperties => profile.user_properties.clear(),
     }
+    if is_live_updatable && app.selected_wallpaper_is_running() && app.layerd_available {
+        return schedule_live_update(app);
+    }
     if let Err(error) = persist_wallpaper_profiles(app) {
         app.runtime_status = RuntimeStatus::ConfigSaveFailed(error.clone());
         eprintln!("failed to save config: {error}");
     }
     Task::none()
+}
+
+pub(crate) fn on_live_update_completed(app: &mut App) -> Task<Message> {
+    if app.live_update_dirty && app.selected_wallpaper_is_running() && app.layerd_available {
+        app.live_update_dirty = false;
+        return dispatch_live_update(app);
+    }
+    app.live_update_in_flight = false;
+    app.live_update_dirty = false;
+    Task::none()
+}
+
+fn schedule_live_update(app: &mut App) -> Task<Message> {
+    if let Err(error) = persist_playback_config(app) {
+        app.runtime_status = RuntimeStatus::ConfigSaveFailed(error.clone());
+        eprintln!("failed to save config: {error}");
+        return Task::none();
+    }
+    if app.live_update_in_flight {
+        app.live_update_dirty = true;
+        return Task::none();
+    }
+    dispatch_live_update(app)
+}
+
+fn dispatch_live_update(app: &mut App) -> Task<Message> {
+    if let Err(error) = persist_playback_config(app) {
+        app.runtime_status = RuntimeStatus::ConfigSaveFailed(error.clone());
+        eprintln!("failed to save config: {error}");
+        app.live_update_in_flight = false;
+        return Task::none();
+    }
+    app.live_update_in_flight = true;
+    let config_path = app.config_path.clone();
+    Task::perform(
+        async move {
+            let _ = runtime::try_switch(&config_path);
+        },
+        |()| Message::LiveUpdateCompleted,
+    )
 }
 
 fn property_search_top() -> Task<Message> {

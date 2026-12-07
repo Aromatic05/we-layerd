@@ -20,7 +20,12 @@ pub(crate) fn ping_extension(bus_name: &str) -> Result<String> {
 /// Asks the extension to open GNOME Shell's desktop background menu at the
 /// monitor-local logical position (x, y) on `connector`. The renderer window
 /// covers the desktop, so GNOME's own background never sees the right-click.
-pub(crate) fn show_background_menu(bus_name: &str, connector: &str, x: f64, y: f64) -> Result<bool> {
+pub(crate) fn show_background_menu(
+    bus_name: &str,
+    connector: &str,
+    x: f64,
+    y: f64,
+) -> Result<bool> {
     let connection = Connection::session().map_err(|_| extension_unreachable_error())?;
     let proxy =
         Proxy::new(&connection, bus_name, protocol::OBJECT_PATH, protocol::WINDOW_BRIDGE_INTERFACE)
@@ -30,18 +35,32 @@ pub(crate) fn show_background_menu(bus_name: &str, connector: &str, x: f64, y: f
         .context("failed to open the GNOME background menu")
 }
 
-/// Queries the extension for (output, activated, maximized, fullscreen) of
-/// every regular toplevel so window rules can run without wlr protocols.
+pub(crate) type GnomeWindowStateTuple = (String, String, String, bool, bool, bool);
+
+/// Queries the extension for `(output, app_id, title, activated, maximized, fullscreen)`
+/// of every regular toplevel so window and per-application rules can run without wlr protocols.
+/// Falls back to `GetWindowStates` on older extensions that do not expose `GetWindowStatesV2`.
 pub(crate) fn get_window_states(
     connection: &Connection,
     bus_name: &str,
-) -> Result<Vec<(String, bool, bool, bool)>> {
+) -> Result<Vec<GnomeWindowStateTuple>> {
     let proxy =
         Proxy::new(connection, bus_name, protocol::OBJECT_PATH, protocol::WINDOW_BRIDGE_INTERFACE)
             .map_err(|_| extension_unreachable_error())?;
-    proxy
+    if let Ok(states) =
+        proxy.call::<_, _, Vec<GnomeWindowStateTuple>>(protocol::GET_WINDOW_STATES_V2_METHOD, &())
+    {
+        return Ok(states);
+    }
+    let legacy: Vec<(String, bool, bool, bool)> = proxy
         .call(protocol::GET_WINDOW_STATES_METHOD, &())
-        .context("failed to query GNOME window states")
+        .context("failed to query GNOME window states")?;
+    Ok(legacy
+        .into_iter()
+        .map(|(output, activated, maximized, fullscreen)| {
+            (output, String::new(), String::new(), activated, maximized, fullscreen)
+        })
+        .collect())
 }
 
 /// Keeps the GNOME extension's actor-clone target registered until the window

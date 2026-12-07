@@ -100,6 +100,8 @@ pub(crate) struct App {
     pub scene_editor: SceneEditor,
     pub legacy_shuffle: LegacyShuffleMigration,
     pub playlist_migration_completed: bool,
+    pub live_update_in_flight: bool,
+    pub live_update_dirty: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -289,4 +291,5 @@ pub(crate) enum Message {
     AspectConfirmCancel,
     OutputGeometryLoaded(Result<Vec<crate::services::runtime::OutputGeometry>, String>),
     ToggleOutput(String),
+    LiveUpdateCompleted,
 }

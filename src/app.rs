@@ -46,6 +46,9 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
     let mut cfg = Config::load(config_path)?;
     resolve_renderer_assets_path(&mut cfg, we_core::steam::discover_wallpaper_engine_path)?;
     let playlist_state_path = playlist::state_path_for_config(config_path);
+    let output_playlist_state = playlist::OutputPlaylistStateStore::load(
+        playlist::output_state_path_for_config(config_path),
+    );
     let now = Instant::now();
     let mut playlist_runtime =
         match playlist_state_path.as_deref().map(playlist::load_snapshot).transpose() {
@@ -543,6 +546,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                 generation,
                 control_rx: &control_rx,
                 output_playlist_rx: &output_playlist_rx,
+                output_playlist_state: output_playlist_state.clone(),
                 host_integrations: host_integrations.clone(),
             },
         ) {
@@ -940,6 +944,7 @@ struct RuntimeLoopInputs<'a> {
     generation: u64,
     control_rx: &'a mpsc::Receiver<ControlCommand>,
     output_playlist_rx: &'a mpsc::Receiver<ipc::OutputPlaylistRequest>,
+    output_playlist_state: playlist::OutputPlaylistStateStore,
     host_integrations: HostIntegrations,
 }
 
@@ -982,6 +987,7 @@ fn run_runtime_loop(cfg: &Config, inputs: RuntimeLoopInputs<'_>) -> Result<Runti
         generation,
         control_rx,
         output_playlist_rx,
+        output_playlist_state,
         host_integrations,
     } = inputs;
     let mut cfg = cfg.clone();
@@ -1050,6 +1056,7 @@ fn run_runtime_loop(cfg: &Config, inputs: RuntimeLoopInputs<'_>) -> Result<Runti
         host_integrations,
         control_rx,
         output_playlist_rx: Some(output_playlist_rx),
+        output_playlist_state,
         status_sink: &mut status_sink,
     })
 }
@@ -1104,6 +1111,7 @@ fn handle_runtime_control_command(
         ControlCommand::Reload => Ok(false),
         ControlCommand::Stop => Ok(false),
         ControlCommand::Reconfigure => Ok(false),
+        ControlCommand::LiveUpdate => Ok(false),
     }
 }
 
@@ -1946,6 +1954,7 @@ user_properties = { enabled = false }
                 generation: 1,
                 control_rx: &rx,
                 output_playlist_rx: &output_rx,
+                output_playlist_state: Default::default(),
                 host_integrations: crate::runtime::integrations::HostIntegrations::default(),
             },
         )
@@ -1984,6 +1993,7 @@ user_properties = { enabled = false }
                 generation: 1,
                 control_rx: &rx,
                 output_playlist_rx: &output_rx,
+                output_playlist_state: Default::default(),
                 host_integrations: crate::runtime::integrations::HostIntegrations::default(),
             },
         )

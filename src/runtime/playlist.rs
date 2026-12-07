@@ -1,11 +1,17 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use we_core::playlist::{
     Playlist, PlaylistConfig, PlaylistCursor, PlaylistCursorSnapshot, PlaylistItem,
 };
@@ -303,6 +309,119 @@ pub(crate) fn state_path_for_config(config_path: Option<&Path>) -> Option<PathBu
     })
 }
 
+pub(crate) fn output_state_path_for_config(config_path: Option<&Path>) -> Option<PathBuf> {
+    config_path.map(|path| {
+        let mut state_path = path.as_os_str().to_os_string();
+        state_path.push(".output-playlists-state.json");
+        PathBuf::from(state_path)
+    })
+}
+
+static OUTPUT_STATE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Default)]
+struct OutputPlaylistStateInner {
+    path: Option<PathBuf>,
+    outputs: BTreeMap<String, PlaylistRuntimeSnapshot>,
+}
+
+/// Thread-safe store that persists per-output playlist cursors across daemon restarts.
+#[derive(Debug, Clone, Default)]
+pub struct OutputPlaylistStateStore {
+    inner: Arc<Mutex<OutputPlaylistStateInner>>,
+}
+
+impl OutputPlaylistStateStore {
+    pub(crate) fn load(path: Option<PathBuf>) -> Self {
+        let outputs = match path.as_deref() {
+            Some(path) => match load_output_snapshots(path) {
+                Ok(map) => map,
+                Err(error) => {
+                    warn!(%error, path = %path.display(), "ignoring invalid per-output playlist state");
+                    BTreeMap::new()
+                }
+            },
+            None => BTreeMap::new(),
+        };
+        Self { inner: Arc::new(Mutex::new(OutputPlaylistStateInner { path, outputs })) }
+    }
+
+    pub(crate) fn snapshot_for(
+        &self,
+        output: &str,
+        expected_playlist: &str,
+    ) -> Option<PlaylistRuntimeSnapshot> {
+        let guard = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .outputs
+            .get(output)
+            .filter(|snapshot| snapshot.active_playlist == expected_playlist)
+            .cloned()
+    }
+
+    pub(crate) fn save(&self, output: &str, snapshot: Option<PlaylistRuntimeSnapshot>) {
+        let (path, map_to_write) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let changed = match snapshot {
+                Some(snapshot) => {
+                    guard.outputs.insert(output.to_string(), snapshot);
+                    true
+                }
+                None => guard.outputs.remove(output).is_some(),
+            };
+            if !changed {
+                return;
+            }
+            (guard.path.clone(), guard.outputs.clone())
+        };
+        if let Some(path) = path {
+            if let Err(error) = persist_output_snapshots(&path, &map_to_write) {
+                warn!(%error, output = %output, path = %path.display(), "failed to persist per-output playlist state");
+            }
+        }
+    }
+}
+
+fn load_output_snapshots(path: &Path) -> Result<BTreeMap<String, PlaylistRuntimeSnapshot>> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read {}", path.display()))
+        }
+    };
+    serde_json::from_str(&raw)
+        .with_context(|| format!("invalid per-output playlist state in {}", path.display()))
+}
+
+fn persist_output_snapshots(
+    path: &Path,
+    snapshots: &BTreeMap<String, PlaylistRuntimeSnapshot>,
+) -> Result<()> {
+    if snapshots.is_empty() {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to remove {}", path.display()))
+            }
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let raw = serde_json::to_vec_pretty(snapshots)
+        .context("failed to serialize per-output playlist state")?;
+    let seq = OUTPUT_STATE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut temporary = path.as_os_str().to_os_string();
+    temporary.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    fs::write(&temporary, raw)
+        .with_context(|| format!("failed to write {}", temporary.display()))?;
+    fs::rename(&temporary, path).with_context(|| format!("failed to replace {}", path.display()))
+}
+
 pub(crate) fn load_snapshot(path: &Path) -> Result<Option<PlaylistRuntimeSnapshot>> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -551,6 +670,34 @@ mod tests {
         runtime.stop();
         persist_snapshot(&path, runtime.snapshot().as_ref()).expect("clear stopped playlist state");
         assert_eq!(load_snapshot(&path).expect("load cleared state"), None);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn per_output_playlist_state_store_persists_and_restores_matching_cursors() {
+        let suffix = SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("we-layerd-output-playlists-{}-{suffix}", std::process::id()));
+        let path = root.join("config.toml.output-playlists-state.json");
+        let started = Instant::now();
+        let mut runtime = PlaylistRuntime::new(config(PlaylistMode::Repeat, &["a", "b", "c"]), 31);
+        runtime.ensure_started(started).expect("playlist starts");
+        runtime
+            .advance(AdvanceDirection::Next, started + Duration::from_secs(1), |_| true)
+            .expect("advance to second item");
+        let snapshot = runtime.snapshot().expect("snapshot");
+
+        let store = super::OutputPlaylistStateStore::load(Some(path.clone()));
+        store.save("DP-1", Some(snapshot.clone()));
+
+        let reloaded = super::OutputPlaylistStateStore::load(Some(path.clone()));
+        assert_eq!(reloaded.snapshot_for("DP-1", "daily"), Some(snapshot));
+        assert_eq!(reloaded.snapshot_for("DP-1", "other"), None);
+        assert_eq!(reloaded.snapshot_for("HDMI-1", "daily"), None);
+
+        reloaded.save("DP-1", None);
+        assert!(!path.exists(), "empty output playlist state file should be removed");
 
         let _ = fs::remove_dir_all(root);
     }

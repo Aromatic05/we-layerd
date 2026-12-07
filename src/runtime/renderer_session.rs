@@ -126,11 +126,22 @@ impl RendererSession {
     }
 
     pub(crate) fn set_muted(&mut self, muted: bool) -> Result<()> {
+        self.apply_runtime_settings(RuntimeSettings {
+            muted: Some(muted),
+            ..RuntimeSettings::default()
+        })
+        .context("failed to update renderer mute state")
+    }
+
+    pub(crate) fn apply_runtime_settings(&mut self, settings: RuntimeSettings) -> Result<()> {
         self.session
-            .apply_runtime_settings(RuntimeSettings {
-                muted: Some(muted),
-                ..RuntimeSettings::default()
-            })
-            .context("failed to update renderer mute state")
+            .apply_runtime_settings(settings)
+            .context("failed to apply live renderer runtime settings")
+    }
+
+    pub(crate) fn set_user_properties_json(&mut self, properties_json: &str) -> Result<()> {
+        self.session
+            .set_user_properties_json(properties_json)
+            .context("failed to apply live wallpaper user properties")
     }
 }

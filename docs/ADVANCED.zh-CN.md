@@ -56,8 +56,7 @@ we-layerd playlist previous --output DP-1
 we-layerd playlist stop --output DP-1
 ```
 
-全局播放列表位置会在守护进程重启后恢复；per-output 播放列表各自维护独立的内存
-cursor 与计时器。
+全局播放列表与按输出绑定的播放列表（按稳定的 `wl_output.name` 区分）均会在守护进程重启后恢复上次的播放位置，恢复后的条目重新开始计时。
 
 其他命令：
 ```bash

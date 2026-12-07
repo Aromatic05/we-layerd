@@ -19,17 +19,30 @@ impl PowerState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PowerReading {
+    pub(crate) state: PowerState,
+    pub(crate) battery_percent: Option<u8>,
+}
+
 /// Read the kernel's power-supply state without depending on a desktop power daemon.
 /// An unreadable or incomplete sysfs never causes an aggressive power policy.
+#[cfg(test)]
 pub(crate) fn detect_power_state(root: &Path) -> PowerState {
+    detect_power_reading(root).state
+}
+
+pub(crate) fn detect_power_reading(root: &Path) -> PowerReading {
     let Ok(entries) = fs::read_dir(root) else {
-        return PowerState::Unknown;
+        return PowerReading::default();
     };
     let mut charger_seen = false;
     let mut charger_online = false;
     let mut battery_present = false;
     let mut battery_discharging = false;
     let mut battery_charging = false;
+    let mut capacity_sum: u32 = 0;
+    let mut capacity_count: u32 = 0;
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -48,6 +61,12 @@ pub(crate) fn detect_power_state(root: &Path) -> PowerState {
                     battery_discharging |= status.trim() == "Discharging";
                     battery_charging |= status.trim() == "Charging";
                 }
+                if let Ok(capacity) = fs::read_to_string(path.join("capacity")) {
+                    if let Ok(value) = capacity.trim().parse::<u8>() {
+                        capacity_sum += u32::from(value.min(100));
+                        capacity_count += 1;
+                    }
+                }
             }
             "Mains" | "USB" | "USB_C" | "USB_PD" | "USB_DCP" | "USB_CDP" | "USB_ACA" => {
                 if let Ok(online) = fs::read_to_string(path.join("online")) {
@@ -59,13 +78,15 @@ pub(crate) fn detect_power_state(root: &Path) -> PowerState {
         }
     }
 
-    if charger_online || battery_charging {
+    let state = if charger_online || battery_charging {
         PowerState::Ac
     } else if battery_present && (battery_discharging || charger_seen) {
         PowerState::Battery
     } else {
         PowerState::Unknown
-    }
+    };
+    let battery_percent = (capacity_count > 0).then(|| (capacity_sum / capacity_count) as u8);
+    PowerReading { state, battery_percent }
 }
 
 #[cfg(test)]
@@ -88,9 +109,13 @@ mod tests {
         fs::create_dir_all(&charger).unwrap();
         fs::write(battery.join("type"), "Battery\n").unwrap();
         fs::write(battery.join("status"), "Discharging\n").unwrap();
+        fs::write(battery.join("capacity"), "18\n").unwrap();
         fs::write(charger.join("type"), "Mains\n").unwrap();
         fs::write(charger.join("online"), "0\n").unwrap();
         assert_eq!(detect_power_state(&root), PowerState::Battery);
+        let reading = super::detect_power_reading(&root);
+        assert_eq!(reading.state, PowerState::Battery);
+        assert_eq!(reading.battery_percent, Some(18));
         fs::write(charger.join("online"), "1\n").unwrap();
         assert_eq!(detect_power_state(&root), PowerState::Ac);
         fs::remove_dir_all(&root).unwrap();

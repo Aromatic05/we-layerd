@@ -190,6 +190,8 @@ mod tests {
             scene_editor: crate::domain::scene_editor::SceneEditor::new(&LaunchSettings::default()),
             legacy_shuffle: legacy_shuffle(),
             playlist_migration_completed: true,
+            live_update_in_flight: false,
+            live_update_dirty: false,
         };
         app.entries = entries;
         app
@@ -361,6 +363,8 @@ mod tests {
             scene_editor: crate::domain::scene_editor::SceneEditor::new(&LaunchSettings::default()),
             legacy_shuffle: legacy_shuffle(),
             playlist_migration_completed: true,
+            live_update_in_flight: false,
+            live_update_dirty: false,
         };
 
         let _task =
@@ -478,6 +482,8 @@ mod tests {
             scene_editor: crate::domain::scene_editor::SceneEditor::new(&LaunchSettings::default()),
             legacy_shuffle: legacy_shuffle(),
             playlist_migration_completed: true,
+            live_update_in_flight: false,
+            live_update_dirty: false,
         };
         drop(app);
 
@@ -812,6 +818,8 @@ mod tests {
             scene_editor: crate::domain::scene_editor::SceneEditor::new(&LaunchSettings::default()),
             legacy_shuffle: legacy_shuffle(),
             playlist_migration_completed: true,
+            live_update_in_flight: false,
+            live_update_dirty: false,
         }
     }
 

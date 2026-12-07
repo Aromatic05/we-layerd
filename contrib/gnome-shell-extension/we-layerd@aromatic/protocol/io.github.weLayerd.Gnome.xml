@@ -25,6 +25,9 @@
     <method name="GetWindowStates">
       <arg type="a(sbbb)" name="states" direction="out"/>
     </method>
+    <method name="GetWindowStatesV2">
+      <arg type="a(sssbbb)" name="states" direction="out"/>
+    </method>
     <method name="ShowBackgroundMenu">
       <arg type="s" name="connector" direction="in"/>
       <arg type="d" name="x" direction="in"/>

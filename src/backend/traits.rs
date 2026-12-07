@@ -5,7 +5,10 @@ use anyhow::Result;
 use crate::{
     config::Config,
     ipc::{ControlCommand, OutputPlaylistRequest, RuntimeLoopExit},
-    runtime::{integrations::HostIntegrations, status::RuntimeStatusSnapshot},
+    runtime::{
+        integrations::HostIntegrations, playlist::OutputPlaylistStateStore,
+        status::RuntimeStatusSnapshot,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,7 @@ pub struct BackendContext<'a> {
     pub host_integrations: HostIntegrations,
     pub control_rx: &'a mpsc::Receiver<ControlCommand>,
     pub output_playlist_rx: Option<&'a mpsc::Receiver<OutputPlaylistRequest>>,
+    pub output_playlist_state: OutputPlaylistStateStore,
     pub status_sink: &'a mut dyn FnMut(RuntimeStatusSnapshot),
 }
 
