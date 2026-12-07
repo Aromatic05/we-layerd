@@ -58,8 +58,8 @@
 | 网格遮罩与透视裁剪 | 已支持 | 支持遮罩组合与透视裁剪保护。 |
 | 形变动画（Shape / Morph Animations，`MDLA6`） | 已支持 | 已完整解码并驱动 `MDLA6` morph targets。 |
 | 脚本点击与光标交互 | 已支持 | Puppet 点击交互独立于 uniform 正常分发。 |
-| 交互式变形与平移弹簧（Warps / Springs） | 尚未支持 | 鼠标拖拽立绘的弹性形变与平移弹簧尚未实现。 |
-| 骨骼物理模拟（Bone Simulation） | 尚未支持 | 物理骨骼解算尚未实现。 |
+| 交互式变形与平移弹簧（Warps / Springs） | 已支持 | 支持鼠标拖拽抓取物理骨骼并产生弹性形变、遵循 `maxdistance` 限幅，松手后弹簧骨骼自动回弹（刚体骨骼保持位姿）。 |
+| 骨骼物理模拟（Bone Simulation） | 已支持 | 解析 `MDLS` 骨骼 `simulation_json`（`spring`/`rigid` 模式、旋转与平移刚度/阻尼/惯性、重力与转角/力矩限制）。 |
 
 ## 5. Scene — 粒子系统（对照官方组件规范）
 

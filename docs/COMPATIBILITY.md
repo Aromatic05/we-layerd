@@ -58,8 +58,8 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | Mesh masks & perspective clipping | Supported | Authored mask combos and perspective clipping guards. |
 | Shape / Morph Animations (`MDLA6`) | Supported | Decodes and animates `MDLA6` morph targets. |
 | Scripted puppet click & cursor events | Supported | Click/cursor dispatch works independently of shader uniforms. |
-| Interactive puppet warps & translation springs | Not yet | Mouse-drag elastic warp and spring deformations are not implemented yet. |
-| Bone physics simulation | Not yet | Dynamic bone physics simulation is not implemented yet. |
+| Interactive puppet warps & translation springs | Supported | Mouse-drag elastic bone grab/pull with `maxdistance` clamping and spring rebound (or rigid hold on release). |
+| Bone physics simulation | Supported | Parses `MDLS` bone `simulation_json` (`spring`/`rigid` modes, rotational & translational stiffness/friction/inertia, gravity, rotation/torque limits). |
 
 ## 5. Scene — Particle Systems (Official Components)
 
