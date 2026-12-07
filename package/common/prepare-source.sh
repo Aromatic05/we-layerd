@@ -29,6 +29,7 @@ tar \
   --exclude-vcs \
   --exclude='./target' \
   --exclude='./.deps' \
+  --exclude='./var' \
   --exclude='./package/source-out' \
   --exclude='./package/fedora/out' \
   --exclude='./package/appimage/out' \
