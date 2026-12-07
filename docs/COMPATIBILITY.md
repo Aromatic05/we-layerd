@@ -112,7 +112,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | **Audio & Media Events** | `engine.registerAudioBuffers`, `mediaStatusChanged`, `mediaPropertiesChanged`, `mediaPlaybackChanged`, `mediaThumbnailChanged` | Supported | Bridged from PipeWire/PulseAudio monitor and MPRIS. |
 | **Media Timeline** | `mediaTimelineChanged` | Supported | Dispatches `position` and `duration` on media state updates. |
 | **Layer & Asset Classes** | `IImageLayer`, `ITextLayer`, `IParticleSystem`, `ISoundLayer`, `IAnimationLayer`, `IEffect`, `IMaterial`, `CameraTransforms` | Supported | Covers standard property, animation, bone/attachment matrix, and effect controls. |
-| **Dynamic Model / Video Texture APIs** | `IModelData` (`createModelData`/`destroyModelData`), `IVideoTexture` script controls | Not yet | Not exposed to SceneScript yet. |
+| **Dynamic Model / Video Texture APIs** | `IModelData` (`createModelData`/`destroyModelData`), `IVideoTexture` (`getVideoTexture()`) | Supported | Dynamic model vertex/index handle lifecycle and video texture playback/time/rate/duration/readiness controls. |
 
 ## 7. Scene — Audio
 
@@ -168,3 +168,4 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | **AMD (`radeonsi` / RADV)** | Vulkan DMA-BUF zero-copy | VA-API DMA-BUF zero-copy (auto `VAMemory` export on GStreamer `< 1.24.3`) | CEF DMA-BUF shared texture |
 | **Intel (`iHD` / ANV)** | Vulkan DMA-BUF zero-copy (direct VA DMA-BUF for video textures) | VA-API DMA-BUF zero-copy | CEF DMA-BUF shared texture |
 | **NVIDIA (proprietary)** | Vulkan DMA-BUF (or SHM fallback on hybrid/modifier mismatch); CUDA NV12 for scene video textures | SHM fallback (or VA-API if `nvidia-vaapi-driver` exposes compatible RGB DMA-BUF) | CEF DMA-BUF (may require SHM/software path depending on driver/EGL setup) |
+| Automatic CPU `OnPaint` / SHM fallback | Supported | Automatically restarts CEF in CPU `OnPaint` / SHM mode when the consumer lacks DRM modifier support, accelerated frames time out, or DMA-BUF publish fails repeatedly. |

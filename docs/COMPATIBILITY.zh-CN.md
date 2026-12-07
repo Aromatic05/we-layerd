@@ -112,7 +112,7 @@
 | **音频与媒体事件** | `engine.registerAudioBuffers`、`mediaStatusChanged`、`mediaPropertiesChanged`、`mediaPlaybackChanged`、`mediaThumbnailChanged` | 已支持 | 分别桥接 PipeWire/PulseAudio monitor 与 MPRIS。 |
 | **媒体进度事件** | `mediaTimelineChanged` | 已支持 | 媒体状态更新时自动分发 `position` 与 `duration`。 |
 | **图层与资源类** | `IImageLayer`、`ITextLayer`、`IParticleSystem`、`ISoundLayer`、`IAnimationLayer`、`IEffect`、`IMaterial`、`CameraTransforms` | 已支持 | 覆盖常规属性、动画、骨骼/挂点矩阵及特效控制。 |
-| **动态模型 / 视频纹理控制** | `IModelData`（`createModelData`/`destroyModelData`）、`IVideoTexture` 脚本控制 | 尚未支持 | 尚未暴露给 SceneScript。 |
+| **动态模型 / 视频纹理控制** | `IModelData`（`createModelData`/`destroyModelData`）、`IVideoTexture`（`getVideoTexture()`） | 已支持 | 支持动态模型顶点/索引句柄生命周期管理及视频纹理播放/进度/倍速/时长/就绪状态控制。 |
 
 ## 7. Scene — 音频
 
@@ -168,3 +168,4 @@
 | **AMD（`radeonsi` / RADV）** | Vulkan DMA-BUF 零拷贝 | VA-API DMA-BUF 零拷贝（GStreamer `< 1.24.3` 自动走 `VAMemory` 导出） | CEF DMA-BUF 共享纹理 |
 | **Intel（`iHD` / ANV）** | Vulkan DMA-BUF 零拷贝（场景视频纹理支持直出 VA DMA-BUF） | VA-API DMA-BUF 零拷贝 | CEF DMA-BUF 共享纹理 |
 | **NVIDIA（闭源驱动）** | Vulkan DMA-BUF（混合显卡或 modifier 不匹配时自动回退 SHM）；场景视频纹理支持 CUDA NV12 | SHM 回退（若 `nvidia-vaapi-driver` 提供兼容 RGB DMA-BUF 亦可走 VA-API） | CEF DMA-BUF（视驱动与 EGL 环境可能需要软件路径） |
+| CPU `OnPaint` / SHM 自动回退 | 已支持 | 当消费端不支持对应 DRM modifier、加速帧超时或 DMA-BUF 发布连续失败时，自动切换为 CPU `OnPaint` / SHM 输出。 |
