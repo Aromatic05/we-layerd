@@ -13,7 +13,7 @@ use crate::{
     domain::{
         i18n::{Language, Text},
         library_grid::{grid_window, GridWindow},
-        ui_state::AnimatedPreview,
+        ui_state::{AnimatedPreview, Sidebar},
     },
 };
 
@@ -23,7 +23,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let filtered_entry_indices = &app.filtered_entry_indices;
     let selected_id = app.selected_id.as_ref();
     let animated_previews = &app.animated_previews;
-    let playlist_selected = app.playlist_selected.as_deref();
+    let active_sidebar = app.sidebar;
+    let playlist_selected = (active_sidebar == Some(Sidebar::Playlist))
+        .then_some(app.playlist_selected.as_deref())
+        .flatten();
     let scroll_y = app.library_scroll_y;
     let viewport_height = app.library_viewport_height;
     let item_count = app.entries.len();
@@ -63,12 +66,12 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(2);
         if size.width >= 760.0 {
-            row![title.width(Fill), top_bar_buttons(language)]
+            row![title.width(Fill), top_bar_buttons(language, active_sidebar)]
                 .width(Fill)
                 .align_y(Vertical::Center)
                 .into()
         } else {
-            column![title, top_bar_buttons(language).wrap().vertical_spacing(8)]
+            column![title, top_bar_buttons(language, active_sidebar).wrap().vertical_spacing(8)]
                 .spacing(12)
                 .into()
         }
@@ -114,36 +117,40 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn top_bar_buttons(language: Language) -> Row<'static, Message> {
+fn top_bar_buttons(language: Language, active_sidebar: Option<Sidebar>) -> Row<'static, Message> {
+    let playlists_active = active_sidebar == Some(Sidebar::Playlist);
+    let profiles_active = active_sidebar == Some(Sidebar::Profile);
+    let scenes_active = active_sidebar == Some(Sidebar::Scenes);
+    let settings_active = active_sidebar == Some(Sidebar::Settings);
     row![
         container(
             button(text(format!("↻  {}", language.text(Text::RefreshLibrary))).size(16))
                 .on_press(Message::RefreshLibrary)
-                .style(top_bar_button_style),
+                .style(|theme, status| top_bar_nav_style(theme, status, false)),
         )
         .id("library.refresh"),
         container(
             button(text(format!("☷  {}", language.text(Text::Playlists))).size(16))
                 .on_press(Message::PlaylistsPressed)
-                .style(top_bar_button_style),
+                .style(move |theme, status| top_bar_nav_style(theme, status, playlists_active)),
         )
         .id("library.playlists"),
         container(
             button(text(format!("▦  {}", language.text(Text::Profiles))).size(16))
                 .on_press(Message::ProfilesPressed)
-                .style(top_bar_button_style),
+                .style(move |theme, status| top_bar_nav_style(theme, status, profiles_active)),
         )
         .id("library.profiles"),
         container(
             button(text(format!("◷  {}", language.text(Text::SmartScenes))).size(16))
                 .on_press(Message::ScenesPressed)
-                .style(top_bar_button_style),
+                .style(move |theme, status| top_bar_nav_style(theme, status, scenes_active)),
         )
         .id("library.scenes"),
         container(
             button(text(format!("⚙  {}", language.text(Text::OpenSettings))).size(16))
                 .on_press(Message::SettingsPressed)
-                .style(top_bar_button_style),
+                .style(move |theme, status| top_bar_nav_style(theme, status, settings_active)),
         )
         .id("library.settings"),
     ]
@@ -383,16 +390,22 @@ fn filter_chip<'a>(
     .into()
 }
 
-fn top_bar_button_style(_theme: &Theme, status: button::Status) -> button::Style {
-    let background = if matches!(status, button::Status::Hovered) {
+fn top_bar_nav_style(_theme: &Theme, status: button::Status, active: bool) -> button::Style {
+    let background = if active {
+        colors().accent_container
+    } else if matches!(status, button::Status::Hovered) {
         colors().hover
     } else {
         Color::TRANSPARENT
     };
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: colors().fg,
+        text_color: if active { colors().on_accent_container } else { colors().fg },
         border: Border { radius: 20.0.into(), ..Default::default() },
         ..Default::default()
     }
+}
+
+fn top_bar_button_style(theme: &Theme, status: button::Status) -> button::Style {
+    top_bar_nav_style(theme, status, false)
 }

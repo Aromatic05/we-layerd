@@ -24,6 +24,7 @@ use we_core::wallpaper::{
 
 #[derive(Debug, Clone)]
 pub enum DetailMessage {
+    Close,
     Apply,
     TogglePlayback,
     Stop,
@@ -165,7 +166,17 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
     .align_x(Horizontal::Right);
 
     let mut content = column![
-        column![text(&entry.title).size(24), text(entry.id.as_str()).size(12)].spacing(4),
+        row![
+            column![text(&entry.title).size(24), text(entry.id.as_str()).size(12)]
+                .spacing(4)
+                .width(Fill),
+            button(text("×").size(16))
+                .on_press(DetailMessage::Close)
+                .padding([4, 10])
+                .style(outlined_button_style),
+        ]
+        .align_y(iced::Alignment::Start)
+        .spacing(8),
         tabs,
     ]
     .spacing(18);
@@ -471,7 +482,7 @@ fn icon_action<'a>(
     .style(style)
 }
 
-fn sidebar_style(_theme: &Theme) -> container::Style {
+pub(crate) fn sidebar_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(colors().sidebar_bg)),
         ..Default::default()
@@ -486,7 +497,7 @@ pub(crate) fn section_style(_theme: &Theme) -> container::Style {
     }
 }
 
-fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+pub(crate) fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
     let background = if matches!(status, button::Status::Hovered) {
         colors().accent_bg_hover
     } else {

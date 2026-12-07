@@ -211,6 +211,9 @@ pub(super) fn text(key: Text) -> &'static str {
             "Run diagnostics to inspect Wayland protocols, renderer library, and paths."
         }
         Text::DiagnosticsCopied => "Diagnostic report copied to clipboard.",
+        Text::ProfileTargetPlaylist => "Playlist",
+        Text::ProfileTargetWallpaper => "Wallpaper",
+        Text::ProfileTargetInvalid => "Invalid binding",
         Text::FillCover => "Cover",
         Text::FillFit => "Fit",
         Text::FillStretch => "Stretch",

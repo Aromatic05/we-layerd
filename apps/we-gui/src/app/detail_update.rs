@@ -16,6 +16,10 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         return super::update::update(app, Message::PlayPressed);
     }
     match message {
+        DetailMessage::Close => {
+            app.sidebar = None;
+            return Task::none();
+        }
         DetailMessage::PropertySearchChanged(query) => {
             app.property_filter.query = query;
             return property_search_top();
@@ -89,7 +93,8 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
     };
     let profile = app.launch_settings.wallpapers.entry(selected_id).or_default();
     match message {
-        DetailMessage::Apply
+        DetailMessage::Close
+        | DetailMessage::Apply
         | DetailMessage::TogglePlayback
         | DetailMessage::Stop
         | DetailMessage::ToggleOutput(_)

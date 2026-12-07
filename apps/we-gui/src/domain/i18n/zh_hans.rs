@@ -209,6 +209,9 @@ pub(super) fn text(key: Text) -> &'static str {
             "点击「运行环境自检」以检查 Wayland 协议、渲染器库与目录路径。"
         }
         Text::DiagnosticsCopied => "诊断报告已复制到剪贴板。",
+        Text::ProfileTargetPlaylist => "播放列表",
+        Text::ProfileTargetWallpaper => "壁纸",
+        Text::ProfileTargetInvalid => "无效绑定",
         Text::FillCover => "覆盖",
         Text::FillFit => "适应",
         Text::FillStretch => "拉伸",

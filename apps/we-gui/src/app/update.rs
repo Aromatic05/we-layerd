@@ -1238,7 +1238,7 @@ fn refresh_visible_gif_previews(app: &mut App) -> Task<Message> {
         app.library_viewport_width,
         app.library_scroll_y,
         app.library_viewport_height,
-        app.playlist_selected.is_some(),
+        app.sidebar == Some(Sidebar::Playlist) && app.playlist_selected.is_some(),
     );
     let desired = bounded_animation_candidates(
         app.filtered_entry_indices[layout.start_item..layout.end_item]
