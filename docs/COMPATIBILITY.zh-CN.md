@@ -84,16 +84,15 @@
 
 | 初始化器 | 状态 | 说明 |
 | --- | --- | --- |
-| Lifetime random、Size random、Color random、Alpha random、Velocity random、Turbulent velocity random、Rotation random、Angular velocity random、Position around control point（`mapsequencearoundcontrolpoint`） | 已支持 | 已实现官方 16 种中的 9 种；支持用户属性实时颜色覆盖。 |
-| HSV color random、Color list、Inherit control point velocity、Position offset random、Position between control points、Remap initial value、Inherit value from event | 尚未支持 | 官方 16 种中的其余 7 种尚未实现。 |
+| Lifetime random、Size random、Color random、HSV color random、Color list、Alpha random、Velocity random、Turbulent velocity random、Rotation random、Angular velocity random、Position offset random、Position around control point（`mapsequencearoundcontrolpoint`）、Position between control points（`mapsequencebetweencontrolpoints`） | 已支持 | 已实现官方 16 种中的 13 种；支持用户属性实时颜色覆盖。 |
+| Inherit control point velocity、Remap initial value、Inherit value from event | 尚未支持 | 官方 16 种中的其余 3 种尚未实现。 |
 
 ### 算子（Operators，24 种）
 
 | 算子 | 状态 | 说明 |
 | --- | --- | --- |
-| Movement、Angular movement、Alpha fade、Size change、Color change、Alpha change、Oscillate position、Oscillate alpha、Oscillate size、Control point force（`controlpointattract`）、Turbulence、Vortex | 已支持 | 已实现官方 24 种中的 12 种（当前为标量 CPU 更新，尚未 SIMD 化）。 |
-| Maintain distance to control point、Maintain distance between control points、Reduce movement near control point、Boids、Cap velocity、Remap value、Inherit value from event | 尚未支持 | 7 种群体/约束/重映射算子尚未实现。 |
-| Collision plane、Collision sphere、Collision bounds、Collision quad、Collision model | 尚未支持 | 5 种碰撞算子尚未实现。 |
+| Movement、Angular movement、Alpha fade、Size change、Color change、Alpha change、Oscillate position、Oscillate alpha、Oscillate size、Control point force（`controlpointattract`）、Maintain distance to control point、Reduce movement near control point、Turbulence、Vortex（`vortex` / `vortex_v2`）、Cap velocity、Collision plane、Collision sphere、Collision bounds | 已支持 | 已实现官方 24 种中的 18 种（当前为标量 CPU 更新，尚未 SIMD 化）。 |
+| Maintain distance between control points、Boids、Remap value、Inherit value from event、Collision quad、Collision model | 尚未支持 | 其余 6 种算子尚未实现。 |
 
 ### 子粒子与控制点
 
@@ -109,11 +108,11 @@
 | --- | --- | --- | --- |
 | **全局对象与模块** | `engine`、`input`、`thisScene`、`thisLayer`、`thisObject`、`console`、`shared`、`localStorage`、`WEMath`、`WEColor`、`WEVector` | 已支持 | QuickJS 运行时；`localStorage` 支持按屏幕/全局分桶及损坏自动恢复。 |
 | **数学类型** | `Vec2`、`Vec3`、`Mat4` | 已支持 | — |
-| **数学类型（`Mat3`）** | `Mat3` | 尚未支持 | 目前仅提供 `Mat4`，尚未实现 `Mat3`。 |
+| **数学类型（`Mat3`）** | `Mat3` | 已支持 | 3×3 单位矩阵，支持 `translation()` 与 `Mat3.fromArray()`。 |
 | **生命周期与系统事件** | `init`、`update`、`destroy`、`resizeScreen`、`applyUserProperties`、`applyGeneralSettings` | 已支持 | 含 `engine.screenResolution` 与 `canvasSize`。 |
 | **指针事件** | `cursorEnter`、`cursorLeave`、`cursorMove`、`cursorDown`、`cursorUp` | 已支持 | 由 Wayland 指针输入实时转发。 |
-| **音频与媒体事件** | `engine.registerAudioBuffers`、`mediaPropertiesChanged`、`mediaPlaybackChanged`、`mediaThumbnailChanged` | 已支持 | 分别桥接 PipeWire/PulseAudio monitor 与 MPRIS。 |
-| **媒体状态与进度事件** | `mediaStatusChanged`、`mediaTimelineChanged` | 尚未支持 | 尚未桥接到 SceneScript。 |
+| **音频与媒体事件** | `engine.registerAudioBuffers`、`mediaStatusChanged`、`mediaPropertiesChanged`、`mediaPlaybackChanged`、`mediaThumbnailChanged` | 已支持 | 分别桥接 PipeWire/PulseAudio monitor 与 MPRIS。 |
+| **媒体进度事件** | `mediaTimelineChanged` | 尚未支持 | 尚未桥接到 SceneScript。 |
 | **图层与资源类** | `IImageLayer`、`ITextLayer`、`IParticleSystem`、`ISoundLayer`、`IAnimationLayer`、`IEffect`、`IMaterial`、`CameraTransforms` | 已支持 | 覆盖常规属性、动画、骨骼/挂点矩阵及特效控制。 |
 | **动态模型 / 视频纹理控制** | `IModelData`（`createModelData`/`destroyModelData`）、`IVideoTexture` 脚本控制 | 尚未支持 | 尚未暴露给 SceneScript。 |
 
@@ -140,15 +139,15 @@
 | --- | --- | --- |
 | 离屏 DMA-BUF 渲染 | 已支持 | Linux `x86_64` CEF OSR（`OnAcceleratedPaint`）零拷贝导入 Vulkan/Wayland。 |
 | `wallpaperPropertyListener.applyUserProperties` | 已支持 | 通过 `Object.defineProperty` 处理页面延迟挂载监听器时的属性补发。 |
-| `wallpaperPropertyListener.setPaused` | 已支持 | 已接入运行时暂停/恢复状态。 |
+| `wallpaperPropertyListener.applyGeneralProperties` | 已支持 | 通过属性桥接转发通用设置（如 `fps`）。 |
+| `wallpaperPropertyListener.setPaused` | 已支持 | 已接入运行时暂停/恢复状态，并通过属性桥接分发。 |
 | `wallpaperRegisterAudioListener` | 已支持 | 接收 64 档双声道桌面音频频谱。 |
 | 输入与音量 | 已支持 | 转发鼠标移动/点击/滚轮，支持音量调节。 |
-| `wallpaperPropertyListener.applyGeneralProperties` | 尚未支持 | 通用设置（如 FPS 上限）尚未转发给 Web 监听器。 |
 | `userDirectoryFilesAddedOrChanged` / `Removed` | 尚未支持 | Web 用户属性的目录变更监听尚未实现。 |
 | `wallpaperRegisterMedia*Listener`（Status/Properties/Playback/Timeline/Thumbnail） | 尚未支持 | 当前 MPRIS 媒体信息仅桥接到 Scene 壁纸，尚未桥接到 Web 壁纸。 |
 | `wallpaperPluginListener`（RGB 硬件 / iCUE / Chroma） | 尚未支持 | 暂未计划在 Linux 桌面运行时中支持。 |
 | 无 DRM modifier 时的自动 CPU `OnPaint` 回退 | 尚未支持 | 目前默认启用 `shared-texture-enabled`，尚未接入自动软件渲染降级。 |
-| WebGL `mediump`/`lowp` → `highp` 精度提升 | 尚未支持 | 部分使用 `mediump` 的 WebGL 壁纸在 Mesa/ANGLE 下可能出现精度伪影。 |
+| WebGL `mediump`/`lowp` → `highp` 精度提升与 CEF 156+ AMD DCC 保护 | 已支持 | 仅在驱动 `MEDIUM_FLOAT` 精度窄于 `HIGH_FLOAT` 时提升精度，并在 CEF ≥ 156 时自动附加 `AMD_DEBUG=nodcc`。 |
 
 ---
 

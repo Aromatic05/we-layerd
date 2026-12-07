@@ -84,16 +84,15 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 
 | Initializers | Status | Notes |
 | --- | --- | --- |
-| Lifetime random, Size random, Color random, Alpha random, Velocity random, Turbulent velocity random, Rotation random, Angular velocity random, Position around control point (`mapsequencearoundcontrolpoint`) | Supported | 9 / 16 official initializers implemented; live user-property color overrides supported. |
-| HSV color random, Color list, Inherit control point velocity, Position offset random, Position between control points, Remap initial value, Inherit value from event | Not yet | 7 / 16 official initializers not implemented yet. |
+| Lifetime random, Size random, Color random, HSV color random, Color list, Alpha random, Velocity random, Turbulent velocity random, Rotation random, Angular velocity random, Position offset random, Position around control point (`mapsequencearoundcontrolpoint`), Position between control points (`mapsequencebetweencontrolpoints`) | Supported | 13 / 16 official initializers implemented; live user-property color overrides supported. |
+| Inherit control point velocity, Remap initial value, Inherit value from event | Not yet | 3 / 16 official initializers not implemented yet. |
 
 ### Operators (24)
 
 | Operators | Status | Notes |
 | --- | --- | --- |
-| Movement, Angular movement, Alpha fade, Size change, Color change, Alpha change, Oscillate position, Oscillate alpha, Oscillate size, Control point force (`controlpointattract`), Turbulence, Vortex | Supported | 12 / 24 official operators implemented (scalar CPU updates; SIMD optimization pending). |
-| Maintain distance to control point, Maintain distance between control points, Reduce movement near control point, Boids, Cap velocity, Remap value, Inherit value from event | Not yet | 7 / 24 behavioral/constraint operators not implemented yet. |
-| Collision plane, Collision sphere, Collision bounds, Collision quad, Collision model | Not yet | 5 / 24 collision operators not implemented yet. |
+| Movement, Angular movement, Alpha fade, Size change, Color change, Alpha change, Oscillate position, Oscillate alpha, Oscillate size, Control point force (`controlpointattract`), Maintain distance to control point, Reduce movement near control point, Turbulence, Vortex (`vortex` / `vortex_v2`), Cap velocity, Collision plane, Collision sphere, Collision bounds | Supported | 18 / 24 official operators implemented (scalar CPU updates; SIMD optimization pending). |
+| Maintain distance between control points, Boids, Remap value, Inherit value from event, Collision quad, Collision model | Not yet | 6 / 24 operators not implemented yet. |
 
 ### Children & Control Points
 
@@ -109,11 +108,11 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | --- | --- | --- | --- |
 | **Globals & Modules** | `engine`, `input`, `thisScene`, `thisLayer`, `thisObject`, `console`, `shared`, `localStorage`, `WEMath`, `WEColor`, `WEVector` | Supported | QuickJS runtime; `localStorage` supports per-screen/global buckets with recovery. |
 | **Math Types** | `Vec2`, `Vec3`, `Mat4` | Supported | — |
-| **Math Types (`Mat3`)** | `Mat3` | Not yet | `Mat4` is provided; `Mat3` is not implemented yet. |
+| **Math Types (`Mat3`)** | `Mat3` | Supported | 3×3 identity matrix with `translation()` and `Mat3.fromArray()`. |
 | **Lifecycle & System Events** | `init`, `update`, `destroy`, `resizeScreen`, `applyUserProperties`, `applyGeneralSettings` | Supported | Includes `engine.screenResolution` and `canvasSize`. |
 | **Cursor Events** | `cursorEnter`, `cursorLeave`, `cursorMove`, `cursorDown`, `cursorUp` | Supported | Dispatched from Wayland pointer input. |
-| **Audio & Media Events** | `engine.registerAudioBuffers`, `mediaPropertiesChanged`, `mediaPlaybackChanged`, `mediaThumbnailChanged` | Supported | Bridged from PipeWire/PulseAudio monitor and MPRIS. |
-| **Media Status & Timeline** | `mediaStatusChanged`, `mediaTimelineChanged` | Not yet | Not bridged to SceneScript yet. |
+| **Audio & Media Events** | `engine.registerAudioBuffers`, `mediaStatusChanged`, `mediaPropertiesChanged`, `mediaPlaybackChanged`, `mediaThumbnailChanged` | Supported | Bridged from PipeWire/PulseAudio monitor and MPRIS. |
+| **Media Timeline** | `mediaTimelineChanged` | Not yet | Not bridged to SceneScript yet. |
 | **Layer & Asset Classes** | `IImageLayer`, `ITextLayer`, `IParticleSystem`, `ISoundLayer`, `IAnimationLayer`, `IEffect`, `IMaterial`, `CameraTransforms` | Supported | Covers standard property, animation, bone/attachment matrix, and effect controls. |
 | **Dynamic Model / Video Texture APIs** | `IModelData` (`createModelData`/`destroyModelData`), `IVideoTexture` script controls | Not yet | Not exposed to SceneScript yet. |
 
@@ -140,15 +139,15 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | --- | --- | --- |
 | Off-screen DMA-BUF rendering | Supported | Linux `x86_64` CEF OSR (`OnAcceleratedPaint`) imported into Vulkan/Wayland. |
 | `wallpaperPropertyListener.applyUserProperties` | Supported | Includes `Object.defineProperty` trap to replay properties on late listener assignment. |
-| `wallpaperPropertyListener.setPaused` | Supported | Hooked to runtime pause/resume state. |
+| `wallpaperPropertyListener.applyGeneralProperties` | Supported | Forwards general properties (e.g. `fps`) through the property bridge. |
+| `wallpaperPropertyListener.setPaused` | Supported | Hooked to runtime pause/resume state and forwarded through the property bridge. |
 | `wallpaperRegisterAudioListener` | Supported | Receives the 64-bin stereo desktop audio spectrum. |
 | Input & volume | Supported | Pointer movement/clicks/scroll and volume updates. |
-| `wallpaperPropertyListener.applyGeneralProperties` | Not yet | General settings (e.g. FPS limit) are not forwarded to Web listeners yet. |
 | `userDirectoryFilesAddedOrChanged` / `Removed` | Not yet | Directory-watch callbacks for Web user properties are not implemented yet. |
 | `wallpaperRegisterMedia*Listener` (Status/Properties/Playback/Timeline/Thumbnail) | Not yet | MPRIS metadata is currently bridged to Scene wallpapers only, not Web wallpapers. |
 | `wallpaperPluginListener` (RGB hardware / iCUE / Chroma) | Not yet | Not planned for Linux desktop runtime. |
 | Automatic CPU `OnPaint` fallback | Not yet | `shared-texture-enabled` is currently always on; automatic software fallback on GPUs lacking DRM modifiers is not wired yet. |
-| WebGL `mediump`/`lowp` → `highp` promotion | Not yet | Some WebGL shaders using `mediump` precision may show precision artifacts on Mesa/ANGLE. |
+| WebGL `mediump`/`lowp` → `highp` promotion & CEF 156+ AMD DCC guard | Supported | Promotes narrow 16-bit `mediump`/`lowp` shaders to `highp` and appends `AMD_DEBUG=nodcc` for CEF >= 156 GPU subprocesses. |
 
 ---
 
