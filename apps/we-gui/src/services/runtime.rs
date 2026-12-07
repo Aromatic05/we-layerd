@@ -447,6 +447,7 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
 fn command_succeeds_quietly(command: &mut Command) -> bool {
     run_command_capture(command).is_ok()
 }
