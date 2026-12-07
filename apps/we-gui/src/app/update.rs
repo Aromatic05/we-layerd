@@ -132,16 +132,57 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::StopPressed => {
-            let stopped = app.shutdown_runtime();
+            if app.runtime_shutdown {
+                app.clear_playback_state();
+                app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StoppedDaemon);
+                return Task::none();
+            }
+            app.runtime_shutdown = true;
+            let child = app.runtime_child.take();
+            app.clear_playback_state();
+            Task::perform(runtime::stop_async(child), Message::StopCompleted)
+        }
+        Message::StopCompleted(stopped) => {
             if stopped {
                 app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StoppedDaemon);
             } else {
+                app.runtime_shutdown = false;
                 app.set_status_notice(NoticeLevel::Error, RuntimeStatus::StopFailed);
-            }
-            if !stopped {
                 eprintln!("failed to stop daemon via IPC or owned child process");
             }
-            Task::none()
+            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
+        }
+        Message::PlaybackControlCompleted { pause, result } => {
+            match result {
+                Ok(()) => {
+                    app.playback_paused = pause;
+                    if !pause {
+                        app.playback_running = true;
+                    }
+                }
+                Err(error) => {
+                    let action = if pause { "pause" } else { "resume" };
+                    app.set_notice(NoticeLevel::Error, format!("failed to {action}: {error}"));
+                }
+            }
+            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
+        }
+        Message::SceneReloadCompleted(result) => {
+            match result {
+                Ok(_) => {
+                    app.scene_editor.notice =
+                        Some(app.language.text(crate::domain::i18n::Text::SceneSaved).to_string());
+                }
+                Err(error) => {
+                    let msg = format!(
+                        "{}: {error}",
+                        app.language.text(crate::domain::i18n::Text::SceneReloadFailed)
+                    );
+                    app.scene_editor.error = Some(msg.clone());
+                    app.set_notice(NoticeLevel::Warning, msg);
+                }
+            }
+            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
         }
         Message::SettingsPressed => {
             app.sidebar = match app.sidebar {
@@ -150,12 +191,58 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             };
             app.show_settings = app.sidebar == Some(Sidebar::Settings);
             if app.show_settings {
-                return Task::batch(vec![
+                let mut tasks = vec![
                     Task::perform(runtime::fetch_status(), Message::StatusLoaded),
                     Task::perform(async { autostart::status() }, Message::AutostartStatusLoaded),
-                ]);
+                ];
+                if app.doctor_entries.is_empty() && !app.doctor_pending && app.layerd_available {
+                    app.doctor_pending = true;
+                    app.doctor_error = None;
+                    tasks.push(Task::perform(
+                        runtime::run_doctor(app.config_path.clone()),
+                        Message::DoctorLoaded,
+                    ));
+                }
+                return Task::batch(tasks);
             }
             Task::none()
+        }
+        Message::RunDoctor => {
+            if app.doctor_pending {
+                return Task::none();
+            }
+            app.doctor_pending = true;
+            app.doctor_error = None;
+            Task::perform(runtime::run_doctor(app.config_path.clone()), Message::DoctorLoaded)
+        }
+        Message::DoctorLoaded(result) => {
+            app.doctor_pending = false;
+            match result {
+                Ok(entries) => {
+                    app.doctor_entries = entries;
+                    app.doctor_error = None;
+                }
+                Err(error) => {
+                    app.doctor_error = Some(error.clone());
+                    app.set_notice(NoticeLevel::Error, format!("diagnostics failed: {error}"));
+                }
+            }
+            Task::none()
+        }
+        Message::CopyDiagnostics => {
+            let status_text = app.language.runtime_status(&app.runtime_status);
+            let log_tail = runtime::read_recent_daemon_log(40);
+            let report = runtime::build_diagnostic_report(
+                &app.doctor_entries,
+                app.doctor_error.as_deref(),
+                &status_text,
+                log_tail.as_deref(),
+            );
+            app.set_notice(
+                NoticeLevel::Info,
+                app.language.text(crate::domain::i18n::Text::DiagnosticsCopied),
+            );
+            iced::clipboard::write(report)
         }
         Message::SearchChanged(value) => {
             app.search_query = value;

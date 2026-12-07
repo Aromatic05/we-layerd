@@ -146,23 +146,11 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             app.launch_settings.adaptive = adaptive;
             app.scene_editor.reset(&app.launch_settings);
             // Do not force-restart the user's desktop when the daemon cannot accept a reload.
-            if !runtime::daemon_is_running() {
-                app.scene_editor.notice = Some(app.language.text(Text::SceneSaved).to_string());
-            } else {
-                match runtime::reload_scene_settings_result(&app.config_path) {
-                    Ok(()) => {
-                        app.scene_editor.notice =
-                            Some(app.language.text(Text::SceneSaved).to_string());
-                    }
-                    Err(error) => {
-                        app.scene_editor.error = Some(format!(
-                            "{}: {error}",
-                            app.language.text(Text::SceneReloadFailed)
-                        ));
-                    }
-                }
-            }
-            return Task::perform(runtime::fetch_status(), Message::StatusLoaded);
+            app.scene_editor.notice = Some(app.language.text(Text::SceneSaved).to_string());
+            return Task::perform(
+                runtime::reload_scene_settings_async(app.config_path.clone()),
+                Message::SceneReloadCompleted,
+            );
         }
         Message::ScenePreviewTimeChanged(value) => {
             app.scene_editor.preview_time = value;

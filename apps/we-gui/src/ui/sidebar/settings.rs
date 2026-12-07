@@ -6,6 +6,7 @@ use crate::{
         runtime_status::RuntimeStatus,
         settings::{ScaleModeOption, UiSettings},
     },
+    services::runtime::{DoctorEntry, DoctorSeverity},
     ui::theme::scrollbar,
 };
 use iced::{
@@ -19,6 +20,9 @@ pub fn build_settings_overlay<'a>(
     ui_settings: &'a UiSettings,
     language: Language,
     runtime_status: &'a RuntimeStatus,
+    doctor_entries: &'a [DoctorEntry],
+    doctor_pending: bool,
+    doctor_error: Option<&'a str>,
     autostart_enabled: bool,
     autostart_system_managed: bool,
     autostart_pending: bool,
@@ -303,6 +307,8 @@ pub fn build_settings_overlay<'a>(
         .id("settings.rules.all-outputs"),
         section_title(language.text(Text::IntegrationRuntimeStatus)),
         integration_runtime_view(runtime_status),
+        section_title(language.text(Text::EnvironmentDiagnostics)),
+        environment_diagnostics_view(doctor_entries, doctor_pending, doctor_error, language),
         section_title(language.text(Text::RendererDiagnostics)),
         renderer_diagnostics_view(runtime_status, language),
         section_title(language.text(Text::RuntimeStatus)),
@@ -395,6 +401,64 @@ fn integration_runtime_view(runtime_status: &RuntimeStatus) -> Element<'_, Messa
         }
     }
     container(lines).padding(12).width(Fill).style(status_box_style).into()
+}
+
+fn environment_diagnostics_view<'a>(
+    doctor_entries: &'a [DoctorEntry],
+    doctor_pending: bool,
+    doctor_error: Option<&'a str>,
+    language: Language,
+) -> Element<'a, Message> {
+    let run_label = if doctor_pending {
+        language.text(Text::RunningDiagnostics)
+    } else {
+        language.text(Text::RunDiagnostics)
+    };
+    let run_button = button(text(run_label).size(13))
+        .on_press_maybe((!doctor_pending).then_some(Message::RunDoctor))
+        .style(outlined_button_style);
+    let copy_button = button(text(language.text(Text::CopyDiagnosticReport)).size(13))
+        .on_press(Message::CopyDiagnostics)
+        .style(outlined_button_style);
+
+    let mut content = column![row![run_button, copy_button].spacing(8)].spacing(8);
+    if let Some(error) = doctor_error {
+        content = content.push(
+            container(text(error).size(12).color(colors().error))
+                .padding(10)
+                .width(Fill)
+                .style(status_box_style),
+        );
+    }
+    if doctor_entries.is_empty() && doctor_error.is_none() {
+        content = content.push(
+            container(text(language.text(Text::DiagnosticsNotRun)).size(12).color(colors().fg_dim))
+                .padding(10)
+                .width(Fill)
+                .style(status_box_style),
+        );
+        return content.into();
+    }
+
+    let mut list = column![].spacing(4);
+    for entry in doctor_entries {
+        let (badge, color) = match entry.severity {
+            DoctorSeverity::Ok => ("OK", colors().success),
+            DoctorSeverity::Warn => ("WARN", colors().warning),
+            DoctorSeverity::Err => ("ERR", colors().error),
+            DoctorSeverity::Info => ("INFO", colors().fg_dim),
+        };
+        let line = if entry.key.is_empty() {
+            entry.detail.clone()
+        } else {
+            format!("{} = {}", entry.key, entry.detail)
+        };
+        list = list.push(
+            row![text(badge).size(11).color(color), text(line).size(12).width(Fill)].spacing(8),
+        );
+    }
+    content = content.push(container(list).padding(10).width(Fill).style(status_box_style));
+    content.into()
 }
 
 fn renderer_diagnostics_view<'a>(

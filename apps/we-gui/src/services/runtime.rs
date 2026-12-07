@@ -17,6 +17,22 @@ pub(crate) enum DaemonStatus {
     Running(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoctorSeverity {
+    Ok,
+    Warn,
+    Err,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DoctorEntry {
+    pub severity: DoctorSeverity,
+    pub key: String,
+    pub detail: String,
+    pub raw: String,
+}
+
 pub fn layerd_is_available() -> bool {
     resolve_layerd_executable().is_some()
 }
@@ -130,6 +146,92 @@ pub fn fetch_status_sync() -> Result<DaemonStatus, String> {
 
 pub async fn fetch_status() -> Result<DaemonStatus, String> {
     fetch_status_sync()
+}
+
+pub async fn send_control_async(action: &'static str) -> Result<(), String> {
+    send_control_result(action)
+}
+
+pub async fn stop_async(mut child: Option<Child>) -> bool {
+    stop(&mut child)
+}
+
+pub async fn reload_scene_settings_async(config_path: PathBuf) -> Result<bool, String> {
+    if !daemon_is_running() {
+        return Ok(false);
+    }
+    reload_scene_settings_result(&config_path)?;
+    Ok(true)
+}
+
+pub async fn run_doctor(config_path: PathBuf) -> Result<Vec<DoctorEntry>, String> {
+    let output = layerd_command()
+        .map_err(|error| error.to_string())?
+        .arg("doctor")
+        .arg("--config")
+        .arg(&config_path)
+        .output()
+        .map_err(|error| error.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let entries = parse_doctor_output(&stdout);
+    if !entries.is_empty() {
+        return Ok(entries);
+    }
+    if !output.status.success() {
+        return Err(summarize_output(&output.stderr, &output.stdout, output.status));
+    }
+    let fallback = stderr.trim();
+    if !fallback.is_empty() {
+        return Ok(parse_doctor_output(fallback));
+    }
+    Err("we-layerd doctor returned no output".to_string())
+}
+
+pub(crate) fn parse_doctor_output(raw: &str) -> Vec<DoctorEntry> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (severity, rest) = if let Some(rest) = line.strip_prefix("OK ") {
+                (DoctorSeverity::Ok, rest)
+            } else if let Some(rest) = line.strip_prefix("WARN ") {
+                (DoctorSeverity::Warn, rest)
+            } else if let Some(rest) = line.strip_prefix("ERR ") {
+                (DoctorSeverity::Err, rest)
+            } else {
+                (DoctorSeverity::Info, line)
+            };
+            let (key, detail) = match rest.split_once(" = ") {
+                Some((key, detail)) => (key.trim().to_string(), detail.trim().to_string()),
+                None => (String::new(), rest.trim().to_string()),
+            };
+            DoctorEntry { severity, key, detail, raw: line.to_string() }
+        })
+        .collect()
+}
+
+pub(crate) fn build_diagnostic_report(
+    doctor: &[DoctorEntry],
+    doctor_error: Option<&str>,
+    runtime_status_text: &str,
+    recent_log: Option<&str>,
+) -> String {
+    let mut sections = Vec::new();
+    sections.push(format!("=== we-gui {} diagnostics ===", env!("CARGO_PKG_VERSION")));
+    if !doctor.is_empty() {
+        let lines = doctor.iter().map(|entry| entry.raw.as_str()).collect::<Vec<_>>().join("\n");
+        sections.push(format!("[doctor]\n{lines}"));
+    } else if let Some(error) = doctor_error {
+        sections.push(format!("[doctor]\nERROR: {error}"));
+    } else {
+        sections.push("[doctor]\n(not run)".to_string());
+    }
+    sections.push(format!("[runtime_status]\n{runtime_status_text}"));
+    if let Some(log) = recent_log {
+        sections.push(format!("[daemon_log_tail]\n{log}"));
+    }
+    sections.join("\n\n")
 }
 
 pub fn daemon_log_path() -> Option<PathBuf> {
@@ -531,5 +633,34 @@ mod tests {
         let tail = super::read_recent_daemon_log_from(&log, 2).expect("log tail");
         assert_eq!(tail, "line 3\nline 4");
         fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn parse_doctor_output_classifies_severities() {
+        let parsed = super::parse_doctor_output(
+            "OK backend = layer-shell\nWARN config = using built-in defaults\nERR renderer_library = not found\n",
+        );
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].severity, super::DoctorSeverity::Ok);
+        assert_eq!(parsed[0].key, "backend");
+        assert_eq!(parsed[0].detail, "layer-shell");
+        assert_eq!(parsed[1].severity, super::DoctorSeverity::Warn);
+        assert_eq!(parsed[2].severity, super::DoctorSeverity::Err);
+        assert_eq!(parsed[2].key, "renderer_library");
+    }
+
+    #[test]
+    fn build_diagnostic_report_includes_all_sections() {
+        let doctor = super::parse_doctor_output("OK backend = layer-shell\nERR wayland = missing");
+        let report = super::build_diagnostic_report(
+            &doctor,
+            None,
+            "phase = \"running\"",
+            Some("ERROR egl init failed"),
+        );
+        assert!(report.contains("[doctor]"));
+        assert!(report.contains("ERR wayland = missing"));
+        assert!(report.contains("[runtime_status]\nphase = \"running\""));
+        assert!(report.contains("[daemon_log_tail]\nERROR egl init failed"));
     }
 }

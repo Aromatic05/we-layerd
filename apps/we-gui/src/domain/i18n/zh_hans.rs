@@ -201,6 +201,14 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::MsaaSceneOnly => "最终输出 MSAA 仅支持场景壁纸。",
         Text::RendererDiagnostics => "渲染器诊断",
         Text::NoRendererDiagnostics => "渲染器没有报告警告或错误。",
+        Text::EnvironmentDiagnostics => "环境自检",
+        Text::RunDiagnostics => "运行环境自检",
+        Text::RunningDiagnostics => "检查中…",
+        Text::CopyDiagnosticReport => "复制诊断报告",
+        Text::DiagnosticsNotRun => {
+            "点击「运行环境自检」以检查 Wayland 协议、渲染器库与目录路径。"
+        }
+        Text::DiagnosticsCopied => "诊断报告已复制到剪贴板。",
         Text::FillCover => "覆盖",
         Text::FillFit => "适应",
         Text::FillStretch => "拉伸",

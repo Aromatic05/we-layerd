@@ -203,6 +203,14 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::MsaaSceneOnly => "Final-output MSAA is supported only by scene wallpapers.",
         Text::RendererDiagnostics => "Renderer diagnostics",
         Text::NoRendererDiagnostics => "No renderer warnings or errors reported.",
+        Text::EnvironmentDiagnostics => "Environment diagnostics",
+        Text::RunDiagnostics => "Run diagnostics",
+        Text::RunningDiagnostics => "Running...",
+        Text::CopyDiagnosticReport => "Copy report",
+        Text::DiagnosticsNotRun => {
+            "Run diagnostics to inspect Wayland protocols, renderer library, and paths."
+        }
+        Text::DiagnosticsCopied => "Diagnostic report copied to clipboard.",
         Text::FillCover => "Cover",
         Text::FillFit => "Fit",
         Text::FillStretch => "Stretch",

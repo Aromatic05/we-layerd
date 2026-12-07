@@ -167,6 +167,9 @@ mod tests {
             preferences_path: Some(preferences_path.clone()),
             runtime_status: RuntimeStatus::DaemonNotRunning,
             notice: None,
+            doctor_entries: Vec::new(),
+            doctor_pending: false,
+            doctor_error: None,
             autostart_enabled: false,
             autostart_system_managed: false,
             autostart_pending: false,
@@ -341,6 +344,9 @@ mod tests {
             preferences_path: Some(preferences_path.clone()),
             runtime_status: RuntimeStatus::DaemonNotRunning,
             notice: None,
+            doctor_entries: Vec::new(),
+            doctor_pending: false,
+            doctor_error: None,
             autostart_enabled: false,
             autostart_system_managed: false,
             autostart_pending: false,
@@ -466,6 +472,9 @@ mod tests {
             preferences_path: None,
             runtime_status: RuntimeStatus::DaemonNotRunning,
             notice: None,
+            doctor_entries: Vec::new(),
+            doctor_pending: false,
+            doctor_error: None,
             autostart_enabled: false,
             autostart_system_managed: false,
             autostart_pending: false,
@@ -803,6 +812,9 @@ mod tests {
             preferences_path: None,
             runtime_status: RuntimeStatus::DaemonNotRunning,
             notice: None,
+            doctor_entries: Vec::new(),
+            doctor_pending: false,
+            doctor_error: None,
             autostart_enabled: false,
             autostart_system_managed: false,
             autostart_pending: false,
@@ -955,5 +967,56 @@ mod tests {
         let notice = app.notice.as_ref().expect("scan failure should set notice");
         assert_eq!(notice.level, NoticeLevel::Error);
         assert!(notice.message.contains("permission denied"));
+    }
+
+    #[test]
+    fn doctor_loaded_updates_entries_and_surfaces_errors() {
+        use crate::domain::runtime_status::NoticeLevel;
+        use crate::services::runtime::{DoctorEntry, DoctorSeverity};
+
+        let mut app = property_test_app();
+        app.doctor_pending = true;
+        let entries = vec![DoctorEntry {
+            severity: DoctorSeverity::Ok,
+            key: "backend".into(),
+            detail: "layer-shell".into(),
+            raw: "OK backend = layer-shell".into(),
+        }];
+        let _ = update::update(&mut app, Message::DoctorLoaded(Ok(entries.clone())));
+        assert!(!app.doctor_pending);
+        assert_eq!(app.doctor_entries, entries);
+        assert!(app.doctor_error.is_none());
+
+        app.doctor_pending = true;
+        let _ = update::update(&mut app, Message::DoctorLoaded(Err("socket refused".into())));
+        assert!(!app.doctor_pending);
+        assert_eq!(app.doctor_error.as_deref(), Some("socket refused"));
+        let notice = app.notice.as_ref().expect("doctor error should set notice");
+        assert_eq!(notice.level, NoticeLevel::Error);
+        assert!(notice.message.contains("socket refused"));
+    }
+
+    #[test]
+    fn async_playback_control_updates_state_and_errors() {
+        use crate::domain::runtime_status::NoticeLevel;
+
+        let mut app = property_test_app();
+        let _ = update::update(
+            &mut app,
+            Message::PlaybackControlCompleted { pause: true, result: Ok(()) },
+        );
+        assert!(app.playback_paused);
+
+        let _ = update::update(
+            &mut app,
+            Message::PlaybackControlCompleted {
+                pause: false,
+                result: Err("daemon busy".into()),
+            },
+        );
+        assert!(app.playback_paused);
+        let notice = app.notice.as_ref().expect("control error should set notice");
+        assert_eq!(notice.level, NoticeLevel::Error);
+        assert!(notice.message.contains("daemon busy"));
     }
 }

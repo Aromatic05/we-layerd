@@ -23,7 +23,7 @@ use crate::{
         ui_state::{AnimatedPreview, GifFrame, Pane, Sidebar},
     },
     platform::tray,
-    services::runtime::DaemonStatus,
+    services::runtime::{DaemonStatus, DoctorEntry},
     ui::sidebar::detail::DetailMessage,
 };
 
@@ -73,6 +73,9 @@ pub(crate) struct App {
     pub preferences_path: Option<PathBuf>,
     pub runtime_status: RuntimeStatus,
     pub notice: Option<UiNotice>,
+    pub doctor_entries: Vec<DoctorEntry>,
+    pub doctor_pending: bool,
+    pub doctor_error: Option<String>,
     pub autostart_enabled: bool,
     pub autostart_system_managed: bool,
     pub autostart_pending: bool,
@@ -133,16 +136,6 @@ impl App {
         self.playback_running
             && !self.playback_paused
             && self.running_source.as_deref() == Some(source.as_ref())
-    }
-
-    pub(crate) fn shutdown_runtime(&mut self) -> bool {
-        if self.runtime_shutdown {
-            return true;
-        }
-        self.runtime_shutdown = true;
-        let stopped = crate::services::runtime::stop(&mut self.runtime_child);
-        self.clear_playback_state();
-        stopped
     }
 
     /// Quitting the GUI must not take the wallpaper down with it: the daemon
@@ -305,4 +298,10 @@ pub(crate) enum Message {
     ToggleOutput(String),
     LiveUpdateCompleted,
     DismissNotice,
+    RunDoctor,
+    DoctorLoaded(Result<Vec<DoctorEntry>, String>),
+    CopyDiagnostics,
+    StopCompleted(bool),
+    PlaybackControlCompleted { pause: bool, result: Result<(), String> },
+    SceneReloadCompleted(Result<bool, String>),
 }
