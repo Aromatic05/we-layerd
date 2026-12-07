@@ -125,6 +125,7 @@ mod tests {
             entries: Vec::new(),
             selected_id: None,
             selected_schema: UserPropertySchema { entries: Vec::new() },
+            fps_input: String::new(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
@@ -302,6 +303,7 @@ mod tests {
             entries: Vec::new(),
             selected_id: None,
             selected_schema: UserPropertySchema { entries: Vec::new() },
+            fps_input: String::new(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
@@ -430,6 +432,7 @@ mod tests {
             entries: Vec::new(),
             selected_id: None,
             selected_schema: UserPropertySchema { entries: Vec::new() },
+            fps_input: String::new(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
@@ -770,6 +773,7 @@ mod tests {
             entries: Vec::new(),
             selected_id: None,
             selected_schema: UserPropertySchema { entries: Vec::new() },
+            fps_input: String::new(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
@@ -1018,5 +1022,52 @@ mod tests {
         let notice = app.notice.as_ref().expect("control error should set notice");
         assert_eq!(notice.level, NoticeLevel::Error);
         assert!(notice.message.contains("daemon busy"));
+    }
+
+    #[test]
+    fn fps_input_allows_clearing_and_valid_updates() {
+        use crate::ui::sidebar::detail::DetailMessage;
+
+        let mut app = property_test_app();
+        property_fixture(&mut app);
+        let initial_fps = app.launch_settings.wallpapers["100"].fps;
+        assert_eq!(app.fps_input, initial_fps.to_string());
+
+        let _ = super::detail_update::update(&mut app, DetailMessage::FpsChanged(String::new()));
+        assert_eq!(app.fps_input, "");
+        assert_eq!(app.launch_settings.wallpapers["100"].fps, initial_fps);
+
+        let _ = super::detail_update::update(&mut app, DetailMessage::FpsChanged("0".into()));
+        assert_eq!(app.fps_input, "0");
+        assert_eq!(app.launch_settings.wallpapers["100"].fps, initial_fps);
+
+        let _ = super::detail_update::update(&mut app, DetailMessage::FpsChanged("144".into()));
+        assert_eq!(app.fps_input, "144");
+        assert_eq!(app.launch_settings.wallpapers["100"].fps, 144);
+        std::fs::remove_dir_all(app.config_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn escape_dismisses_modal_then_sidebar_then_notice() {
+        use crate::domain::runtime_status::NoticeLevel;
+
+        let mut app = property_test_app();
+        app.aspect_confirm = Some(vec!["warning".into()]);
+        app.sidebar = Some(Sidebar::Settings);
+        app.show_settings = true;
+        app.set_notice(NoticeLevel::Info, "saved");
+
+        let _ = update::update(&mut app, Message::EscapePressed);
+        assert!(app.aspect_confirm.is_none());
+        assert_eq!(app.sidebar, Some(Sidebar::Settings));
+        assert!(app.notice.is_some());
+
+        let _ = update::update(&mut app, Message::EscapePressed);
+        assert!(app.sidebar.is_none());
+        assert!(!app.show_settings);
+        assert!(app.notice.is_some());
+
+        let _ = update::update(&mut app, Message::EscapePressed);
+        assert!(app.notice.is_none());
     }
 }

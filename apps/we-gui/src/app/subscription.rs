@@ -16,6 +16,9 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
                 {
                     Some(Message::FocusSearch)
                 }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                    Some(Message::EscapePressed)
+                }
                 _ => None,
             }
         }),

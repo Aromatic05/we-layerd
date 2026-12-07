@@ -1,4 +1,5 @@
 use crate::ui::theme::colors;
+use std::collections::HashSet;
 use iced::{
     alignment::Vertical,
     widget::{
@@ -27,11 +28,41 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let playlist_selected = (active_sidebar == Some(Sidebar::Playlist))
         .then_some(app.playlist_selected.as_deref())
         .flatten();
+    let active_sources: HashSet<&str> = if app.playback_running || app.playback_paused {
+        if !app.runtime_outputs.is_empty() {
+            app.runtime_outputs.values().map(|state| state.source.as_str()).collect()
+        } else {
+            app.running_source.as_deref().into_iter().collect()
+        }
+    } else {
+        HashSet::new()
+    };
+    let playback_paused = app.playback_paused;
+    let library_empty = entries.is_empty() && app.search_query.trim().is_empty();
     let scroll_y = app.library_scroll_y;
     let viewport_height = app.library_viewport_height;
     let item_count = app.entries.len();
     let grid = responsive(move |size| {
         if filtered_entry_indices.is_empty() {
+            if library_empty {
+                return container(
+                    column![
+                        text(language.text(Text::EmptyLibraryHint))
+                            .size(15)
+                            .color(colors().fg_dim),
+                        button(text(language.text(Text::OpenSettings)).size(14))
+                            .on_press(Message::SettingsPressed)
+                            .padding([8, 16])
+                            .style(crate::ui::sidebar::detail::outlined_button_style),
+                    ]
+                    .spacing(12)
+                    .align_x(iced::alignment::Horizontal::Center),
+                )
+                .width(Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .padding(36)
+                .into();
+            }
             return container(text(language.text(Text::NoMatchingWallpapers)).size(16))
                 .width(Fill)
                 .align_x(iced::alignment::Horizontal::Center)
@@ -54,6 +85,8 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             selected_id,
             animated_previews,
             playlist_selected,
+            &active_sources,
+            playback_paused,
             language,
         )
     });
@@ -186,12 +219,15 @@ fn filter_chips(type_filter: Option<WallpaperType>, language: Language) -> Row<'
     .spacing(8)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_wallpaper_grid<'a>(
     entries: impl Iterator<Item = (usize, &'a WallpaperEntry)>,
     layout: GridWindow,
     selected_id: Option<&String>,
     animated_previews: &'a std::collections::HashMap<std::path::PathBuf, AnimatedPreview>,
     playlist_selected: Option<&'a str>,
+    active_sources: &HashSet<&str>,
+    playback_paused: bool,
     language: Language,
 ) -> Element<'a, Message> {
     let spacing = 12.0;
@@ -205,6 +241,10 @@ fn build_wallpaper_grid<'a>(
         let mut row = row!().spacing(spacing);
         for (index, entry) in chunk.iter() {
             let selected = selected_id.is_some_and(|id| id == &entry.id);
+            let source = entry.project_json.parent().unwrap_or(&entry.project_json).to_string_lossy();
+            let playback_badge = active_sources
+                .contains(source.as_ref())
+                .then_some(!playback_paused);
             row = row.push(make_wallpaper_card(
                 entry,
                 *index,
@@ -212,6 +252,7 @@ fn build_wallpaper_grid<'a>(
                 selected,
                 animated_previews,
                 playlist_selected,
+                playback_badge,
                 language,
             ));
         }
@@ -223,6 +264,7 @@ fn build_wallpaper_grid<'a>(
     container(root).padding([0, 12]).width(Fill).into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_wallpaper_card<'a>(
     entry: &'a WallpaperEntry,
     index: usize,
@@ -230,6 +272,7 @@ fn make_wallpaper_card<'a>(
     selected: bool,
     animated_previews: &'a std::collections::HashMap<std::path::PathBuf, AnimatedPreview>,
     playlist_selected: Option<&'a str>,
+    playback_badge: Option<bool>,
     language: Language,
 ) -> Element<'a, Message> {
     let card_height = (card_width * 9.0 / 16.0).round();
@@ -258,7 +301,12 @@ fn make_wallpaper_card<'a>(
             border: Border { radius: 10.0.into(), ..Default::default() },
             ..Default::default()
         });
-    let title = container(text(&entry.title).size(13).color(Color::WHITE))
+    let title = container(
+        text(truncate_title(&entry.title, 26))
+            .size(13)
+            .color(Color::WHITE)
+            .wrapping(text::Wrapping::None),
+    )
         .width(Fill)
         .padding([3, 8])
         .style(|_theme: &Theme| container::Style {
@@ -272,9 +320,33 @@ fn make_wallpaper_card<'a>(
         .align_x(iced::alignment::Horizontal::Right)
         .align_y(Vertical::Bottom)
         .padding(8);
+    let mut layers = stack![media, overlay];
+    if let Some(is_playing) = playback_badge {
+        let badge_text = if is_playing {
+            format!("▶ {}", language.text(Text::StatusPlaying))
+        } else {
+            format!("⏸ {}", language.text(Text::StatusPaused))
+        };
+        let badge_bg = if is_playing { colors().accent_bg } else { colors().warning };
+        let badge = container(
+            container(text(badge_text).size(11).color(colors().on_accent))
+                .padding([3, 8])
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(badge_bg)),
+                    border: Border { radius: 10.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+        )
+        .width(Fill)
+        .height(Fill)
+        .align_x(iced::alignment::Horizontal::Left)
+        .align_y(Vertical::Top)
+        .padding(8);
+        layers = layers.push(badge);
+    }
     let border_color =
         if selected { colors().accent_bg } else { colors().border };
-    let frame = container(stack![media, overlay]).width(card_width).height(card_height).style(
+    let frame = container(layers).width(card_width).height(card_height).style(
         move |_theme: &Theme| container::Style {
             border: Border {
                 radius: 16.0.into(),
@@ -316,6 +388,16 @@ fn wallpaper_type_name(ty: WallpaperType, language: Language) -> &'static str {
         WallpaperType::Scene => language.text(Text::TypeScene),
         WallpaperType::Web => language.text(Text::TypeWeb),
         WallpaperType::Unknown => language.text(Text::TypeUnknown),
+    }
+}
+
+fn truncate_title(title: &str, max_chars: usize) -> String {
+    let mut chars = title.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        taken
     }
 }
 

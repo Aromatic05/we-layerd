@@ -106,8 +106,14 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
             unreachable!("detail action handled before profile mutation")
         }
         DetailMessage::FpsChanged(value) => {
-            if let Ok(fps) = value.parse::<u32>() {
+            app.fps_input = value.clone();
+            if let Ok(fps) = value.trim().parse::<u32>() {
+                if fps == 0 {
+                    return Task::none();
+                }
                 profile.fps = fps.clamp(1, 360);
+            } else {
+                return Task::none();
             }
         }
         DetailMessage::SpeedChanged(value) => profile.speed = value,

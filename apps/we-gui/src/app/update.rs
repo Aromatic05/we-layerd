@@ -1032,6 +1032,17 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             app.notice = None;
             Task::none()
         }
+        Message::EscapePressed => {
+            if app.aspect_confirm.is_some() {
+                app.aspect_confirm = None;
+            } else if app.sidebar.is_some() {
+                app.sidebar = None;
+                app.show_settings = false;
+            } else if app.notice.is_some() {
+                app.notice = None;
+            }
+            Task::none()
+        }
         Message::WindowResized(size) => {
             app.viewport_width = size.width;
             app.library_viewport_height = size.height.max(1.0);
@@ -1373,6 +1384,7 @@ fn select_wallpaper(app: &mut App, index: usize, show_details: bool) -> bool {
         })
         .clone();
     set_resolution_inputs(app, &profile);
+    app.fps_input = profile.fps.to_string();
     sync_selected_outputs_for_wallpaper(app);
     if let Err(error) = persist_wallpaper_profiles(app) {
         app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));

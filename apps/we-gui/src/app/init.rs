@@ -100,6 +100,7 @@ pub(crate) fn initialize(open_window: bool) -> (App, Task<Message>) {
             entries: Vec::new(),
             selected_id: None,
             selected_schema: UserPropertySchema { entries: Vec::new() },
+            fps_input: String::new(),
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path,

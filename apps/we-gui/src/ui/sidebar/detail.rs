@@ -68,6 +68,7 @@ pub struct DetailViewState<'a> {
     pub settings: &'a WallpaperSettings,
     pub schema: &'a UserPropertySchema,
     pub property_filter: &'a crate::domain::property_search::PropertyFilter,
+    pub fps_input: &'a str,
     pub resolution_width: &'a str,
     pub resolution_height: &'a str,
     pub active_tab: DetailTab,
@@ -84,6 +85,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
         settings,
         schema,
         property_filter,
+        fps_input,
         resolution_width,
         resolution_height,
         active_tab,
@@ -115,6 +117,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
         DetailTab::Actions => actions_view(
             settings,
             entry.ty,
+            fps_input,
             resolution_width,
             resolution_height,
             outputs,
@@ -211,9 +214,11 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
     .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn actions_view<'a>(
     settings: &'a WallpaperSettings,
     wallpaper_type: WallpaperType,
+    fps_input: &'a str,
     resolution_width: &'a str,
     resolution_height: &'a str,
     outputs: &'a [String],
@@ -253,7 +258,7 @@ fn actions_view<'a>(
         language.text(Text::Playback),
         column![
             field_label(language.text(Text::FrameRate)),
-            text_input("60", &settings.fps.to_string())
+            text_input("60", fps_input)
                 .id("detail.frame-rate")
                 .on_input(DetailMessage::FpsChanged)
                 .padding([14, 10])
