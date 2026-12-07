@@ -144,6 +144,7 @@ pub(crate) fn initialize(open_window: bool) -> (App, Task<Message>) {
             language,
             preferences_path,
             runtime_status: RuntimeStatus::DaemonNotRunning,
+            notice: None,
             autostart_enabled: false,
             autostart_system_managed: false,
             autostart_pending: true,

@@ -17,7 +17,7 @@ use crate::{
         i18n::Language,
         library_scan::LibraryScanScheduler,
         playlist_editor::{LegacyShuffleMigration, MoveDirection},
-        runtime_status::RuntimeStatus,
+        runtime_status::{NoticeLevel, RuntimeStatus, UiNotice},
         scene_editor::SceneEditor,
         settings::{ScaleModeOption, UiSettings},
         ui_state::{AnimatedPreview, GifFrame, Pane, Sidebar},
@@ -72,6 +72,7 @@ pub(crate) struct App {
     pub language: Language,
     pub preferences_path: Option<PathBuf>,
     pub runtime_status: RuntimeStatus,
+    pub notice: Option<UiNotice>,
     pub autostart_enabled: bool,
     pub autostart_system_managed: bool,
     pub autostart_pending: bool,
@@ -163,6 +164,15 @@ impl App {
         self.runtime_playlist_active = None;
         self.runtime_playlist_index = None;
         self.runtime_outputs.clear();
+    }
+
+    pub(crate) fn set_notice(&mut self, level: NoticeLevel, message: impl Into<String>) {
+        self.notice = Some(UiNotice { level, message: message.into() });
+    }
+
+    pub(crate) fn set_status_notice(&mut self, level: NoticeLevel, status: RuntimeStatus) {
+        let message = self.language.runtime_status(&status);
+        self.set_notice(level, message);
     }
 }
 
@@ -294,4 +304,5 @@ pub(crate) enum Message {
     OutputGeometryLoaded(Result<Vec<crate::services::runtime::OutputGeometry>, String>),
     ToggleOutput(String),
     LiveUpdateCompleted,
+    DismissNotice,
 }

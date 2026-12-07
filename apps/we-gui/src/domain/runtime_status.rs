@@ -17,4 +17,18 @@ pub(crate) enum RuntimeStatus {
     PlaylistError(String),
     ProfileSaved,
     ProfileError(String),
+    ScanFailed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UiNotice {
+    pub(crate) level: NoticeLevel,
+    pub(crate) message: String,
 }
