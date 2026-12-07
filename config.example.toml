@@ -8,6 +8,13 @@ input_mode = "direct"
 show_fps = false
 fps_report_interval_secs = 1
 scale_mode = "cover"
+# Multi-monitor presentation mode on layer-shell:
+# "independent" (default, separate wallpaper per monitor), "clone" (single shared renderer mirrored to all monitors),
+# or "span" (single shared renderer cropped across monitors by layout geometry).
+multi_output_mode = "independent"
+# Optional wallpaper switch transition on layer-shell: "none" (default) or "fade".
+transition = "none"
+transition_duration_ms = 400
 force_scene_audio_loop = false
 
 [renderer]

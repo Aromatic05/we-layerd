@@ -9,9 +9,13 @@ use tracing::{info, warn};
 use wayland_backend::client::WaylandError;
 use wayland_client::{
     globals::GlobalList,
-    protocol::{wl_compositor::WlCompositor, wl_output::WlOutput, wl_seat::WlSeat, wl_shm::WlShm},
+    protocol::{
+        wl_compositor::WlCompositor, wl_output::WlOutput, wl_seat::WlSeat, wl_shm::WlShm,
+        wl_subcompositor::WlSubcompositor,
+    },
     Connection, EventQueue, QueueHandle,
 };
+use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -30,11 +34,16 @@ use crate::{
     backend::{
         layer_shell::{
             presenter,
+            shared_frame::{FollowerReceiver, SharedFrameHub},
             state::{BufferBookkeeping, FrameCallbackState, LayerShellState, WaylandObjects},
             surface,
+            transition::FadeTransition,
         },
         traits::BackendContext,
-        wayland_common::{connection, output::OutputState, registry, surface_role::SurfaceRole},
+        wayland_common::{
+            connection, output::OutputState, outputs::SpanRegion, registry,
+            surface_role::SurfaceRole,
+        },
     },
     ipc::{ControlCommand, RuntimeLoopExit},
     runtime::{
@@ -231,15 +240,22 @@ fn apply_host_integrations(
 }
 
 fn poll_timeout(now: Instant, next_tick_at: Instant, state: &LayerShellState) -> i32 {
-    if can_present_next_frame(state) {
-        return next_tick_at
+    let base = if can_present_next_frame(state) {
+        next_tick_at
             .checked_duration_since(now)
             .unwrap_or_default()
             .min(Duration::from_millis(100))
-            .as_millis() as i32;
+            .as_millis() as i32
+    } else {
+        100
+    };
+    if state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+        && state.frame_stats.presented > 0
+    {
+        base.min(16)
+    } else {
+        base
     }
-
-    100
 }
 
 fn poll_wayland(poll_fds: &mut [libc::pollfd; 2], timeout_ms: i32) -> Result<i32> {
@@ -370,14 +386,29 @@ fn exit_runtime_loop(
     Ok(exit)
 }
 
+pub(crate) struct SharedProducerConfig {
+    pub(crate) hub: SharedFrameHub,
+    pub(crate) span_region: Option<SpanRegion>,
+    pub(crate) forced_render_size: Option<(u32, u32)>,
+}
+
 pub(crate) fn run_output(ctx: BackendContext<'_>, target_output: &str) -> Result<RuntimeLoopExit> {
-    run_output_with_role(ctx, target_output, SurfaceRole::LayerShell)
+    run_output_with_shared(ctx, target_output, SurfaceRole::LayerShell, None)
 }
 
 pub(crate) fn run_output_with_role(
     ctx: BackendContext<'_>,
     target_output: &str,
     role: SurfaceRole<'_>,
+) -> Result<RuntimeLoopExit> {
+    run_output_with_shared(ctx, target_output, role, None)
+}
+
+pub(crate) fn run_output_with_shared(
+    ctx: BackendContext<'_>,
+    target_output: &str,
+    role: SurfaceRole<'_>,
+    shared_producer: Option<SharedProducerConfig>,
 ) -> Result<RuntimeLoopExit> {
     if ctx.shutdown_requested.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(RuntimeLoopExit::Stop);
@@ -416,6 +447,8 @@ pub(crate) fn run_output_with_role(
     let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
     let fractional_scale_manager =
         globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
+    let alpha_modifier = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok();
+    let subcompositor = globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok();
 
     let cache_path = expand_tilde(&cfg.renderer.cache_path);
     let source_path = expand_tilde(&cfg.renderer.source);
@@ -442,10 +475,16 @@ pub(crate) fn run_output_with_role(
     let (options_json_present, options_json_len, options_json_valid) =
         cfg.renderer.options_json_diagnostics();
 
+    let shared_hub = shared_producer.as_ref().map(|cfg| cfg.hub.clone());
+    let shared_span_region = shared_producer.as_ref().and_then(|cfg| cfg.span_region);
+    let shared_forced_render_size = shared_producer.as_ref().and_then(|cfg| cfg.forced_render_size);
+
     let mut output = OutputState::new(cfg.general.scale_mode);
     // The video backend scales frames to the exact render size without keeping
     // their aspect ratio, so portrait outputs must render videos landscape.
-    output.landscape_content = matches!(wallpaper_type, WallpaperType::Video);
+    output.landscape_content =
+        matches!(wallpaper_type, WallpaperType::Video) && shared_forced_render_size.is_none();
+    output.span_region = shared_span_region;
     output.recompute_geometry();
     let presentation_geometry = output.geometry;
     // Seed the tray mute too, so the first policy pass does not open an audio device that
@@ -499,7 +538,8 @@ pub(crate) fn run_output_with_role(
             cfg.general.input_mode
         },
         render_resolution_follows_output: cfg.renderer.render_width.is_none()
-            && cfg.renderer.render_height.is_none(),
+            && cfg.renderer.render_height.is_none()
+            && shared_forced_render_size.is_none(),
         pause_state: crate::runtime::rules::PauseState::default(),
         // The tray mute is not part of the config mask: it arrives through the policy
         // snapshot, so only the applied state is seeded here. Recording it as applied keeps
@@ -514,11 +554,17 @@ pub(crate) fn run_output_with_role(
         stopping: false,
         pending_input_events: crate::runtime::input::PendingInput::default(),
         discovered_output_names: Default::default(),
+        fade_transition: if matches!(role, SurfaceRole::LayerShell) {
+            FadeTransition::from_config(cfg.general.transition, cfg.general.transition_duration_ms)
+        } else {
+            None
+        },
+        fade_overlay: None,
     };
     state.output.render_size_override =
         match (cfg.renderer.render_width, cfg.renderer.render_height) {
             (Some(width), Some(height)) => Some((width.max(1), height.max(1))),
-            _ => None,
+            _ => shared_forced_render_size,
         };
 
     // Must be in place before the seat creates its pointer during surface setup.
@@ -543,6 +589,8 @@ pub(crate) fn run_output_with_role(
         seat,
         viewporter,
         fractional_scale_manager,
+        alpha_modifier,
+        subcompositor,
     )?;
     status_sink(state.snapshot());
 
@@ -799,15 +847,25 @@ pub(crate) fn run_output_with_role(
             info!(output = %state.output_name, effective_fps, "adaptive render rate changed");
         }
 
-        // Forward input events
+        // Forward input events (local + any follower surfaces sharing this renderer)
         let input_events = state.pending_input_events.drain();
         if let Some(ref mut session) = state.session {
             for event in input_events {
                 let _ = session.session.send_input_event(event);
             }
+            if let Some(hub) = shared_hub.as_ref() {
+                for event in hub.drain_input() {
+                    let _ = session.session.send_input_event(event);
+                }
+            }
         }
 
         state.collect_released_buffers();
+        if state.frame_stats.presented > 0
+            && state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+        {
+            surface::step_fade_transition(&mut state, &qh, Instant::now(), true);
+        }
         status_sink(state.snapshot());
 
         // Tick at the configured rate. The renderer eventfd signals when that work produces a frame.
@@ -928,10 +986,17 @@ pub(crate) fn run_output_with_role(
         }
 
         if (poll_fds[1].revents & libc::POLLIN) != 0 && can_present_next_frame(&state) {
-            let reusable_buffer_mask = state.reusable_buffer_mask();
+            let local_reusable_mask = state.reusable_buffer_mask();
+            let reusable_buffer_mask = match shared_hub.as_ref() {
+                Some(hub) => hub.effective_reusable_mask(local_reusable_mask),
+                None => local_reusable_mask,
+            };
             if let Some(ref mut session) = state.session {
                 match session.acquire_frame(reusable_buffer_mask)? {
                     Some(frame) => {
+                        if let Some(hub) = shared_hub.as_ref() {
+                            hub.publish(&frame);
+                        }
                         note_frame_acquired(&mut state, &frame);
                         presenter::present_frame(&mut state, &qh, frame)
                             .context("failed to present frame")?;
@@ -948,7 +1013,255 @@ pub(crate) fn run_output_with_role(
         }
 
         state.collect_released_buffers();
+        if state.frame_stats.presented > 0
+            && state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+        {
+            surface::step_fade_transition(&mut state, &qh, Instant::now(), true);
+        }
         status_sink(state.snapshot());
+    }
+}
+
+/// Lightweight Wayland presentation loop for a Clone or Span follower output.
+/// Presents zero-copy duplicated frames published by the primary output's renderer session.
+pub(crate) fn run_follower_output(
+    ctx: BackendContext<'_>,
+    target_output: &str,
+    receiver: FollowerReceiver,
+    span_region: Option<SpanRegion>,
+) -> Result<RuntimeLoopExit> {
+    if ctx.shutdown_requested.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(RuntimeLoopExit::Stop);
+    }
+
+    let cfg = ctx.cfg;
+    let control_rx = ctx.control_rx;
+    let status_sink = ctx.status_sink;
+
+    let conn = connection::connect_to_env()?;
+    let (globals, mut event_queue) = registry::init_registry::<LayerShellState>(&conn)?;
+    let qh = event_queue.handle();
+
+    let compositor: WlCompositor =
+        globals.bind(&qh, 4..=6, ()).context("failed to bind wl_compositor")?;
+    let layer_shell = globals.bind::<ZwlrLayerShellV1, _, _>(&qh, 1..=5, ()).ok();
+    let shm: WlShm = globals.bind(&qh, 1..=1, ()).context("failed to bind wl_shm")?;
+    let dmabuf_global =
+        globals.contents().clone_list().into_iter().find(|g| g.interface == "zwp_linux_dmabuf_v1");
+    let dmabuf_version = dmabuf_global.as_ref().map(|g| g.version).unwrap_or(0);
+    let dmabuf = globals.bind::<ZwpLinuxDmabufV1, _, _>(&qh, 3..=4, ()).ok();
+    let seat = globals.bind::<WlSeat, _, _>(&qh, 1..=10, ()).ok();
+    let cursor_shape_manager = globals.bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=1, ()).ok();
+    let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
+    let fractional_scale_manager =
+        globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
+    let alpha_modifier = globals.bind::<WpAlphaModifierV1, _, _>(&qh, 1..=1, ()).ok();
+    let subcompositor = globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok();
+
+    let mut output = OutputState::new(cfg.general.scale_mode);
+    output.span_region = span_region;
+    output.recompute_geometry();
+    let presentation_geometry = output.geometry;
+
+    let mut state = LayerShellState {
+        output_name: target_output.to_string(),
+        objects: WaylandObjects::default(),
+        output,
+        presentation_geometry,
+        pointer_input: Default::default(),
+        pointer_surface: None,
+        input_proxy: None,
+        last_input_region: None,
+        buffers: BufferBookkeeping::default(),
+        frame_callback: FrameCallbackState {
+            pending: false,
+            ready_for_next_frame: true,
+            last_done_msec: None,
+            gated: true,
+        },
+        frame_stats: Default::default(),
+        diagnostics: RuntimeDiagnostics {
+            prefer_dmabuf_configured: cfg.renderer.prefer_dmabuf,
+            prefer_dmabuf_effective: cfg.renderer.prefer_dmabuf,
+            allow_shm_fallback: cfg.renderer.allow_shm_fallback,
+            ..Default::default()
+        },
+        dmabuf_feedback: Default::default(),
+        dmabuf_version: 0,
+        compositor_version: 0,
+        output_count: 0,
+        running: true,
+        configured: false,
+        session: None,
+        interactive: cfg.general.interactive,
+        gnome_menu_bus: None,
+        desktop_pointer: None,
+        input_mode: cfg.general.input_mode,
+        render_resolution_follows_output: false,
+        pause_state: crate::runtime::rules::PauseState::default(),
+        configured_muted: true,
+        rule_muted: false,
+        applied_muted: true,
+        wallpaper_type: WallpaperType::Unknown,
+        media_generation: 0,
+        audio_generation: 0,
+        policy_generation: 0,
+        stopping: false,
+        pending_input_events: crate::runtime::input::PendingInput::default(),
+        discovered_output_names: Default::default(),
+        fade_transition: FadeTransition::from_config(
+            cfg.general.transition,
+            cfg.general.transition_duration_ms,
+        ),
+        fade_overlay: None,
+    };
+    state.objects.cursor_shape_manager = cursor_shape_manager;
+
+    let (selected_output, output_count) =
+        bind_named_output(&globals, &mut event_queue, &qh, &mut state, target_output)?;
+    surface::init_wayland(
+        &conn,
+        &qh,
+        &mut state,
+        compositor,
+        selected_output,
+        output_count,
+        layer_shell,
+        None,
+        SurfaceRole::LayerShell,
+        shm,
+        dmabuf,
+        dmabuf_version,
+        seat,
+        viewporter,
+        fractional_scale_manager,
+        alpha_modifier,
+        subcompositor,
+    )?;
+    surface::update_input_region(&mut state, &qh, true);
+
+    while !state.configured {
+        event_queue.roundtrip(&mut state).context("failed waiting for follower configure")?;
+        state.update_render_extent();
+        state.update_viewport_destination();
+    }
+    status_sink(state.snapshot());
+
+    let wakeup_fd = receiver.wakeup_raw_fd();
+
+    loop {
+        if !state.running || ctx.shutdown_requested.load(std::sync::atomic::Ordering::Relaxed) {
+            let exit = exit_runtime_loop(&conn, &mut state, RuntimeLoopExit::Stop, "Stop")?;
+            status_sink(state.snapshot());
+            return Ok(exit);
+        }
+
+        while let Ok(cmd) = control_rx.try_recv() {
+            match cmd {
+                ControlCommand::Stop => {
+                    let exit = exit_runtime_loop(&conn, &mut state, RuntimeLoopExit::Stop, "Stop")?;
+                    status_sink(state.snapshot());
+                    return Ok(exit);
+                }
+                ControlCommand::Reload => {
+                    let exit = exit_runtime_loop(
+                        &conn,
+                        &mut state,
+                        RuntimeLoopExit::RestartCurrent,
+                        "Reload",
+                    )?;
+                    status_sink(state.snapshot());
+                    return Ok(exit);
+                }
+                ControlCommand::Reconfigure => {
+                    let exit = exit_runtime_loop(
+                        &conn,
+                        &mut state,
+                        RuntimeLoopExit::Reconfigure,
+                        "Reconfigure",
+                    )?;
+                    status_sink(state.snapshot());
+                    return Ok(exit);
+                }
+                ControlCommand::Pause
+                | ControlCommand::Resume
+                | ControlCommand::Mute
+                | ControlCommand::Unmute
+                | ControlCommand::LiveUpdate => {}
+            }
+        }
+
+        let input_events = state.pending_input_events.drain();
+        if !input_events.is_empty() {
+            receiver.push_input(input_events);
+        }
+
+        state.collect_released_buffers();
+        receiver.set_reusable_mask(state.reusable_buffer_mask());
+
+        if can_present_next_frame(&state) {
+            if let Some(frame) = receiver.take_latest_frame() {
+                note_frame_acquired(&mut state, &frame);
+                presenter::present_frame(&mut state, &qh, frame)
+                    .context("failed to present shared follower frame")?;
+                status_sink(state.snapshot());
+            }
+        }
+
+        let flush_blocked = match event_queue.flush() {
+            Ok(()) => {
+                state.release_pending_send_fds();
+                false
+            }
+            Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => true,
+            Err(err) => return Err(err).context("failed to flush follower Wayland connection"),
+        };
+
+        event_queue
+            .dispatch_pending(&mut state)
+            .context("failed to dispatch pending follower Wayland events")?;
+
+        let Some(read_guard) = event_queue.prepare_read() else {
+            continue;
+        };
+        let mut poll_fds = [
+            libc::pollfd {
+                fd: read_guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN | if flush_blocked { libc::POLLOUT } else { 0 },
+                revents: 0,
+            },
+            libc::pollfd { fd: wakeup_fd, events: renderer_poll_events(&state), revents: 0 },
+        ];
+        let poll_result = poll_wayland(&mut poll_fds, 100)?;
+        if poll_result <= 0 {
+            drop(read_guard);
+            continue;
+        }
+        if (poll_fds[0].revents & libc::POLLIN) != 0 {
+            read_guard.read().context("failed to read follower Wayland events")?;
+            event_queue
+                .dispatch_pending(&mut state)
+                .context("failed to dispatch follower Wayland events")?;
+        } else {
+            drop(read_guard);
+        }
+        if flush_blocked && (poll_fds[0].revents & libc::POLLOUT) != 0 {
+            match event_queue.flush() {
+                Ok(()) => state.release_pending_send_fds(),
+                Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => {}
+                Err(err) => return Err(err).context("failed to flush follower Wayland fd"),
+            }
+        }
+        if (poll_fds[1].revents & libc::POLLIN) != 0 && can_present_next_frame(&state) {
+            if let Some(frame) = receiver.take_latest_frame() {
+                note_frame_acquired(&mut state, &frame);
+                presenter::present_frame(&mut state, &qh, frame)
+                    .context("failed to present shared follower frame")?;
+                status_sink(state.snapshot());
+            }
+        }
+        state.collect_released_buffers();
+        receiver.set_reusable_mask(state.reusable_buffer_mask());
     }
 }
 

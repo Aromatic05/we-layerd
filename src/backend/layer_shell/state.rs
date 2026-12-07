@@ -12,6 +12,7 @@ use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_output::WlOutput,
     wl_pointer::WlPointer, wl_shm::WlShm, wl_surface::WlSurface,
 };
+use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1;
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
@@ -31,7 +32,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrL
 use we_core::{config::InputMode, wallpaper::WallpaperType};
 
 use crate::{
-    backend::layer_shell::input_proxy::InputProxy,
+    backend::layer_shell::{
+        input_proxy::InputProxy,
+        transition::{FadeOverlay, FadeTransition},
+    },
     backend::wayland_common::{
         dmabuf::DmabufFeedbackState,
         input::{PointerAxis, PointerInputState},
@@ -128,6 +132,7 @@ pub(super) struct WaylandObjects {
     pub(super) dmabuf_feedback: Option<ZwpLinuxDmabufFeedbackV1>,
     pub(super) shm: Option<WlShm>,
     pub(super) fractional_scale: Option<WpFractionalScaleV1>,
+    pub(super) alpha_modifier_surface: Option<WpAlphaModifierSurfaceV1>,
     pub(super) frame_callback: Option<WlCallback>,
 }
 
@@ -200,6 +205,8 @@ pub(crate) struct LayerShellState {
     pub(super) stopping: bool,
     pub(super) pending_input_events: PendingInput,
     pub(super) discovered_output_names: BTreeMap<u32, String>,
+    pub(super) fade_transition: Option<FadeTransition>,
+    pub(super) fade_overlay: Option<FadeOverlay>,
 }
 
 impl LayerShellState {
@@ -466,6 +473,8 @@ impl LayerShellState {
             stopping: false,
             pending_input_events: PendingInput::default(),
             discovered_output_names: BTreeMap::new(),
+            fade_transition: None,
+            fade_overlay: None,
         }
     }
 }

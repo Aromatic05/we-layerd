@@ -12,7 +12,7 @@ use std::{
 use anyhow::{bail, Context, Result};
 use tracing::{info, warn};
 use we_core::{
-    config::OutputBinding,
+    config::{MultiOutputMode, OutputBinding},
     install_layout::expand_tilde,
     wallpaper::{settings::WallpaperFillMode, wallpaper_type_from_source, WallpaperType},
 };
@@ -20,9 +20,15 @@ use we_core::{
 use crate::{
     backend::{
         gnome::{dbus as gnome_dbus, window_bridge},
-        layer_shell::event_loop,
+        layer_shell::{
+            event_loop::{self, SharedProducerConfig},
+            shared_frame::SharedFrameHub,
+        },
         traits::BackendContext,
-        wayland_common::{outputs, surface_role::SurfaceRole},
+        wayland_common::{
+            outputs::{self, OutputLayout, SpanRegion},
+            surface_role::SurfaceRole,
+        },
     },
     config::Config,
     ipc::{ControlCommand, OutputPlaylistAction, OutputPlaylistRequest, RuntimeLoopExit},
@@ -47,11 +53,19 @@ pub(crate) enum WorkerSurface {
     GnomeWindow { bus_name: String },
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SharedWorkerRole {
+    Independent,
+    SharedProducer { span_region: Option<SpanRegion>, forced_render_size: Option<(u32, u32)> },
+    SharedFollower { span_region: Option<SpanRegion> },
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct OutputSpec {
     pub(crate) output_name: String,
     pub(crate) config: Config,
     pub(crate) binding: OutputBinding,
+    pub(crate) role: SharedWorkerRole,
     pub(crate) fingerprint: String,
 }
 
@@ -176,7 +190,108 @@ fn build_output_spec(base: &Config, output_name: &str) -> Result<Option<OutputSp
     // output workers accidentally share one cursor.
     config.playlists.active = binding.playlist.clone();
     let fingerprint = fingerprint_output_config(&config, &binding)?;
-    Ok(Some(OutputSpec { output_name: output_name.to_string(), config, binding, fingerprint }))
+    Ok(Some(OutputSpec {
+        output_name: output_name.to_string(),
+        config,
+        binding,
+        role: SharedWorkerRole::Independent,
+        fingerprint,
+    }))
+}
+
+fn build_shared_output_specs(
+    base: &Config,
+    layouts: &[OutputLayout],
+) -> Result<BTreeMap<String, OutputSpec>> {
+    let mut sorted_layouts = layouts.to_vec();
+    sorted_layouts.sort_by(|a, b| a.name.cmp(&b.name));
+    if sorted_layouts.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    let primary_name = sorted_layouts[0].name.clone();
+    let mut shared_config = base.clone();
+    if shared_config.renderer.source.trim().is_empty() {
+        if let Some(binding) = base
+            .outputs
+            .get(&primary_name)
+            .or_else(|| base.outputs.values().next())
+            .filter(|b| b.wallpaper_id.is_some() && b.source.is_some())
+        {
+            if let (Some(id), Some(source)) = (&binding.wallpaper_id, &binding.source) {
+                playlist::apply_selection_to_config(
+                    &mut shared_config,
+                    &PlaylistSelection {
+                        index: 0,
+                        wallpaper_id: id.clone(),
+                        source: source.clone(),
+                    },
+                )?;
+            }
+        }
+    }
+    if shared_config.renderer.source.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    shared_config.playlists.active = None;
+
+    let (forced_render_size, span_regions) = match base.general.multi_output_mode {
+        MultiOutputMode::Span => {
+            let canvas = outputs::compute_span_canvas(&sorted_layouts);
+            let size = canvas.as_ref().map(|c| (c.render_width, c.render_height));
+            let regions = canvas.map(|c| c.regions).unwrap_or_default();
+            (size, regions)
+        }
+        MultiOutputMode::Clone => {
+            (outputs::compute_clone_render_size(&sorted_layouts), BTreeMap::new())
+        }
+        MultiOutputMode::Independent => (None, BTreeMap::new()),
+    };
+
+    let mut specs = BTreeMap::new();
+    for (idx, layout) in sorted_layouts.into_iter().enumerate() {
+        let span_region = span_regions.get(&layout.name).copied();
+        let (role, mut cfg, role_tag) = if idx == 0 {
+            let mut producer_cfg = shared_config.clone();
+            producer_cfg.renderer.suppress_audio = false;
+            (
+                SharedWorkerRole::SharedProducer { span_region, forced_render_size },
+                producer_cfg,
+                format!("producer:{:?}:{:?}", forced_render_size, span_region),
+            )
+        } else {
+            let mut follower_cfg = shared_config.clone();
+            follower_cfg.renderer.suppress_audio = true;
+            (
+                SharedWorkerRole::SharedFollower { span_region },
+                follower_cfg,
+                format!("follower:{:?}:{:?}", forced_render_size, span_region),
+            )
+        };
+        let binding = OutputBinding::default();
+        let fingerprint = if idx == 0 {
+            let base_fp = fingerprint_output_config(&cfg, &binding)?;
+            format!("{role_tag}\n{base_fp}")
+        } else {
+            // Follower only needs to restart if its role, canvas/crop, or interactive/scale settings change.
+            cfg.renderer.fps = 60;
+            cfg.renderer.speed = 1.0;
+            cfg.renderer.volume = 1.0;
+            cfg.renderer.muted = true;
+            format!(
+                "{role_tag}\ninteractive={}\ninput_mode={:?}\nscale_mode={:?}\nprefer_dmabuf={}",
+                cfg.general.interactive,
+                cfg.general.input_mode,
+                cfg.general.scale_mode,
+                cfg.renderer.prefer_dmabuf,
+            )
+        };
+        specs.insert(
+            layout.name.clone(),
+            OutputSpec { output_name: layout.name, config: cfg, binding, role, fingerprint },
+        );
+    }
+    Ok(specs)
 }
 
 fn fingerprint_output_config(config: &Config, binding: &OutputBinding) -> Result<String> {
@@ -257,6 +372,7 @@ fn validate_binding(output_name: &str, binding: &OutputBinding) -> Result<()> {
 
 struct OutputWorker {
     instance_id: u64,
+    role: SharedWorkerRole,
     fingerprint: String,
     control_tx: mpsc::Sender<ControlCommand>,
     desired_cfg: Arc<Mutex<Config>>,
@@ -314,12 +430,14 @@ pub(crate) fn run_with_surface(
     let output_playlist_rx = ctx.output_playlist_rx.take();
     let mut workers = BTreeMap::<String, OutputWorker>::new();
     let mut failed_start_retries = BTreeMap::<String, FailedStartRetry>::new();
+    let shared_hub = SharedFrameHub::default();
     let mut last_discovery = Instant::now() - Duration::from_secs(2);
 
     reconcile_live_workers(
         &mut ctx,
         &mut workers,
         &mut failed_start_retries,
+        &shared_hub,
         &worker_event_tx,
         &surface,
     )?;
@@ -358,6 +476,7 @@ pub(crate) fn run_with_surface(
                         &mut ctx,
                         &mut workers,
                         &mut failed_start_retries,
+                        &shared_hub,
                         &worker_event_tx,
                         &surface,
                     )?;
@@ -367,6 +486,7 @@ pub(crate) fn run_with_surface(
                         &mut ctx,
                         &mut workers,
                         &mut failed_start_retries,
+                        &shared_hub,
                         &worker_event_tx,
                         &surface,
                     )?;
@@ -383,6 +503,7 @@ pub(crate) fn run_with_surface(
                         &mut ctx,
                         &mut workers,
                         &mut failed_start_retries,
+                        &shared_hub,
                         &worker_event_tx,
                         &surface,
                     ) {
@@ -444,6 +565,7 @@ pub(crate) fn run_with_surface(
                 &mut ctx,
                 &mut workers,
                 &mut failed_start_retries,
+                &shared_hub,
                 &worker_event_tx,
                 &surface,
             ) {
@@ -459,16 +581,36 @@ fn reconcile_live_workers(
     ctx: &mut BackendContext<'_>,
     workers: &mut BTreeMap<String, OutputWorker>,
     failed_start_retries: &mut BTreeMap<String, FailedStartRetry>,
+    shared_hub: &SharedFrameHub,
     worker_event_tx: &mpsc::Sender<WorkerExit>,
     surface: &WorkerSurface,
 ) -> Result<()> {
-    let discovered = outputs::list_output_names()?;
     let desired_config = ctx
         .desired_cfg
         .lock()
         .map_err(|_| anyhow::anyhow!("desired config lock poisoned"))?
         .clone();
-    let (desired, spec_errors) = build_output_specs_with_errors(&desired_config, &discovered);
+    let (desired, spec_errors) = if matches!(surface, WorkerSurface::LayerShell)
+        && desired_config.general.multi_output_mode != MultiOutputMode::Independent
+    {
+        let layouts = outputs::list_output_layouts()?;
+        if layouts.len() >= 2 {
+            match build_shared_output_specs(&desired_config, &layouts) {
+                Ok(specs) => (specs, BTreeMap::new()),
+                Err(error) => {
+                    warn!(%error, "shared multi-output mode setup failed; falling back to independent mode");
+                    let names: Vec<String> = layouts.into_iter().map(|l| l.name).collect();
+                    build_output_specs_with_errors(&desired_config, &names)
+                }
+            }
+        } else {
+            let names: Vec<String> = layouts.into_iter().map(|l| l.name).collect();
+            build_output_specs_with_errors(&desired_config, &names)
+        }
+    } else {
+        let discovered = outputs::list_output_names()?;
+        build_output_specs_with_errors(&desired_config, &discovered)
+    };
     let now = Instant::now();
     failed_start_retries.retain(|output, _| desired.contains_key(output));
     let mut current = workers
@@ -504,6 +646,7 @@ fn reconcile_live_workers(
                         ctx.shutdown_requested.clone(),
                         ctx.host_integrations.clone(),
                         ctx.output_playlist_state.clone(),
+                        shared_hub.clone(),
                         worker_event_tx.clone(),
                         surface.clone(),
                     ) {
@@ -532,6 +675,7 @@ fn reconcile_live_workers(
                         ctx.shutdown_requested.clone(),
                         ctx.host_integrations.clone(),
                         ctx.output_playlist_state.clone(),
+                        shared_hub.clone(),
                         worker_event_tx.clone(),
                         surface.clone(),
                     ) {
@@ -568,6 +712,7 @@ fn reconfigure_worker_in_place(worker: &mut OutputWorker, spec: &OutputSpec) -> 
     if worker.handle.is_none()
         || worker.scheduler_handle.is_some()
         || spec.playlist_name().is_some()
+        || matches!(spec.role, SharedWorkerRole::SharedFollower { .. })
     {
         return false;
     }
@@ -575,6 +720,10 @@ fn reconfigure_worker_in_place(worker: &mut OutputWorker, spec: &OutputSpec) -> 
     let Ok(mut config) = worker.desired_cfg.lock() else {
         return false;
     };
+    let same_role = worker.role == spec.role;
+    if !same_role {
+        return false;
+    }
     let command = if can_live_update_config(&config, &spec.config) {
         ControlCommand::LiveUpdate
     } else {
@@ -674,11 +823,13 @@ fn spawn_worker(
     shutdown_requested: Arc<AtomicBool>,
     host_integrations: crate::runtime::integrations::HostIntegrations,
     output_playlist_state: OutputPlaylistStateStore,
+    shared_hub: SharedFrameHub,
     worker_event_tx: mpsc::Sender<WorkerExit>,
     surface: WorkerSurface,
 ) -> Result<OutputWorker> {
     let output_name = spec.output_name.clone();
     let instance_id = WORKER_INSTANCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let worker_role = spec.role.clone();
     let mut initial_config = spec.config.clone();
     let playlist_runtime =
         prepare_output_playlist(&spec, &mut initial_config, &output_playlist_state)?;
@@ -695,6 +846,8 @@ fn spawn_worker(
     let worker_shutdown = shutdown_requested.clone();
     let worker_host_integrations = host_integrations.clone();
     let worker_playlist_state = output_playlist_state.clone();
+    let worker_shared_hub = shared_hub;
+    let thread_role = worker_role.clone();
     let worker_output = output_name.clone();
     let handle = thread::Builder::new()
         .name(format!("we-layerd-output-{output_name}"))
@@ -759,11 +912,36 @@ fn spawn_worker(
                     output_playlist_state: worker_playlist_state.clone(),
                     status_sink: &mut sink,
                 };
-                let run_result = match &surface {
-                    WorkerSurface::LayerShell => {
+                let run_result = match (&surface, &thread_role) {
+                    (WorkerSurface::LayerShell, SharedWorkerRole::Independent) => {
                         event_loop::run_output(worker_context, &worker_output)
                     }
-                    WorkerSurface::GnomeWindow { .. } => event_loop::run_output_with_role(
+                    (
+                        WorkerSurface::LayerShell,
+                        SharedWorkerRole::SharedProducer { span_region, forced_render_size },
+                    ) => event_loop::run_output_with_shared(
+                        worker_context,
+                        &worker_output,
+                        SurfaceRole::LayerShell,
+                        Some(SharedProducerConfig {
+                            hub: worker_shared_hub.clone(),
+                            span_region: *span_region,
+                            forced_render_size: *forced_render_size,
+                        }),
+                    ),
+                    (
+                        WorkerSurface::LayerShell,
+                        SharedWorkerRole::SharedFollower { span_region },
+                    ) => match worker_shared_hub.register_follower(&worker_output) {
+                        Ok(receiver) => event_loop::run_follower_output(
+                            worker_context,
+                            &worker_output,
+                            receiver,
+                            *span_region,
+                        ),
+                        Err(error) => Err(error),
+                    },
+                    (WorkerSurface::GnomeWindow { .. }, _) => event_loop::run_output_with_role(
                         worker_context,
                         &worker_output,
                         SurfaceRole::XdgToplevel {
@@ -809,6 +987,7 @@ fn spawn_worker(
 
     Ok(OutputWorker {
         instance_id,
+        role: worker_role,
         fingerprint: spec.fingerprint,
         control_tx,
         desired_cfg,
@@ -1069,6 +1248,7 @@ mod tests {
         let (control_tx, _control_rx) = mpsc::channel();
         let worker = OutputWorker {
             instance_id: 1,
+            role: super::SharedWorkerRole::Independent,
             fingerprint: String::new(),
             control_tx,
             desired_cfg: Arc::new(Mutex::new(Config::default())),
@@ -1259,6 +1439,7 @@ mod tests {
         let (control_tx, control_rx) = mpsc::channel();
         let mut worker = OutputWorker {
             instance_id: 1,
+            role: super::SharedWorkerRole::Independent,
             fingerprint: initial.fingerprint,
             control_tx,
             desired_cfg: Arc::new(Mutex::new(initial.config)),
@@ -1301,6 +1482,7 @@ mod tests {
         let (control_tx, _control_rx) = mpsc::channel();
         let mut worker = OutputWorker {
             instance_id: 1,
+            role: super::SharedWorkerRole::Independent,
             fingerprint: initial.fingerprint,
             control_tx,
             desired_cfg: Arc::new(Mutex::new(initial.config)),
@@ -1578,6 +1760,7 @@ mod tests {
         let (control_tx, control_rx) = mpsc::channel();
         let mut worker = OutputWorker {
             instance_id: 1,
+            role: super::SharedWorkerRole::Independent,
             fingerprint: initial.fingerprint,
             control_tx,
             desired_cfg: Arc::new(Mutex::new(initial.config)),
@@ -1637,5 +1820,71 @@ mod tests {
         web_b.renderer.speed = 2.0;
         assert!(!super::can_live_update_for_type(&web_a, &web_b, super::WallpaperType::Web));
         assert!(super::can_live_update_for_type(&web_a, &web_b, super::WallpaperType::Video));
+    }
+
+    #[test]
+    fn shared_output_specs_assign_single_producer_and_followers_for_clone_and_span() {
+        use crate::backend::wayland_common::outputs::OutputLayout;
+        use we_core::config::MultiOutputMode;
+
+        let layouts = vec![
+            OutputLayout {
+                name: "DP-1".into(),
+                x: 0,
+                y: 0,
+                layout_width: 1920,
+                layout_height: 1080,
+                pixel_width: 1920,
+                pixel_height: 1080,
+            },
+            OutputLayout {
+                name: "HDMI-1".into(),
+                x: 1920,
+                y: 0,
+                layout_width: 1920,
+                layout_height: 1080,
+                pixel_width: 1920,
+                pixel_height: 1080,
+            },
+        ];
+
+        let mut clone_cfg = Config::default();
+        clone_cfg.renderer.source = "/wallpapers/shared".into();
+        clone_cfg.general.multi_output_mode = MultiOutputMode::Clone;
+        let clone_specs = super::build_shared_output_specs(&clone_cfg, &layouts).unwrap();
+        assert_eq!(
+            clone_specs["DP-1"].role,
+            super::SharedWorkerRole::SharedProducer {
+                span_region: None,
+                forced_render_size: Some((1920, 1080)),
+            }
+        );
+        assert_eq!(
+            clone_specs["HDMI-1"].role,
+            super::SharedWorkerRole::SharedFollower { span_region: None }
+        );
+        assert!(!clone_specs["DP-1"].config.renderer.suppress_audio);
+        assert!(clone_specs["HDMI-1"].config.renderer.suppress_audio);
+
+        let mut span_cfg = clone_cfg.clone();
+        span_cfg.general.multi_output_mode = MultiOutputMode::Span;
+        let span_specs = super::build_shared_output_specs(&span_cfg, &layouts).unwrap();
+        match span_specs["DP-1"].role {
+            super::SharedWorkerRole::SharedProducer {
+                span_region: Some(region),
+                forced_render_size: Some((3840, 1080)),
+            } => {
+                assert!((region.x - 0.0).abs() < 1e-6);
+                assert!((region.width - 0.5).abs() < 1e-6);
+            }
+            ref other => panic!("unexpected producer role: {other:?}"),
+        }
+        match span_specs["HDMI-1"].role {
+            super::SharedWorkerRole::SharedFollower { span_region: Some(region) } => {
+                assert!((region.x - 0.5).abs() < 1e-6);
+                assert!((region.width - 0.5).abs() < 1e-6);
+            }
+            ref other => panic!("unexpected follower role: {other:?}"),
+        }
     }
 }

@@ -105,7 +105,30 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub scale_mode: ScaleMode,
     #[serde(default)]
+    pub multi_output_mode: MultiOutputMode,
+    #[serde(default)]
+    pub transition: TransitionMode,
+    #[serde(default = "default_transition_duration_ms")]
+    pub transition_duration_ms: u32,
+    #[serde(default)]
     pub force_scene_audio_loop: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionMode {
+    #[default]
+    None,
+    Fade,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MultiOutputMode {
+    #[default]
+    Independent,
+    Clone,
+    Span,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -400,6 +423,9 @@ pub struct LaunchSettings {
     pub msaa_samples: u32,
     pub show_fps: bool,
     pub scale_mode: ScaleMode,
+    pub multi_output_mode: MultiOutputMode,
+    pub transition: TransitionMode,
+    pub transition_duration_ms: u32,
     pub force_scene_audio_loop: bool,
     pub options_json: Option<String>,
     pub hooks: HooksConfig,
@@ -419,6 +445,10 @@ fn default_interactive() -> bool {
 
 fn default_fps_report_interval_secs() -> u64 {
     1
+}
+
+fn default_transition_duration_ms() -> u32 {
+    400
 }
 
 fn default_renderer_library_path() -> String {
@@ -514,6 +544,9 @@ impl Default for GeneralConfig {
             show_fps: false,
             fps_report_interval_secs: default_fps_report_interval_secs(),
             scale_mode: ScaleMode::default(),
+            multi_output_mode: MultiOutputMode::default(),
+            transition: TransitionMode::default(),
+            transition_duration_ms: default_transition_duration_ms(),
             force_scene_audio_loop: false,
         }
     }
@@ -535,6 +568,9 @@ impl Default for LaunchSettings {
             msaa_samples: 1,
             show_fps: false,
             scale_mode: ScaleMode::Cover,
+            multi_output_mode: MultiOutputMode::Independent,
+            transition: TransitionMode::None,
+            transition_duration_ms: default_transition_duration_ms(),
             force_scene_audio_loop: false,
             options_json: None,
             hooks: HooksConfig::default(),
@@ -557,6 +593,9 @@ pub fn build_config(settings: &LaunchSettings, project_json: &Path) -> AppConfig
     cfg.general.backend = settings.backend;
     cfg.general.show_fps = settings.show_fps;
     cfg.general.scale_mode = settings.scale_mode;
+    cfg.general.multi_output_mode = settings.multi_output_mode;
+    cfg.general.transition = settings.transition;
+    cfg.general.transition_duration_ms = settings.transition_duration_ms.clamp(50, 5000);
     cfg.general.force_scene_audio_loop = settings.force_scene_audio_loop;
     cfg.renderer.library_path = settings.renderer_library_path.clone();
     cfg.renderer.cache_path = settings.renderer_cache_path.clone();
@@ -655,6 +694,9 @@ pub fn load_launch_settings(path: &Path) -> Result<LaunchSettings> {
         msaa_samples: cfg.renderer.msaa_samples.max(1),
         show_fps: cfg.general.show_fps,
         scale_mode: cfg.general.scale_mode,
+        multi_output_mode: cfg.general.multi_output_mode,
+        transition: cfg.general.transition,
+        transition_duration_ms: cfg.general.transition_duration_ms.clamp(50, 5000),
         force_scene_audio_loop: cfg.general.force_scene_audio_loop,
         options_json: cfg.renderer.options_json,
         hooks: cfg.hooks,
