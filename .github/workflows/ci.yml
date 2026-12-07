@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (clippy & test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Install minimal system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libglib2.0-dev \
+            libgtk-3-dev \
+            libpulse-dev \
+            libwayland-dev \
+            libxdo-dev \
+            libxkbcommon-dev \
+            pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Create prebuilt renderer stub for Rust-only CI
+        run: |
+          stub_root="${RUNNER_TEMP}/prebuilt-renderer-stub"
+          mkdir -p "${stub_root}/lib"
+          touch "${stub_root}/lib/libwallpaper-engine-renderer.so"
+          touch "${stub_root}/lib/we-cef-helper"
+          echo "WE_LAYERD_PREBUILT_RENDERER_ROOT=${stub_root}" >> "${GITHUB_ENV}"
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+  gnome-extension:
+    name: GNOME Shell extension tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run extension tests
+        run: |
+          node --experimental-vm-modules --test \
+            contrib/gnome-shell-extension/tests/window-states.test.cjs \
+            contrib/gnome-shell-extension/tests/windowManager.test.mjs
+
+  scripts:
+    name: Shell script checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Run shellcheck
+        run: |
+          shellcheck -S error \
+            package/common/*.sh \
+            package/appimage/*.sh \
+            package/ubuntu/*.sh
