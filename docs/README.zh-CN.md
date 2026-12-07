@@ -28,6 +28,7 @@
 ### 壁纸兼容性
 
 - 通过原生 Linux 渲染器运行 Wallpaper Engine 的场景、视频和网页壁纸。
+- 详细的 Wallpaper Engine 特性、合成器与 GPU 支持情况见[兼容性矩阵](./COMPATIBILITY.zh-CN.md)。
 - 自动探测常见的 Steam、Wallpaper Engine 与创意工坊目录。
 - 扫描已订阅的创意工坊项目，显示标题、壁纸类型以及静态或动态预览。
 - 提供标题搜索和类型筛选，便于管理较大的壁纸库。
@@ -101,6 +102,7 @@ we-layerd 项目代码采用 GNU 通用公共许可证第 2 版或（由使用�
 
 ## 其他文档
 
+- [兼容性矩阵](./COMPATIBILITY.zh-CN.md)
 - [构建与安装](./BUILDING.zh-CN.md)
 - [手动配置](./CONFIGURATION.zh-CN.md)
 - [守护进程、IPC 与命令行控制](./ADVANCED.zh-CN.md)

@@ -1,0 +1,172 @@
+# 兼容性矩阵
+
+本文档对照 **Wallpaper Engine 官方设计文档**（[docs.wallpaperengine.io](https://docs.wallpaperengine.io/)），记录 **we-layerd** 及其内置渲染器 **wallpaper-engine-renderer** 对原版特性的支持现状，以及 Linux Wayland 合成器与 GPU 渲染路径的兼容情况。
+
+**状态说明：**
+- **已支持（Supported）**：已实现并通过创意工坊壁纸或自动化测试验证。
+- **部分支持（Partial）**：核心路径可用，但存在明确的功能限制或边界问题。
+- **尚未支持（Not yet）**：仅做了字段/占位解析，或尚未实现。
+
+---
+
+## 1. Scene — 图层与资源
+
+| 特性 | 状态 | 说明 |
+| --- | --- | --- |
+| Image / Solid 图层 | 已支持 | 支持对齐、缩放、透明度、染色与层级变换。 |
+| Composition / Fullscreen 图层 | 已支持 | 支持离屏渲染目标（`_rt_*`）、嵌套合成与遮罩。 |
+| Text 图层 | 已支持 | FreeType 排版、300 DPI 字号缩放，支持 SceneScript 动态改字。 |
+| `.pkg` 资源包文件系统 | 已支持 | 直接从 Wallpaper Engine `.pkg` 包或散文件加载资源。 |
+| TEX 纹理格式 | 已支持 | RGBA8888、DXT1、DXT3、DXT5、RG88、R8；支持 mipmap 与寻址模式。 |
+| 动态 GIF 与内嵌视频纹理 | 已支持 | VA-API（Vulkan `VAMemory` / Intel 直出 DMA-BUF）、NVIDIA CUDA NV12 或 CPU 回退。 |
+| Sprite Sheet 与图集 | 已支持 | 支持序列帧动画与 UV 变换。 |
+| 用户属性（User Properties） | 已支持 | 开关、滑块、下拉、颜色、文本、文件、目录；支持在 `we-gui` 中热更新生效。 |
+
+## 2. Scene — 内置特效（对照官方 6 大分类）
+
+原版 Wallpaper Engine 的内置特效以 Shader/Effect 包的形式存放在本地 Steam `assets/effects/` 目录中。本渲染器已实现多通道渲染图、自定义 Shader combos、`_rt_FullFrameBuffer` / `_rt_imageLayerComposite` 绑定、ping-pong FBO 帧间反馈（`_rt_effect_pingpong_a_`/`b_`）以及上一帧光标 uniform 追踪。
+
+| 官方分类 | 官方内置特效列表 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| **动画类（Animation，12 种）** | Foliage Sway、Iris Movement、Pulse、Cloud Motion、Scroll、Shake、Spin、Swing、Twirl、Water Flow、Water Ripple、Water Waves | 已支持 | 通过本地 `assets/effects/` 着色器与动画 uniform 驱动。 |
+| **模糊类（Blur，4 种）** | Blur、Blur Precise、Motion Blur、Radial Blur | 已支持 | 支持多通道 ping-pong FBO 帧间反馈（如 `Motion Blur`）。 |
+| **交互类（Interactive，4 种）** | Cursor Ripple、Advanced Fluid Simulation、Depth Parallax、X-Ray | 已支持 | 支持上一帧光标位置追踪（`previousMousePos`）、FBO 反馈与视差坐标映射。 |
+| **着色与叠效类（Colorization，16 种）** | Blend、Blend Gradient、Chromatic Aberration、Clouds、Color Key、Film Grain、Glitter、Shimmer、Fire、Light Shafts、Nitro、Opacity、Reflection、Tint、VHS、Water Caustics | 已支持 | 支持 ColorBlendMode、遮罩默认贴图绑定及终通道屏幕坐标绘制。 |
+| **畸变类（Distortion，5 种）** | Fisheye、Perspective、Refraction、Skew、Transform | 已支持 | 支持法线贴图折射与透视变形通道。 |
+| **增强类（Enhancement，4 种）** | Edge Detection、God Rays、Local Contrast、Shine | 已支持 | 支持多通道亮部提取与径向/定向光束通道。 |
+| **全局后处理** | Global Bloom（`bloom*`、`bloomhdr*`）、MSAA | 已支持 | 支持场景泛光参数与屏幕 MSAA 渲染目标。 |
+
+## 3. Scene — 3D、相机与光照
+
+| 特性 | 状态 | 说明 |
+| --- | --- | --- |
+| 3D 模型（`.mdl`） | 已支持 | 透视相机、FOV 尺寸计算、深度缓冲及 `MDMP` 网格属性选择。 |
+| 相机缩放与抖动（Zoom / Shake） | 已支持 | 支持相机动画缩放与抖动偏移。 |
+| 3D 模型相机路径（Camera Path） | 已支持 | 支持多段关键帧相机路径（`Scene3DModelCameraPath`）。 |
+| 透明物体深度排序 | 部分支持 | 基础深度与混合排序可用，但复杂 3D/透视透明叠加场景仍可能出现次序偏差。 |
+| 环境光 / 点光 / 方向光 / 聚光灯 | 部分支持 | 基础光源对象与着色器可用，完整 PBR 光照细节尚未完全对齐原版。 |
+| 方向光级联阴影（`_rt_shadowAtlas`） | 尚未支持 | 已解析 `castshadow` 并注册 `_rt_shadowAtlas` 占位，尚未实现真正的阴影贴图渲染通道。 |
+| 聚光灯 Cookie（`_alias_lightCookie`） | 尚未支持 | 目前仅别名映射到默认贴图，尚未实现动态聚光灯 Cookie 投影。 |
+
+## 4. Scene — Puppet Warp 与骨骼动画
+
+| 特性 | 状态 | 说明 |
+| --- | --- | --- |
+| 网格与骨骼（`MDLS` / `MDLB`） | 已支持 | 蒙皮网格、骨骼父子层级与骨骼透明度。 |
+| 骨骼动画（`MDLA`） | 已支持 | 循环/单次/镜像模式、多动画层混合与 `ended` 回调。 |
+| 挂点附件（`MDAT`） | 已支持 | 解析挂点记录并应用子图层挂载变换。 |
+| 网格遮罩与透视裁剪 | 已支持 | 支持遮罩组合与透视裁剪保护。 |
+| 形变动画（Shape / Morph Animations，`MDLA6`） | 已支持 | 已完整解码并驱动 `MDLA6` morph targets。 |
+| 脚本点击与光标交互 | 已支持 | Puppet 点击交互独立于 uniform 正常分发。 |
+| 交互式变形与平移弹簧（Warps / Springs） | 尚未支持 | 鼠标拖拽立绘的弹性形变与平移弹簧尚未实现。 |
+| 骨骼物理模拟（Bone Simulation） | 尚未支持 | 物理骨骼解算尚未实现。 |
+
+## 5. Scene — 粒子系统（对照官方组件规范）
+
+### 渲染器（Renderers，4 种）
+
+| 渲染器 | 状态 | 说明 |
+| --- | --- | --- |
+| Sprite Renderer | 已支持 | 标准公告牌精灵与序列帧图集。 |
+| Sprite Trail Renderer（`spritetrail`） | 已支持 | 按速度拉伸的拖尾精灵。 |
+| Rope Renderer（`rope`） | 已支持 | 连续丝带/绳索渲染。 |
+| Rope Trail Renderer（`ropetrail`） | 部分支持 | 目前暂映射为 `spritetrail`（未做绳索细分）。 |
+
+### 发射器（Emitters，3 种）
+
+| 发射器 | 状态 | 说明 |
+| --- | --- | --- |
+| Box random（`boxrandom`） | 已支持 | 支持高密度 32 位索引防回绕与预热（Warmup）。 |
+| Sphere random（`sphererandom`） | 已支持 | 支持周期发射与音频响应发射。 |
+| Layer image（`layerimage`） | 尚未支持 | 基于图像/文本/Puppet 图层发射粒子尚未实现。 |
+
+### 初始化器（Initializers，16 种）
+
+| 初始化器 | 状态 | 说明 |
+| --- | --- | --- |
+| Lifetime random、Size random、Color random、Alpha random、Velocity random、Turbulent velocity random、Rotation random、Angular velocity random、Position around control point（`mapsequencearoundcontrolpoint`） | 已支持 | 已实现官方 16 种中的 9 种；支持用户属性实时颜色覆盖。 |
+| HSV color random、Color list、Inherit control point velocity、Position offset random、Position between control points、Remap initial value、Inherit value from event | 尚未支持 | 官方 16 种中的其余 7 种尚未实现。 |
+
+### 算子（Operators，24 种）
+
+| 算子 | 状态 | 说明 |
+| --- | --- | --- |
+| Movement、Angular movement、Alpha fade、Size change、Color change、Alpha change、Oscillate position、Oscillate alpha、Oscillate size、Control point force（`controlpointattract`）、Turbulence、Vortex | 已支持 | 已实现官方 24 种中的 12 种（当前为标量 CPU 更新，尚未 SIMD 化）。 |
+| Maintain distance to control point、Maintain distance between control points、Reduce movement near control point、Boids、Cap velocity、Remap value、Inherit value from event | 尚未支持 | 7 种群体/约束/重映射算子尚未实现。 |
+| Collision plane、Collision sphere、Collision bounds、Collision quad、Collision model | 尚未支持 | 5 种碰撞算子尚未实现。 |
+
+### 子粒子与控制点
+
+| 特性 | 状态 | 说明 |
+| --- | --- | --- |
+| 子粒子系统（Children） | 已支持 | 支持基于父粒子事件生成的子粒子系统。 |
+| 控制点（`0..7`）与鼠标跟随 | 已支持 | 控制点坐标与鼠标跟随绑定。 |
+| 音频响应粒子 | 已支持 | 由 64 档双声道音频频谱驱动（`audioprocessingmode`）。 |
+
+## 6. Scene — SceneScript（对照官方参考）
+
+| 类别 | API | 状态 | 说明 |
+| --- | --- | --- | --- |
+| **全局对象与模块** | `engine`、`input`、`thisScene`、`thisLayer`、`thisObject`、`console`、`shared`、`localStorage`、`WEMath`、`WEColor`、`WEVector` | 已支持 | QuickJS 运行时；`localStorage` 支持按屏幕/全局分桶及损坏自动恢复。 |
+| **数学类型** | `Vec2`、`Vec3`、`Mat4` | 已支持 | — |
+| **数学类型（`Mat3`）** | `Mat3` | 尚未支持 | 目前仅提供 `Mat4`，尚未实现 `Mat3`。 |
+| **生命周期与系统事件** | `init`、`update`、`destroy`、`resizeScreen`、`applyUserProperties`、`applyGeneralSettings` | 已支持 | 含 `engine.screenResolution` 与 `canvasSize`。 |
+| **指针事件** | `cursorEnter`、`cursorLeave`、`cursorMove`、`cursorDown`、`cursorUp` | 已支持 | 由 Wayland 指针输入实时转发。 |
+| **音频与媒体事件** | `engine.registerAudioBuffers`、`mediaPropertiesChanged`、`mediaPlaybackChanged`、`mediaThumbnailChanged` | 已支持 | 分别桥接 PipeWire/PulseAudio monitor 与 MPRIS。 |
+| **媒体状态与进度事件** | `mediaStatusChanged`、`mediaTimelineChanged` | 尚未支持 | 尚未桥接到 SceneScript。 |
+| **图层与资源类** | `IImageLayer`、`ITextLayer`、`IParticleSystem`、`ISoundLayer`、`IAnimationLayer`、`IEffect`、`IMaterial`、`CameraTransforms` | 已支持 | 覆盖常规属性、动画、骨骼/挂点矩阵及特效控制。 |
+| **动态模型 / 视频纹理控制** | `IModelData`（`createModelData`/`destroyModelData`）、`IVideoTexture` 脚本控制 | 尚未支持 | 尚未暴露给 SceneScript。 |
+
+## 7. Scene — 音频
+
+| 特性 | 状态 | 说明 |
+| --- | --- | --- |
+| 循环 / 随机 / 队列播放 | 已支持 | 并提供可选的 `force_loop_one_shot` 兼容开关，兼容单次可见音频。 |
+| 音频可视化 / FFT 频谱 | 已支持 | 可选采集 PipeWire/PulseAudio monitor 输出 64 档双声道频谱。 |
+| 3D 空间音效（`spatialization`） | 尚未支持 | `WPSoundObject` 已解析该字段，尚未接入 3D 空间混音器。 |
+
+## 8. Video 视频壁纸
+
+| 特性 | 状态 | 说明 |
+| --- | --- | --- |
+| VA-API DMA-BUF 零拷贝 | 已支持 | 在 GStreamer `>= 1.24.3` 上走 `vapostproc` `DMA_DRM` 直出路径。 |
+| 旧版 GStreamer（`< 1.24.3`）AMD VA-API 兼容 | 已支持 | 自动切换为 `VAMemory` BGRA + `vaExportSurfaceHandle(DRM_PRIME_2)`，绕开 Ubuntu 24.04（GStreamer 1.24.2）的 `AR24`/`ARGB` 通道错位 bug（gstreamer#3354），同时保持零拷贝。 |
+| 共享内存（SHM）回退 | 已支持 | `allow_shm_fallback = true` 时自动回退，或通过 `prefer_dmabuf = false` 手动指定。 |
+| 播放控制 | 已支持 | 实时音量、静音、倍速、暂停/恢复与无缝循环。 |
+
+## 9. Web 网页壁纸（对照官方 Web API 与 CEF）
+
+| 特性 / API | 状态 | 说明 |
+| --- | --- | --- |
+| 离屏 DMA-BUF 渲染 | 已支持 | Linux `x86_64` CEF OSR（`OnAcceleratedPaint`）零拷贝导入 Vulkan/Wayland。 |
+| `wallpaperPropertyListener.applyUserProperties` | 已支持 | 通过 `Object.defineProperty` 处理页面延迟挂载监听器时的属性补发。 |
+| `wallpaperPropertyListener.setPaused` | 已支持 | 已接入运行时暂停/恢复状态。 |
+| `wallpaperRegisterAudioListener` | 已支持 | 接收 64 档双声道桌面音频频谱。 |
+| 输入与音量 | 已支持 | 转发鼠标移动/点击/滚轮，支持音量调节。 |
+| `wallpaperPropertyListener.applyGeneralProperties` | 尚未支持 | 通用设置（如 FPS 上限）尚未转发给 Web 监听器。 |
+| `userDirectoryFilesAddedOrChanged` / `Removed` | 尚未支持 | Web 用户属性的目录变更监听尚未实现。 |
+| `wallpaperRegisterMedia*Listener`（Status/Properties/Playback/Timeline/Thumbnail） | 尚未支持 | 当前 MPRIS 媒体信息仅桥接到 Scene 壁纸，尚未桥接到 Web 壁纸。 |
+| `wallpaperPluginListener`（RGB 硬件 / iCUE / Chroma） | 尚未支持 | 暂未计划在 Linux 桌面运行时中支持。 |
+| 无 DRM modifier 时的自动 CPU `OnPaint` 回退 | 尚未支持 | 目前默认启用 `shared-texture-enabled`，尚未接入自动软件渲染降级。 |
+| WebGL `mediump`/`lowp` → `highp` 精度提升 | 尚未支持 | 部分使用 `mediump` 的 WebGL 壁纸在 Mesa/ANGLE 下可能出现精度伪影。 |
+
+---
+
+## 10. Linux Wayland 合成器与 GPU 支持矩阵
+
+### 合成器
+
+| 合成器 | 呈现后端 | 多屏模式（`per-output` / `clone` / `span`） | 窗口规则（全屏 / 最大化 / 按应用） | 锁屏 / 空闲暂停 |
+| --- | --- | --- | --- | --- |
+| **KWin（KDE Plasma）** | `wlr-layer-shell` | 已支持 | 已支持（`zwlr_foreign_toplevel_manager_v1`） | 已支持（`ext-idle-notify-v1` + logind/ScreenSaver） |
+| **Hyprland / Sway / wlroots** | `wlr-layer-shell` | 已支持 | 已支持（`zwlr_foreign_toplevel_manager_v1`） | 已支持（`ext-idle-notify-v1` + logind） |
+| **Niri** | `wlr-layer-shell` | 已支持 | 已支持（含失焦后残留 fullscreen 状态的兼容处理） | 已支持 |
+| **GNOME（Mutter）** | 随包 GNOME Shell 扩展 | 支持按输出独立配置 | 已支持（扩展 `GetWindowStatesV2`，向下兼容 `GetWindowStates`） | 已支持（GNOME ScreenSaver + logind） |
+
+### GPU 渲染路径
+
+| GPU 驱动 | Scene | Video | Web（CEF） |
+| --- | --- | --- | --- |
+| **AMD（`radeonsi` / RADV）** | Vulkan DMA-BUF 零拷贝 | VA-API DMA-BUF 零拷贝（GStreamer `< 1.24.3` 自动走 `VAMemory` 导出） | CEF DMA-BUF 共享纹理 |
+| **Intel（`iHD` / ANV）** | Vulkan DMA-BUF 零拷贝（场景视频纹理支持直出 VA DMA-BUF） | VA-API DMA-BUF 零拷贝 | CEF DMA-BUF 共享纹理 |
+| **NVIDIA（闭源驱动）** | Vulkan DMA-BUF（混合显卡或 modifier 不匹配时自动回退 SHM）；场景视频纹理支持 CUDA NV12 | SHM 回退（若 `nvidia-vaapi-driver` 提供兼容 RGB DMA-BUF 亦可走 VA-API） | CEF DMA-BUF（视驱动与 EGL 环境可能需要软件路径） |

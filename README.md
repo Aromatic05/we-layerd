@@ -28,6 +28,7 @@ It supports compositors implementing the layer-shell protocol, including niri, H
 ### Wallpaper compatibility
 
 - Runs Wallpaper Engine **scene**, **video**, and **web** wallpapers through a native Linux renderer.
+- Tracks detailed Wallpaper Engine feature, compositor, and GPU support in the [Compatibility Matrix](./docs/COMPATIBILITY.md).
 - Automatically discovers common Steam and Wallpaper Engine Workshop locations.
 - Scans subscribed Workshop items and displays their titles, types, and static or animated previews.
 - Provides title search and type filters for large wallpaper libraries.
@@ -100,6 +101,7 @@ licenses. The project's license does not replace those terms.
 
 ## Documentation
 
+- [Compatibility matrix](./docs/COMPATIBILITY.md)
 - [Building and installation](./docs/BUILDING.md)
 - [Manual configuration](./docs/CONFIGURATION.md)
 - [Daemon, IPC, and command-line controls](./docs/ADVANCED.md)

@@ -1,0 +1,172 @@
+# Compatibility Matrix
+
+This document tracks **we-layerd** and its bundled **wallpaper-engine-renderer** compatibility against the official **Wallpaper Engine** feature specification ([docs.wallpaperengine.io](https://docs.wallpaperengine.io/)), alongside Linux Wayland compositor and GPU delivery paths.
+
+**Legend:**
+- **Supported** — Implemented and verified against Workshop wallpapers or test suites.
+- **Partial** — Core path works, with specific limitations noted.
+- **Not yet** — Parsed as metadata/placeholder or not implemented yet.
+
+---
+
+## 1. Scene — Layers & Assets
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Image & Solid layers | Supported | Alignment, scaling, alpha, tint, and per-layer transforms. |
+| Composition & Fullscreen layers | Supported | Off-screen render targets (`_rt_*`), nested compositing, and masks. |
+| Text layers | Supported | FreeType layout, 300 DPI point-size scaling, and SceneScript text updates. |
+| `.pkg` package filesystem | Supported | Direct loading from Wallpaper Engine `.pkg` archives and loose files. |
+| TEX image formats | Supported | RGBA8888, DXT1, DXT3, DXT5, RG88, R8; mipmaps and clamp/repeat flags. |
+| Animated GIF & embedded video textures | Supported | VA-API (`VAMemory` / direct DMA-BUF on Intel), CUDA NV12 (NVIDIA), or CPU fallback. |
+| Sprite sheets & atlases | Supported | Animated sprite frames and UV transforms. |
+| User properties | Supported | Bool, slider, combo, color, text, file, and directory properties; live in-place updates from `we-gui`. |
+
+## 2. Scene — Built-in Effects (Official 6 Categories)
+
+Wallpaper Engine's built-in effects are shader/effect packages loaded from the local Steam `assets/effects/` directory. Our renderer implements the required multi-pass render graph, custom shader combos, `_rt_FullFrameBuffer` / `_rt_imageLayerComposite` bindings, ping-pong FBO feedback (`_rt_effect_pingpong_a_`/`b_`), and previous-frame cursor uniforms.
+
+| Category | Official Built-in Effects | Status | Notes |
+| --- | --- | --- | --- |
+| **Animation (12)** | Foliage Sway, Iris Movement, Pulse, Cloud Motion, Scroll, Shake, Spin, Swing, Twirl, Water Flow, Water Ripple, Water Waves | Supported | Driven by Steam `assets/effects/` shaders and animated uniforms. |
+| **Blur (4)** | Blur, Blur Precise, Motion Blur, Radial Blur | Supported | Includes multi-pass ping-pong FBO feedback for temporal accumulation (`Motion Blur`). |
+| **Interactive (4)** | Cursor Ripple, Advanced Fluid Simulation, Depth Parallax, X-Ray | Supported | Previous-frame cursor tracking (`previousMousePos`) + feedback FBOs + parallax cursor mapping. |
+| **Colorization (16)** | Blend, Blend Gradient, Chromatic Aberration, Clouds, Color Key, Film Grain, Glitter, Shimmer, Fire, Light Shafts, Nitro, Opacity, Reflection, Tint, VHS, Water Caustics | Supported | Includes ColorBlendMode, paint-default mask textures, and final-pass screen positioning. |
+| **Distortion (5)** | Fisheye, Perspective, Refraction, Skew, Transform | Supported | Normal-map distortion and perspective warp passes. |
+| **Enhancement (4)** | Edge Detection, God Rays, Local Contrast, Shine | Supported | Multi-pass bright-extract and directional/radial ray passes. |
+| **Global Post-Processing** | Global Bloom (`bloom*`, `bloomhdr*`), MSAA | Supported | Scene bloom parameters and MSAA screen render target. |
+
+## 3. Scene — 3D, Camera & Lighting
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| 3D Models (`.mdl`) | Supported | Perspective camera, FOV sizing, depth buffer, and mesh attribute flags (`MDMP`). |
+| Camera Zoom & Shake | Supported | Animated camera zoom and shake offsets. |
+| 3D Model Camera Paths | Supported | Multi-segment keyframe camera paths (`Scene3DModelCameraPath`). |
+| Transparent depth draw ordering | Partial | Basic depth & blend ordering works; complex mixed 3D/perspective transparent sorting still has edge cases. |
+| Ambient / Point / Directional / Spot lights | Partial | Basic light objects and shaders work; full PBR lighting parity is incomplete. |
+| Directional shadow cascades (`_rt_shadowAtlas`) | Not yet | `castshadow` and `_rt_shadowAtlas` are registered as placeholders; shadow map render passes are not implemented yet. |
+| Spotlight cookies (`_alias_lightCookie`) | Not yet | Alias resolves to default texture; dynamic spotlight cookie projection is not implemented yet. |
+
+## 4. Scene — Puppet Warp & Skeletal Animation
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Mesh & Skeleton (`MDLS` / `MDLB`) | Supported | Skinned meshes, bone hierarchy, and bone opacity. |
+| Skeletal Animation (`MDLA`) | Supported | Loop/single/mirror modes, animation layers, blending, and `ended` callbacks. |
+| Attachments (`MDAT`) | Supported | Attachment parsing and child layer attachment transforms. |
+| Mesh masks & perspective clipping | Supported | Authored mask combos and perspective clipping guards. |
+| Shape / Morph Animations (`MDLA6`) | Supported | Decodes and animates `MDLA6` morph targets. |
+| Scripted puppet click & cursor events | Supported | Click/cursor dispatch works independently of shader uniforms. |
+| Interactive puppet warps & translation springs | Not yet | Mouse-drag elastic warp and spring deformations are not implemented yet. |
+| Bone physics simulation | Not yet | Dynamic bone physics simulation is not implemented yet. |
+
+## 5. Scene — Particle Systems (Official Components)
+
+### Renderers (4)
+
+| Renderer | Status | Notes |
+| --- | --- | --- |
+| Sprite Renderer | Supported | Standard billboard sprites and animated sprite sheets. |
+| Sprite Trail Renderer (`spritetrail`) | Supported | Velocity-stretched trail sprites. |
+| Rope Renderer (`rope`) | Supported | Connected ribbon/rope segments. |
+| Rope Trail Renderer (`ropetrail`) | Partial | Currently mapped to `spritetrail` without rope subdivision. |
+
+### Emitters (3)
+
+| Emitter | Status | Notes |
+| --- | --- | --- |
+| Box random (`boxrandom`) | Supported | Includes dense emitter 32-bit indices and warmup. |
+| Sphere random (`sphererandom`) | Supported | Includes periodic duration/delay and audio-responsive emission. |
+| Layer image (`layerimage`) | Not yet | Spawning particles from an image/text/puppet layer is not implemented yet. |
+
+### Initializers (16)
+
+| Initializers | Status | Notes |
+| --- | --- | --- |
+| Lifetime random, Size random, Color random, Alpha random, Velocity random, Turbulent velocity random, Rotation random, Angular velocity random, Position around control point (`mapsequencearoundcontrolpoint`) | Supported | 9 / 16 official initializers implemented; live user-property color overrides supported. |
+| HSV color random, Color list, Inherit control point velocity, Position offset random, Position between control points, Remap initial value, Inherit value from event | Not yet | 7 / 16 official initializers not implemented yet. |
+
+### Operators (24)
+
+| Operators | Status | Notes |
+| --- | --- | --- |
+| Movement, Angular movement, Alpha fade, Size change, Color change, Alpha change, Oscillate position, Oscillate alpha, Oscillate size, Control point force (`controlpointattract`), Turbulence, Vortex | Supported | 12 / 24 official operators implemented (scalar CPU updates; SIMD optimization pending). |
+| Maintain distance to control point, Maintain distance between control points, Reduce movement near control point, Boids, Cap velocity, Remap value, Inherit value from event | Not yet | 7 / 24 behavioral/constraint operators not implemented yet. |
+| Collision plane, Collision sphere, Collision bounds, Collision quad, Collision model | Not yet | 5 / 24 collision operators not implemented yet. |
+
+### Children & Control Points
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Child particle systems | Supported | Event-spawned child particle systems anchored to parent particles. |
+| Control points (`0..7`) & Mouse follow | Supported | Control point positions and mouse-follow bindings. |
+| Audio-reactive particles | Supported | Driven by the 64-bin stereo audio spectrum (`audioprocessingmode`). |
+
+## 6. Scene — SceneScript (Official Reference)
+
+| Category | APIs | Status | Notes |
+| --- | --- | --- | --- |
+| **Globals & Modules** | `engine`, `input`, `thisScene`, `thisLayer`, `thisObject`, `console`, `shared`, `localStorage`, `WEMath`, `WEColor`, `WEVector` | Supported | QuickJS runtime; `localStorage` supports per-screen/global buckets with recovery. |
+| **Math Types** | `Vec2`, `Vec3`, `Mat4` | Supported | — |
+| **Math Types (`Mat3`)** | `Mat3` | Not yet | `Mat4` is provided; `Mat3` is not implemented yet. |
+| **Lifecycle & System Events** | `init`, `update`, `destroy`, `resizeScreen`, `applyUserProperties`, `applyGeneralSettings` | Supported | Includes `engine.screenResolution` and `canvasSize`. |
+| **Cursor Events** | `cursorEnter`, `cursorLeave`, `cursorMove`, `cursorDown`, `cursorUp` | Supported | Dispatched from Wayland pointer input. |
+| **Audio & Media Events** | `engine.registerAudioBuffers`, `mediaPropertiesChanged`, `mediaPlaybackChanged`, `mediaThumbnailChanged` | Supported | Bridged from PipeWire/PulseAudio monitor and MPRIS. |
+| **Media Status & Timeline** | `mediaStatusChanged`, `mediaTimelineChanged` | Not yet | Not bridged to SceneScript yet. |
+| **Layer & Asset Classes** | `IImageLayer`, `ITextLayer`, `IParticleSystem`, `ISoundLayer`, `IAnimationLayer`, `IEffect`, `IMaterial`, `CameraTransforms` | Supported | Covers standard property, animation, bone/attachment matrix, and effect controls. |
+| **Dynamic Model / Video Texture APIs** | `IModelData` (`createModelData`/`destroyModelData`), `IVideoTexture` script controls | Not yet | Not exposed to SceneScript yet. |
+
+## 7. Scene — Audio
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Loop / Random / Queue playback | Supported | Including optional `force_loop_one_shot` compatibility toggle for visible one-shot audio. |
+| Audio visualization / FFT | Supported | Opt-in PipeWire/PulseAudio monitor capture converted to 64-bin stereo spectrum. |
+| 3D Spatial audio (`spatialization`) | Not yet | Parsed in `WPSoundObject`, not wired to a 3D spatial mixer yet. |
+
+## 8. Video Wallpapers
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| VA-API DMA-BUF zero-copy | Supported | Direct `vapostproc` `DMA_DRM` path on GStreamer `>= 1.24.3`. |
+| Older GStreamer (`< 1.24.3`) AMD VA-API workaround | Supported | Automatically switches to `VAMemory` BGRA + `vaExportSurfaceHandle(DRM_PRIME_2)` to avoid the GStreamer 1.24.2 `AR24`/`ARGB` channel swap bug (gstreamer#3354) while staying zero-copy. |
+| Shared-memory (SHM) fallback | Supported | Automatic fallback when `allow_shm_fallback = true` or forced via `prefer_dmabuf = false`. |
+| Playback controls | Supported | Live volume, mute, playback speed, pause/resume, and seamless looping. |
+
+## 9. Web Wallpapers (Official Web APIs & CEF)
+
+| Feature / API | Status | Notes |
+| --- | --- | --- |
+| Off-screen DMA-BUF rendering | Supported | Linux `x86_64` CEF OSR (`OnAcceleratedPaint`) imported into Vulkan/Wayland. |
+| `wallpaperPropertyListener.applyUserProperties` | Supported | Includes `Object.defineProperty` trap to replay properties on late listener assignment. |
+| `wallpaperPropertyListener.setPaused` | Supported | Hooked to runtime pause/resume state. |
+| `wallpaperRegisterAudioListener` | Supported | Receives the 64-bin stereo desktop audio spectrum. |
+| Input & volume | Supported | Pointer movement/clicks/scroll and volume updates. |
+| `wallpaperPropertyListener.applyGeneralProperties` | Not yet | General settings (e.g. FPS limit) are not forwarded to Web listeners yet. |
+| `userDirectoryFilesAddedOrChanged` / `Removed` | Not yet | Directory-watch callbacks for Web user properties are not implemented yet. |
+| `wallpaperRegisterMedia*Listener` (Status/Properties/Playback/Timeline/Thumbnail) | Not yet | MPRIS metadata is currently bridged to Scene wallpapers only, not Web wallpapers. |
+| `wallpaperPluginListener` (RGB hardware / iCUE / Chroma) | Not yet | Not planned for Linux desktop runtime. |
+| Automatic CPU `OnPaint` fallback | Not yet | `shared-texture-enabled` is currently always on; automatic software fallback on GPUs lacking DRM modifiers is not wired yet. |
+| WebGL `mediump`/`lowp` → `highp` promotion | Not yet | Some WebGL shaders using `mediump` precision may show precision artifacts on Mesa/ANGLE. |
+
+---
+
+## 10. Linux Wayland Compositor & GPU Matrix
+
+### Compositors
+
+| Compositor | Surface Backend | Multi-Monitor (`per-output` / `clone` / `span`) | Window Rules (Fullscreen / Maximized / Per-App) | Lock / Idle Pause |
+| --- | --- | --- | --- | --- |
+| **KWin (KDE Plasma)** | `wlr-layer-shell` | Supported | Supported (`zwlr_foreign_toplevel_manager_v1`) | Supported (`ext-idle-notify-v1` + logind/ScreenSaver) |
+| **Hyprland / Sway / wlroots** | `wlr-layer-shell` | Supported | Supported (`zwlr_foreign_toplevel_manager_v1`) | Supported (`ext-idle-notify-v1` + logind) |
+| **Niri** | `wlr-layer-shell` | Supported | Supported (includes stale-fullscreen workaround) | Supported |
+| **GNOME (Mutter)** | Bundled GNOME Shell extension | Per-output supported | Supported via extension `GetWindowStatesV2` (with `GetWindowStates` fallback) | Supported (GNOME ScreenSaver + logind) |
+
+### GPU Delivery Paths
+
+| GPU Driver | Scene | Video | Web (CEF) |
+| --- | --- | --- | --- |
+| **AMD (`radeonsi` / RADV)** | Vulkan DMA-BUF zero-copy | VA-API DMA-BUF zero-copy (auto `VAMemory` export on GStreamer `< 1.24.3`) | CEF DMA-BUF shared texture |
+| **Intel (`iHD` / ANV)** | Vulkan DMA-BUF zero-copy (direct VA DMA-BUF for video textures) | VA-API DMA-BUF zero-copy | CEF DMA-BUF shared texture |
+| **NVIDIA (proprietary)** | Vulkan DMA-BUF (or SHM fallback on hybrid/modifier mismatch); CUDA NV12 for scene video textures | SHM fallback (or VA-API if `nvidia-vaapi-driver` exposes compatible RGB DMA-BUF) | CEF DMA-BUF (may require SHM/software path depending on driver/EGL setup) |
