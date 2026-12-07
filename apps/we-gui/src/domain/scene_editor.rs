@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 
 use we_core::{
     config::{
-        parse_clock_time, AdaptiveConfig, LaunchSettings, SceneConfig, SceneDay, ScenePower,
-        SceneRule,
+        parse_clock_time, AdaptiveConfig, LaunchSettings, SceneAppearance, SceneConfig, SceneDay,
+        ScenePower, SceneRule,
     },
     profile::ProfileConfig,
-    scenes::{matching_scene, next_scene_transition},
+    scenes::{matching_scene_for, next_scene_transition_for, SceneConditions},
+    solar::SolarContext,
 };
 
 use super::playlist_editor::MoveDirection;
@@ -23,6 +24,7 @@ pub(crate) struct SceneEditor {
     pub preview_time: String,
     pub preview_day: SceneDay,
     pub preview_power: Option<ScenePower>,
+    pub preview_appearance: Option<SceneAppearance>,
     pub preview_outputs: BTreeSet<String>,
     pub error: Option<String>,
     pub notice: Option<String>,
@@ -43,6 +45,7 @@ impl SceneEditor {
             preview_time: "09:00".into(),
             preview_day: SceneDay::Mon,
             preview_power: Some(ScenePower::Ac),
+            preview_appearance: None,
             preview_outputs: BTreeSet::new(),
             error: None,
             notice: None,
@@ -102,6 +105,7 @@ impl SceneEditor {
             end: None,
             days: vec![],
             power: None,
+            appearance: None,
             outputs: vec![],
         });
         self.selected = Some(self.rules.rules.len() - 1);
@@ -179,14 +183,41 @@ impl SceneEditor {
     pub(crate) fn preview(&self) -> Option<(usize, &str)> {
         let minute = parse_clock_time(&self.preview_time)?;
         let outputs = self.preview_outputs.iter().cloned().collect::<Vec<_>>();
-        matching_scene(&self.rules, minute, self.preview_day, self.preview_power, &outputs)
-            .map(|(i, rule)| (i, rule.profile.as_str()))
+        let solar = self.preview_solar();
+        matching_scene_for(
+            &self.rules,
+            SceneConditions {
+                minute,
+                weekday: self.preview_day,
+                power: self.preview_power,
+                appearance: self.preview_appearance,
+                solar,
+                connected_outputs: &outputs,
+            },
+        )
+        .map(|(i, rule)| (i, rule.profile.as_str()))
     }
 
     pub(crate) fn next_transition(&self) -> Option<(u8, u16, Option<usize>)> {
         let minute = parse_clock_time(&self.preview_time)?;
         let outputs = self.preview_outputs.iter().cloned().collect::<Vec<_>>();
-        next_scene_transition(&self.rules, minute, self.preview_day, self.preview_power, &outputs)
+        let solar = self.preview_solar();
+        next_scene_transition_for(
+            &self.rules,
+            SceneConditions {
+                minute,
+                weekday: self.preview_day,
+                power: self.preview_power,
+                appearance: self.preview_appearance,
+                solar,
+                connected_outputs: &outputs,
+            },
+        )
+    }
+
+    fn preview_solar(&self) -> Option<SolarContext> {
+        let (latitude, longitude) = self.rules.latitude.zip(self.rules.longitude)?;
+        Some(SolarContext { day_of_year: 80, utc_offset_minutes: 0, latitude, longitude })
     }
 }
 

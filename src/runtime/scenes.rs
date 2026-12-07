@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use we_core::{
-    config::{OutputBinding, SceneConfig, SceneDay, ScenePower},
+    config::{OutputBinding, SceneAppearance, SceneConfig, SceneDay, ScenePower},
     profile::apply_profile_to_outputs,
-    scenes::matching_scene,
+    scenes::{matching_scene_for, SceneConditions},
+    solar::SolarContext,
 };
 
 use crate::{config::Config, runtime::power::PowerState};
@@ -13,6 +14,10 @@ pub(crate) struct LocalTime {
     pub(crate) minute: u16,
     /// C localtime convention: Sunday = 0.
     pub(crate) weekday: u8,
+    /// 1-based day of year (`1..=366`).
+    pub(crate) day_of_year: u16,
+    /// Local timezone offset from UTC in minutes.
+    pub(crate) utc_offset_minutes: i32,
 }
 
 impl LocalTime {
@@ -25,7 +30,12 @@ impl LocalTime {
         {
             return None;
         }
-        Some(Self { minute: tm.tm_hour as u16 * 60 + tm.tm_min as u16, weekday: tm.tm_wday as u8 })
+        Some(Self {
+            minute: tm.tm_hour as u16 * 60 + tm.tm_min as u16,
+            weekday: tm.tm_wday as u8,
+            day_of_year: (tm.tm_yday.max(0) as u16).saturating_add(1),
+            utc_offset_minutes: (tm.tm_gmtoff / 60) as i32,
+        })
     }
 }
 
@@ -33,6 +43,7 @@ pub(crate) fn selected_profile<'a>(
     scenes: &'a SceneConfig,
     time: LocalTime,
     power: PowerState,
+    appearance: Option<SceneAppearance>,
     connected_outputs: &[String],
 ) -> Option<(usize, &'a str)> {
     let weekday = match time.weekday {
@@ -50,8 +61,24 @@ pub(crate) fn selected_profile<'a>(
         PowerState::Battery => Some(ScenePower::Battery),
         PowerState::Unknown => None,
     };
-    matching_scene(scenes, time.minute, weekday, power, connected_outputs)
-        .map(|(index, rule)| (index, rule.profile.as_str()))
+    let solar = scenes.latitude.zip(scenes.longitude).map(|(latitude, longitude)| SolarContext {
+        day_of_year: time.day_of_year,
+        utc_offset_minutes: time.utc_offset_minutes,
+        latitude,
+        longitude,
+    });
+    matching_scene_for(
+        scenes,
+        SceneConditions {
+            minute: time.minute,
+            weekday,
+            power,
+            appearance,
+            solar,
+            connected_outputs,
+        },
+    )
+    .map(|(index, rule)| (index, rule.profile.as_str()))
 }
 
 /// Runtime-only overlay over the persisted output bindings. Manual changes always win until
@@ -196,49 +223,34 @@ mod tests {
             end: Some(end.to_string()),
             days: vec![],
             power: None,
+            appearance: None,
             outputs: vec![],
         }
+    }
+
+    fn time(minute: u16, weekday: u8) -> LocalTime {
+        LocalTime { minute, weekday, day_of_year: 80, utc_offset_minutes: 0 }
     }
 
     #[test]
     fn overnight_window_uses_start_day_and_respects_end_boundary() {
         let mut night = rule("Night", "22:00", "06:00");
         night.days = vec![SceneDay::Mon];
-        let config = SceneConfig { enabled: true, rules: vec![night] };
+        let config = SceneConfig { enabled: true, rules: vec![night], ..Default::default() };
         assert_eq!(
-            selected_profile(
-                &config,
-                LocalTime { minute: 23 * 60, weekday: 1 },
-                PowerState::Unknown,
-                &[]
-            ),
+            selected_profile(&config, time(23 * 60, 1), PowerState::Unknown, None, &[]),
             Some((0, "Night"))
         );
         assert_eq!(
-            selected_profile(
-                &config,
-                LocalTime { minute: 5 * 60, weekday: 2 },
-                PowerState::Unknown,
-                &[]
-            ),
+            selected_profile(&config, time(5 * 60, 2), PowerState::Unknown, None, &[]),
             Some((0, "Night"))
         );
         assert_eq!(
-            selected_profile(
-                &config,
-                LocalTime { minute: 6 * 60, weekday: 2 },
-                PowerState::Unknown,
-                &[]
-            ),
+            selected_profile(&config, time(6 * 60, 2), PowerState::Unknown, None, &[]),
             None
         );
         assert_eq!(
-            selected_profile(
-                &config,
-                LocalTime { minute: 5 * 60, weekday: 1 },
-                PowerState::Unknown,
-                &[]
-            ),
+            selected_profile(&config, time(5 * 60, 1), PowerState::Unknown, None, &[]),
             None
         );
     }
@@ -248,14 +260,20 @@ mod tests {
         let mut battery = rule("Battery", "00:00", "00:00");
         battery.power = Some(ScenePower::Battery);
         battery.outputs = vec!["DP-1".to_string()];
-        let scenes =
-            SceneConfig { enabled: true, rules: vec![battery, rule("Default", "00:00", "00:00")] };
-        let time = LocalTime { minute: 500, weekday: 5 };
+        let scenes = SceneConfig {
+            enabled: true,
+            rules: vec![battery, rule("Default", "00:00", "00:00")],
+            ..Default::default()
+        };
+        let now = time(500, 5);
         assert_eq!(
-            selected_profile(&scenes, time, PowerState::Battery, &["DP-1".to_string()]),
+            selected_profile(&scenes, now, PowerState::Battery, None, &["DP-1".to_string()]),
             Some((0, "Battery"))
         );
-        assert_eq!(selected_profile(&scenes, time, PowerState::Unknown, &[]), Some((1, "Default")));
+        assert_eq!(
+            selected_profile(&scenes, now, PowerState::Unknown, None, &[]),
+            Some((1, "Default"))
+        );
     }
 
     #[test]

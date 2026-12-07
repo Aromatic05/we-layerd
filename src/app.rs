@@ -367,7 +367,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                         |source| Path::new(source).join("project.json").is_file(),
                     )
                     .map_err(anyhow::Error::msg)?;
-                    next_cfg.profiles.active = Some(name);
+                    next_cfg.profiles.active = Some(name.clone());
                     if let Some(path) = persisted_config_path.as_deref() {
                         we_core::config::save_profiles_and_outputs(
                             path,
@@ -378,13 +378,18 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                     if let Ok(mut scene) = scene_runtime.lock() {
                         scene.manual_override();
                     }
-                    schedule_config_reconfigure(
+                    let profile_hook = next_cfg.hooks.profile_switched.clone();
+                    let result = schedule_config_reconfigure(
                         next_cfg,
                         &desired_cfg,
                         &runtime_cfg_toml,
                         &runtime_state,
                         &profile_tx,
-                    )
+                    );
+                    if result.is_ok() {
+                        hooks::spawn_profile_switched(profile_hook.as_ref(), &name, "manual");
+                    }
+                    result
                 }
             }
         },
@@ -476,6 +481,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                             &cfg.scenes,
                             clock,
                             host_integrations.power_state(),
+                            host_integrations.appearance(),
                             &connected_outputs,
                         )
                     } else {
@@ -491,6 +497,8 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                     });
                     match planned {
                         Ok(Some(next)) => {
+                            let applied_profile = selected.map(|(_, name)| name.to_string());
+                            let profile_hook = next.hooks.profile_switched.clone();
                             // Keep the scene state lock through commit. If another config
                             // change wins the race, retry rather than falsely claiming the
                             // discarded scene plan was applied or manually overridden.
@@ -502,7 +510,15 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                                 &runtime_state,
                                 &control_tx,
                             ) {
-                                Ok(true) => {}
+                                Ok(true) => {
+                                    if let Some(profile_name) = applied_profile {
+                                        hooks::spawn_profile_switched(
+                                            profile_hook.as_ref(),
+                                            &profile_name,
+                                            "scene",
+                                        );
+                                    }
+                                }
                                 Ok(false) => *runtime = previous,
                                 Err(error) => {
                                     *runtime = previous;
@@ -1032,7 +1048,7 @@ fn run_runtime_loop(cfg: &Config, inputs: RuntimeLoopInputs<'_>) -> Result<Runti
             false
         } else {
             let entry = hook_triggers
-                .entry(output_key)
+                .entry(output_key.clone())
                 .or_insert_with(|| (source.clone(), WallpaperAppliedTrigger::default()));
             if entry.0 != source {
                 *entry = (source.clone(), WallpaperAppliedTrigger::default());
@@ -1044,7 +1060,13 @@ fn run_runtime_loop(cfg: &Config, inputs: RuntimeLoopInputs<'_>) -> Result<Runti
             if let Ok(current_cfg) = hook_cfg.lock() {
                 hooks::spawn_wallpaper_applied(
                     current_cfg.hooks.wallpaper_applied.as_ref(),
-                    WallpaperAppliedContext { source: &source, backend, generation },
+                    WallpaperAppliedContext {
+                        output: &output_key,
+                        source: &source,
+                        backend,
+                        generation,
+                        extract_palette: current_cfg.hooks.extract_palette,
+                    },
                 );
             }
         }
@@ -1901,6 +1923,7 @@ user_properties = { enabled = false }
             end: None,
             days: Vec::new(),
             power: None,
+            appearance: None,
             outputs: Vec::new(),
         });
         let mut automation = crate::runtime::scenes::SceneRuntime::default();

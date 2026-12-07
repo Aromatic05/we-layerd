@@ -71,15 +71,34 @@ impl OutputBinding {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HooksConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallpaper_applied: Option<HookCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_switched: Option<HookCommand>,
+    /// Extract dominant colors from the wallpaper preview image for theme-sync hooks.
+    #[serde(default = "default_extract_palette", skip_serializing_if = "is_true")]
+    pub extract_palette: bool,
+}
+
+fn default_extract_palette() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+impl Default for HooksConfig {
+    fn default() -> Self {
+        Self { wallpaper_applied: None, profile_switched: None, extract_palette: true }
+    }
 }
 
 impl HooksConfig {
     pub fn is_empty(&self) -> bool {
-        self.wallpaper_applied.is_none()
+        self.wallpaper_applied.is_none() && self.profile_switched.is_none()
     }
 }
 
@@ -249,10 +268,16 @@ impl AdaptiveConfig {
 }
 
 /// Ordered profile-selection conditions. The first matching entry has priority.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SceneConfig {
     #[serde(default = "scene_enabled", skip_serializing_if = "scene_enabled_value")]
     pub enabled: bool,
+    /// Optional location latitude (`-90..=90`) for `sunrise`/`sunset` scene rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<f64>,
+    /// Optional location longitude (`-180..=180`) for `sunrise`/`sunset` scene rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
     #[serde(default)]
     pub rules: Vec<SceneRule>,
 }
@@ -267,27 +292,57 @@ fn scene_enabled_value(enabled: &bool) -> bool {
 
 impl Default for SceneConfig {
     fn default() -> Self {
-        Self { enabled: true, rules: Vec::new() }
+        Self { enabled: true, latitude: None, longitude: None, rules: Vec::new() }
     }
 }
 
 impl SceneConfig {
     pub fn is_empty(&self) -> bool {
-        self.enabled && self.rules.is_empty()
+        self.enabled && self.latitude.is_none() && self.longitude.is_none() && self.rules.is_empty()
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let has_coords = match (self.latitude, self.longitude) {
+            (None, None) => false,
+            (Some(lat), Some(lon)) => {
+                if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+                    return Err("scenes.latitude must be between -90 and 90".into());
+                }
+                if !lon.is_finite() || !(-180.0..=180.0).contains(&lon) {
+                    return Err("scenes.longitude must be between -180 and 180".into());
+                }
+                true
+            }
+            _ => {
+                return Err("scenes.latitude and scenes.longitude must both be set together".into());
+            }
+        };
+
         for (index, rule) in self.rules.iter().enumerate() {
             if rule.profile.trim().is_empty() {
                 return Err(format!("scenes.rules[{index}].profile must not be empty"));
             }
             match (&rule.start, &rule.end) {
                 (None, None) => {}
-                (Some(start), Some(end))
-                    if parse_clock_time(start).is_some() && parse_clock_time(end).is_some() => {}
+                (Some(start), Some(end)) => {
+                    let start_solar = crate::solar::parse_solar_spec(start).is_some();
+                    let end_solar = crate::solar::parse_solar_spec(end).is_some();
+                    let start_valid = parse_clock_time(start).is_some() || start_solar;
+                    let end_valid = parse_clock_time(end).is_some() || end_solar;
+                    if !start_valid || !end_valid {
+                        return Err(format!(
+                            "scenes.rules[{index}] requires start and end in HH:MM or sunrise/sunset[±N] format"
+                        ));
+                    }
+                    if (start_solar || end_solar) && !has_coords {
+                        return Err(format!(
+                            "scenes.rules[{index}] uses sunrise/sunset and requires scenes.latitude and scenes.longitude"
+                        ));
+                    }
+                }
                 _ => {
                     return Err(format!(
-                        "scenes.rules[{index}] requires start and end in HH:MM format"
+                        "scenes.rules[{index}] requires start and end in HH:MM or sunrise/sunset[±N] format"
                     ))
                 }
             }
@@ -325,13 +380,23 @@ pub struct SceneRule {
     pub days: Vec<SceneDay>,
     #[serde(default)]
     pub power: Option<ScenePower>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<SceneAppearance>,
     #[serde(default)]
     pub outputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+pub enum SceneAppearance {
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum SceneDay {
+    #[default]
     Mon,
     Tue,
     Wed,
@@ -1108,6 +1173,7 @@ mod tests {
                 command: "theme-sync".to_string(),
                 args: vec!["--force".to_string()],
             }),
+            ..HooksConfig::default()
         };
         let settings = LaunchSettings {
             assets_path: "/steam/steamapps/common/wallpaper_engine".to_string(),
@@ -1401,8 +1467,10 @@ outputs = ["DP-1"]
                 end: None,
                 days: vec![],
                 power: None,
+                appearance: None,
                 outputs: vec![],
             }],
+            ..SceneConfig::default()
         };
         assert!(rules.validate().is_err());
         rules.rules[0].end = Some("18:00".into());
@@ -1618,12 +1686,15 @@ fullscreen = "pause"
         fs::write(&path, "[renderer]\nsource = \"/keep/source\"\n\n[custom]\nvalue = 9\n").unwrap();
         let scenes = SceneConfig {
             enabled: true,
+            latitude: Some(39.9),
+            longitude: Some(116.4),
             rules: vec![SceneRule {
                 profile: "Desk".to_string(),
                 start: Some("09:00".into()),
                 end: Some("18:00".into()),
                 days: vec![SceneDay::Mon],
                 power: Some(ScenePower::Ac),
+                appearance: Some(super::SceneAppearance::Light),
                 outputs: vec!["DP-1".into()],
             }],
         };
@@ -1680,8 +1751,10 @@ fullscreen = "pause"
                 end: None,
                 days: vec![],
                 power: None,
+                appearance: None,
                 outputs: vec![],
             }],
+            ..SceneConfig::default()
         };
         super::save_profiles_outputs_and_scenes(&path, &profiles, &outputs, &scenes).unwrap();
         let restored = load_launch_settings(&path).unwrap();

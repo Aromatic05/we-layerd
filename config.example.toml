@@ -77,17 +77,36 @@ fullscreen = "keep"
 # pause_on_idle_secs = 300
 
 # Optional ordered scene conditions for profiles defined under [profiles.definitions].
+# Supports fixed HH:MM times, solar times ("sunrise", "sunset", "sunrise+30", "sunset-15" with latitude/longitude),
+# weekday filters, power state ("ac"/"battery"), system appearance ("light"/"dark"), and output presence.
+# [scenes]
+# latitude = 39.9042
+# longitude = 116.4074
+#
 # [[scenes.rules]]
 # profile = "Desk"
-# start = "09:00"
-# end = "18:00"
+# start = "sunrise"
+# end = "sunset"
 # days = ["mon", "tue", "wed", "thu", "fri"]
 # power = "ac"
+# appearance = "light"
 # outputs = ["DP-1"]
 
 # Runs asynchronously after an output presents the first frame of a successful apply or switch.
+# Environment variables provided:
+#   WE_LAYERD_EVENT, WE_LAYERD_OUTPUT, WE_LAYERD_SOURCE, WE_LAYERD_WALLPAPER_ID,
+#   WE_LAYERD_TITLE, WE_LAYERD_TYPE, WE_LAYERD_PREVIEW, WE_LAYERD_BACKEND, WE_LAYERD_GENERATION,
+#   and (when extract_palette = true) WE_LAYERD_BG_COLOR, WE_LAYERD_ACCENT_COLOR, WE_LAYERD_PALETTE.
+# [hooks]
+# extract_palette = true
 # [hooks.wallpaper_applied]
 # command = "~/.local/bin/we-theme-sync"
+# args = []
+#
+# Runs when an output profile is applied manually or by a Smart Scene.
+# Environment variables: WE_LAYERD_EVENT, WE_LAYERD_PROFILE, WE_LAYERD_TRIGGER ("manual" or "scene").
+# [hooks.profile_switched]
+# command = "~/.local/bin/we-profile-hook"
 # args = []
 
 # Optional daemon-managed playlist. The GUI can create and edit these entries.

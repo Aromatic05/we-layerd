@@ -7,7 +7,7 @@ use std::{
 
 use iced::{widget::pane_grid, window, Size, Theme};
 use we_core::{
-    config::{LaunchSettings, RuntimeRuleAction, SceneDay, ScenePower},
+    config::{LaunchSettings, RuntimeRuleAction, SceneAppearance, SceneDay, ScenePower},
     playlist::PlaylistMode,
     wallpaper::{properties::UserPropertySchema, WallpaperEntry, WallpaperType},
 };
@@ -239,6 +239,7 @@ pub(crate) enum Message {
     SceneAllDay,
     SceneDayToggled(SceneDay, bool),
     ScenePowerSelected(Option<ScenePower>),
+    SceneAppearanceSelected(Option<SceneAppearance>),
     SceneOutputToggled(String, bool),
     SceneOutputNameChanged(String),
     SceneAddOutput,
@@ -249,6 +250,7 @@ pub(crate) enum Message {
     ScenePreviewTimeChanged(String),
     ScenePreviewDaySelected(SceneDay),
     ScenePreviewPowerSelected(Option<ScenePower>),
+    ScenePreviewAppearanceSelected(Option<SceneAppearance>),
     ScenePreviewOutputToggled(String, bool),
     PlaylistSelect(String),
     PlaylistNewNameChanged(String),

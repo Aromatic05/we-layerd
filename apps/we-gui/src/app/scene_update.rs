@@ -23,6 +23,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             | Message::SceneAllDay
             | Message::SceneDayToggled(_, _)
             | Message::ScenePowerSelected(_)
+            | Message::SceneAppearanceSelected(_)
             | Message::SceneOutputToggled(_, _)
             | Message::SceneAddOutput
             | Message::SceneBatteryFpsChanged(_)
@@ -99,6 +100,11 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                 rule.power = power;
             }
         }
+        Message::SceneAppearanceSelected(appearance) => {
+            if let Some(rule) = app.scene_editor.selected_rule_mut() {
+                rule.appearance = appearance;
+            }
+        }
         Message::SceneOutputToggled(name, enabled) => {
             if let Some(rule) = app.scene_editor.selected_rule_mut() {
                 rule.outputs.retain(|output| output != &name);
@@ -157,6 +163,9 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ScenePreviewDaySelected(value) => app.scene_editor.preview_day = value,
         Message::ScenePreviewPowerSelected(value) => app.scene_editor.preview_power = value,
+        Message::ScenePreviewAppearanceSelected(value) => {
+            app.scene_editor.preview_appearance = value
+        }
         Message::ScenePreviewOutputToggled(name, enabled) => {
             if enabled {
                 app.scene_editor.preview_outputs.insert(name);

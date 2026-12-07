@@ -17,6 +17,25 @@ pub enum WallpaperType {
     Unknown,
 }
 
+impl WallpaperType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Scene => "scene",
+            Self::Web => "web",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallpaperMetadata {
+    pub id: String,
+    pub title: String,
+    pub ty: WallpaperType,
+    pub preview: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WallpaperEntry {
     pub id: String,
@@ -89,6 +108,22 @@ pub fn wallpaper_type_from_source(source: &Path) -> Result<WallpaperType> {
     Ok(parse_type(&parse_project_json(&source.join("project.json"))?.r#type))
 }
 
+pub fn read_wallpaper_metadata(wallpaper_dir: &Path) -> Option<WallpaperMetadata> {
+    let id =
+        wallpaper_dir.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let project = parse_project_json(&wallpaper_dir.join("project.json")).ok();
+    let title = project
+        .as_ref()
+        .map(|meta| meta.title.trim())
+        .filter(|title| !title.is_empty())
+        .unwrap_or(&id)
+        .to_string();
+    let ty =
+        project.as_ref().map(|meta| parse_type(&meta.r#type)).unwrap_or(WallpaperType::Unknown);
+    let preview = detect_preview_image(wallpaper_dir);
+    Some(WallpaperMetadata { id, title, ty, preview })
+}
+
 fn parse_type(value: &str) -> WallpaperType {
     match value.to_ascii_lowercase().as_str() {
         "video" => WallpaperType::Video,
@@ -98,7 +133,7 @@ fn parse_type(value: &str) -> WallpaperType {
     }
 }
 
-fn detect_preview_image(wallpaper_dir: &Path) -> Option<PathBuf> {
+pub fn detect_preview_image(wallpaper_dir: &Path) -> Option<PathBuf> {
     let candidates = [
         "preview.gif",
         "preview.jpg",

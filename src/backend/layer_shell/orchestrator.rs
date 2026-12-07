@@ -1587,6 +1587,7 @@ mod tests {
             end: None,
             days: vec![],
             power: None,
+            appearance: None,
             outputs: vec![],
         });
         let second = build_output_specs(&config, &["DP-1".to_string()]).expect("second specs");
