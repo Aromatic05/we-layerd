@@ -44,9 +44,9 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | Camera Zoom & Shake | Supported | Animated camera zoom and shake offsets. |
 | 3D Model Camera Paths | Supported | Multi-segment keyframe camera paths (`Scene3DModelCameraPath`). |
 | Transparent depth draw ordering | Partial | Basic depth & blend ordering works; complex mixed 3D/perspective transparent sorting still has edge cases. |
-| Ambient / Point / Directional / Spot lights | Partial | Basic light objects and shaders work; full PBR lighting parity is incomplete. |
-| Directional shadow cascades (`_rt_shadowAtlas`) | Not yet | `castshadow` and `_rt_shadowAtlas` are registered as placeholders; shadow map render passes are not implemented yet. |
-| Spotlight cookies (`_alias_lightCookie`) | Not yet | Alias resolves to default texture; dynamic spotlight cookie projection is not implemented yet. |
+| Ambient / Point / Directional / Spot lights | Supported | Parses directional/spot/point light metadata (`exponent`, `coneinner`/`coneouter`, `castshadow`, `cascadedistance0..2`) and expands `#require LightingV1` PBR lighting. |
+| Directional shadow cascades (`_rt_shadowAtlas`) | Supported | 3-cascade texel-snapped directional shadow matrices, `2048×2048` `_rt_shadowAtlas` with Vulkan depth-compare sampler, and pre-main cascade passes for `castshadow` meshes. |
+| Spotlight cookies (`_alias_lightCookie`) | Supported | Resolves custom spotlight `cookie` textures (falling back to `cookie/flashlight1`) and projects them in `LightingV1` with cone attenuation. |
 
 ## 4. Scene — Puppet Warp & Skeletal Animation
 

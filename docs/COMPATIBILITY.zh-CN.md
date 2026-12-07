@@ -44,9 +44,9 @@
 | 相机缩放与抖动（Zoom / Shake） | 已支持 | 支持相机动画缩放与抖动偏移。 |
 | 3D 模型相机路径（Camera Path） | 已支持 | 支持多段关键帧相机路径（`Scene3DModelCameraPath`）。 |
 | 透明物体深度排序 | 部分支持 | 基础深度与混合排序可用，但复杂 3D/透视透明叠加场景仍可能出现次序偏差。 |
-| 环境光 / 点光 / 方向光 / 聚光灯 | 部分支持 | 基础光源对象与着色器可用，完整 PBR 光照细节尚未完全对齐原版。 |
-| 方向光级联阴影（`_rt_shadowAtlas`） | 尚未支持 | 已解析 `castshadow` 并注册 `_rt_shadowAtlas` 占位，尚未实现真正的阴影贴图渲染通道。 |
-| 聚光灯 Cookie（`_alias_lightCookie`） | 尚未支持 | 目前仅别名映射到默认贴图，尚未实现动态聚光灯 Cookie 投影。 |
+| 环境光 / 点光 / 方向光 / 聚光灯 | 已支持 | 完整解析方向光/聚光灯/点光源参数（`exponent`、`coneinner`/`coneouter`、`castshadow`、`cascadedistance0..2`）并展开 `#require LightingV1` PBR 光照。 |
+| 方向光级联阴影（`_rt_shadowAtlas`） | 已支持 | 3 级纹素对齐方向光级联阴影矩阵、`2048×2048` `_rt_shadowAtlas`（Vulkan 深度比较采样器）及 `castshadow` 网格前置级联渲染通道。 |
+| 聚光灯 Cookie（`_alias_lightCookie`） | 已支持 | 支持自定义聚光灯 `cookie` 纹理动态解析（缺省回退至 `cookie/flashlight1`）并在 `LightingV1` 中结合锥角衰减投影。 |
 
 ## 4. Scene — Puppet Warp 与骨骼动画
 
