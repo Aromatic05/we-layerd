@@ -1,8 +1,9 @@
 use std::{
     ffi::OsStr,
+    fs,
     io,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::Duration,
 };
 
@@ -25,56 +26,63 @@ pub fn layerd_executable() -> Option<PathBuf> {
 }
 
 pub fn try_switch(config_path: &Path) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
-    command.arg("switch").arg("--config").arg(config_path);
-    command_succeeds_quietly(&mut command)
+    try_switch_result(config_path).is_ok()
 }
 
-pub fn reload_scene_settings(config_path: &Path) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+pub fn try_switch_result(config_path: &Path) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
+    command.arg("switch").arg("--config").arg(config_path);
+    run_command_capture(&mut command)
+}
+
+pub fn reload_scene_settings_result(config_path: &Path) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("reload-scenes").arg("--config").arg(config_path);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn send_control(action: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+    send_control_result(action).is_ok()
+}
+
+pub fn send_control_result(action: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("ctl").arg(action);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn play_playlist(name: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+    play_playlist_result(name).is_ok()
+}
+
+pub fn play_playlist_result(name: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("playlist").arg("play").arg(name);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn send_playlist_action(action: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
-    command.arg("playlist").arg(action);
-    command_succeeds_quietly(&mut command)
+    send_playlist_action_result(action).is_ok()
 }
 
-pub fn send_output_playlist_action(output: &str, action: &str) -> bool {
-    let Ok(mut command) = layerd_command() else {
-        return false;
-    };
+pub fn send_playlist_action_result(action: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
+    command.arg("playlist").arg(action);
+    run_command_capture(&mut command)
+}
+
+pub fn send_output_playlist_action_result(output: &str, action: &str) -> Result<(), String> {
+    let mut command = layerd_command().map_err(|error| error.to_string())?;
     command.arg("playlist").arg(action).arg("--output").arg(output);
-    command_succeeds_quietly(&mut command)
+    run_command_capture(&mut command)
 }
 
 pub fn start(config_path: &Path) -> std::io::Result<Child> {
     let mut command = layerd_command()?;
     command.arg("run").arg("--config").arg(config_path).stdin(Stdio::null());
+    if let Some(log_file) = open_daemon_log_file() {
+        command.stderr(Stdio::from(log_file));
+    }
     // Run the daemon in its own process group so it outlives the GUI: a
     // Ctrl+C or hangup aimed at we-gui (e.g. from a terminal) must not stop
     // the wallpaper.
@@ -122,6 +130,57 @@ pub fn fetch_status_sync() -> Result<DaemonStatus, String> {
 
 pub async fn fetch_status() -> Result<DaemonStatus, String> {
     fetch_status_sync()
+}
+
+pub fn daemon_log_path() -> Option<PathBuf> {
+    if let Some(state_home) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(state_home).join("we-layerd").join("we-layerd.log"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".local").join("state").join("we-layerd").join("we-layerd.log"))
+}
+
+fn open_daemon_log_file() -> Option<fs::File> {
+    let path = daemon_log_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).ok()?;
+    }
+    fs::OpenOptions::new().create(true).write(true).truncate(true).open(path).ok()
+}
+
+pub fn read_recent_daemon_log(max_lines: usize) -> Option<String> {
+    let path = daemon_log_path()?;
+    read_recent_daemon_log_from(&path, max_lines)
+}
+
+fn read_recent_daemon_log_from(path: &Path, max_lines: usize) -> Option<String> {
+    let content = fs::read_to_string(path).ok()?;
+    let lines: Vec<&str> =
+        content.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(max_lines.max(1));
+    Some(lines[start..].join("\n"))
+}
+
+pub fn inspect_exited_child(child: &mut Option<Child>) -> Option<String> {
+    let process = child.as_mut()?;
+    let status = match process.try_wait() {
+        Ok(Some(status)) => status,
+        Ok(None) => return None,
+        Err(error) => return Some(format!("failed to check daemon process status: {error}")),
+    };
+    *child = None;
+    if status.success() {
+        return None;
+    }
+    let tail = read_recent_daemon_log(4);
+    Some(match tail {
+        Some(log) => format!("daemon exited immediately ({status}): {log}"),
+        None => format!("daemon exited immediately ({status})"),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,11 +346,29 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn command_succeeds_quietly(command: &mut Command) -> bool {
-    command
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    run_command_capture(command).is_ok()
+}
+
+fn run_command_capture(command: &mut Command) -> Result<(), String> {
+    let output = command.output().map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(summarize_output(&output.stderr, &output.stdout, output.status))
+}
+
+fn summarize_output(stderr: &[u8], stdout: &[u8], status: ExitStatus) -> String {
+    let pick_last_line = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string)
+    };
+    pick_last_line(stderr)
+        .or_else(|| pick_last_line(stdout))
+        .unwrap_or_else(|| format!("command exited with {status}"))
 }
 
 fn classify_daemon_status(succeeded: bool, stdout: &[u8]) -> DaemonStatus {
@@ -431,5 +508,28 @@ mod tests {
         );
 
         assert!(!succeeded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_capture_returns_stderr_without_leaking() {
+        let err = super::run_command_capture(
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg("printf 'first line\\nreal failure\\n' >&2; exit 1"),
+        )
+        .expect_err("failing command should return stderr");
+        assert_eq!(err, "real failure");
+    }
+
+    #[test]
+    fn read_recent_daemon_log_returns_last_non_empty_lines() {
+        let root = std::env::temp_dir().join(format!("we-gui-log-test-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("create temp dir");
+        let log = root.join("we-layerd.log");
+        fs::write(&log, "line 1\n\nline 2\nline 3\nline 4\n").expect("write log");
+        let tail = super::read_recent_daemon_log_from(&log, 2).expect("log tail");
+        assert_eq!(tail, "line 3\nline 4");
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 }

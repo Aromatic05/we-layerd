@@ -900,7 +900,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             };
             Task::none()
         }
-        Message::StatusTick => Task::perform(runtime::fetch_status(), Message::StatusLoaded),
+        Message::StatusTick => {
+            if let Some(crash) = runtime::inspect_exited_child(&mut app.runtime_child) {
+                app.clear_playback_state();
+                app.set_status_notice(NoticeLevel::Error, RuntimeStatus::StartFailed(crash));
+            }
+            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
+        }
         Message::OutputGeometryLoaded(result) => {
             match result {
                 Ok(outputs) => {
@@ -1372,9 +1378,7 @@ fn reload_running_config(app: &mut App) -> Result<(), String> {
         return Ok(());
     }
     if !multi_output_mode(app) {
-        return runtime::try_switch(&app.config_path)
-            .then_some(())
-            .ok_or_else(|| "switch-config command failed".to_string());
+        return runtime::try_switch_result(&app.config_path);
     }
 
     let forced_renderer_library =
@@ -1793,11 +1797,12 @@ fn playlist_runtime_action(app: &mut App, action: &str) -> Task<Message> {
             );
             return Task::none();
         }
-        let failed = targets
-            .iter()
-            .filter(|output| !runtime::send_output_playlist_action(output, action))
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut failed = Vec::new();
+        for output in &targets {
+            if let Err(error) = runtime::send_output_playlist_action_result(output, action) {
+                failed.push(format!("{output}: {error}"));
+            }
+        }
         if action == "stop" {
             match load_launch_settings(&app.config_path) {
                 Ok(settings) => {
@@ -1850,8 +1855,8 @@ fn playlist_runtime_action(app: &mut App, action: &str) -> Task<Message> {
         };
     }
 
-    if !runtime::send_playlist_action(action) {
-        set_playlist_error(app, format!("failed to send playlist {action} command"));
+    if let Err(error) = runtime::send_playlist_action_result(action) {
+        set_playlist_error(app, format!("failed to send playlist {action} command: {error}"));
         return Task::none();
     }
     Task::perform(runtime::fetch_status(), Message::StatusLoaded)

@@ -42,17 +42,25 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
             // running. Re-applying the config (PlayPressed) would leave the manual pause in
             // place forever; resume it instead.
             if app.playback_paused {
-                if runtime::send_control("resume") {
-                    app.playback_paused = false;
-                    app.playback_running = true;
+                match runtime::send_control_result("resume") {
+                    Ok(()) => {
+                        app.playback_paused = false;
+                        app.playback_running = true;
+                    }
+                    Err(error) => {
+                        app.set_notice(NoticeLevel::Error, format!("failed to resume: {error}"));
+                    }
                 }
                 return Task::none();
             }
             if !app.selected_wallpaper_is_running() {
                 return super::update::update(app, Message::PlayPressed);
             }
-            if runtime::send_control("pause") {
-                app.playback_paused = true;
+            match runtime::send_control_result("pause") {
+                Ok(()) => app.playback_paused = true,
+                Err(error) => {
+                    app.set_notice(NoticeLevel::Error, format!("failed to pause: {error}"));
+                }
             }
             return Task::none();
         }
