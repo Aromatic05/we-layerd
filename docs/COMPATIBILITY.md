@@ -142,9 +142,10 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | `wallpaperPropertyListener.applyGeneralProperties` | Supported | Forwards general properties (e.g. `fps`) through the property bridge. |
 | `wallpaperPropertyListener.setPaused` | Supported | Hooked to runtime pause/resume state and forwarded through the property bridge. |
 | `wallpaperRegisterAudioListener` | Supported | Receives the 64-bin stereo desktop audio spectrum. |
+| `wallpaperRegisterMedia*Listener` (Status/Properties/Playback/Thumbnail) | Supported | Bridges live MPRIS status, track metadata, playback state, and `#rrggbb` thumbnail palette colors (with late-listener replay). |
 | Input & volume | Supported | Pointer movement/clicks/scroll and volume updates. |
 | `userDirectoryFilesAddedOrChanged` / `Removed` | Not yet | Directory-watch callbacks for Web user properties are not implemented yet. |
-| `wallpaperRegisterMedia*Listener` (Status/Properties/Playback/Timeline/Thumbnail) | Not yet | MPRIS metadata is currently bridged to Scene wallpapers only, not Web wallpapers. |
+| `wallpaperRegisterMediaTimelineListener` | Partial | Listener API is registered; timeline position/duration bridging from MPRIS is not wired yet. |
 | `wallpaperPluginListener` (RGB hardware / iCUE / Chroma) | Not yet | Not planned for Linux desktop runtime. |
 | Automatic CPU `OnPaint` fallback | Not yet | `shared-texture-enabled` is currently always on; automatic software fallback on GPUs lacking DRM modifiers is not wired yet. |
 | WebGL `mediump`/`lowp` → `highp` promotion & CEF 156+ AMD DCC guard | Supported | Promotes narrow 16-bit `mediump`/`lowp` shaders to `highp` and appends `AMD_DEBUG=nodcc` for CEF >= 156 GPU subprocesses. |

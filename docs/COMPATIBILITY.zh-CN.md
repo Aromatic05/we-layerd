@@ -142,9 +142,10 @@
 | `wallpaperPropertyListener.applyGeneralProperties` | 已支持 | 通过属性桥接转发通用设置（如 `fps`）。 |
 | `wallpaperPropertyListener.setPaused` | 已支持 | 已接入运行时暂停/恢复状态，并通过属性桥接分发。 |
 | `wallpaperRegisterAudioListener` | 已支持 | 接收 64 档双声道桌面音频频谱。 |
+| `wallpaperRegisterMedia*Listener`（Status/Properties/Playback/Thumbnail） | 已支持 | 桥接实时 MPRIS 状态、曲目元数据、播放状态与 `#rrggbb` 缩略图配色（支持延迟注册补发）。 |
 | 输入与音量 | 已支持 | 转发鼠标移动/点击/滚轮，支持音量调节。 |
 | `userDirectoryFilesAddedOrChanged` / `Removed` | 尚未支持 | Web 用户属性的目录变更监听尚未实现。 |
-| `wallpaperRegisterMedia*Listener`（Status/Properties/Playback/Timeline/Thumbnail） | 尚未支持 | 当前 MPRIS 媒体信息仅桥接到 Scene 壁纸，尚未桥接到 Web 壁纸。 |
+| `wallpaperRegisterMediaTimelineListener` | 部分支持 | 已注册监听器 API，MPRIS 播放进度/总时长桥接尚未接入。 |
 | `wallpaperPluginListener`（RGB 硬件 / iCUE / Chroma） | 尚未支持 | 暂未计划在 Linux 桌面运行时中支持。 |
 | 无 DRM modifier 时的自动 CPU `OnPaint` 回退 | 尚未支持 | 目前默认启用 `shared-texture-enabled`，尚未接入自动软件渲染降级。 |
 | WebGL `mediump`/`lowp` → `highp` 精度提升与 CEF 156+ AMD DCC 保护 | 已支持 | 仅在驱动 `MEDIUM_FLOAT` 精度窄于 `HIGH_FLOAT` 时提升精度，并在 CEF ≥ 156 时自动附加 `AMD_DEBUG=nodcc`。 |
