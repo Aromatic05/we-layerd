@@ -985,6 +985,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     RuntimeStatus::Unavailable(err)
                 }
             };
+            sync_tray_playback_state(app);
             Task::none()
         }
         Message::StatusTick => {
@@ -1168,6 +1169,14 @@ fn exit_application(app: &mut App) -> Task<Message> {
     app.release_owned_runtime();
     crate::platform::single_instance::release();
     iced::exit()
+}
+
+fn sync_tray_playback_state(app: &mut App) {
+    let has_playlist = app.runtime_playlist_active.is_some()
+        || app.runtime_outputs.values().any(|state| state.playlist_active.is_some());
+    if let Some(tray) = app.tray.as_mut() {
+        tray.set_playback_state(app.playback_running, app.playback_paused, has_playlist);
+    }
 }
 
 fn queue_library_scan(app: &mut App, workshop_path: String) -> Task<Message> {

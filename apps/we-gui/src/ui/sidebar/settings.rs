@@ -306,7 +306,7 @@ pub fn build_settings_overlay<'a>(
         )
         .id("settings.rules.all-outputs"),
         section_title(language.text(Text::IntegrationRuntimeStatus)),
-        integration_runtime_view(runtime_status),
+        integration_runtime_view(runtime_status, language),
         section_title(language.text(Text::EnvironmentDiagnostics)),
         environment_diagnostics_view(doctor_entries, doctor_pending, doctor_error, language),
         section_title(language.text(Text::RendererDiagnostics)),
@@ -346,23 +346,26 @@ pub fn build_settings_overlay<'a>(
     .into()
 }
 
-fn integration_runtime_view(runtime_status: &RuntimeStatus) -> Element<'_, Message> {
+fn integration_runtime_view(
+    runtime_status: &RuntimeStatus,
+    language: Language,
+) -> Element<'_, Message> {
     let RuntimeStatus::Raw(raw) = runtime_status else {
-        return container(text("Host integration status unavailable").size(13))
+        return container(text(language.text(Text::IntegrationStatusUnavailable)).size(13))
             .padding(12)
             .width(Fill)
             .style(status_box_style)
             .into();
     };
     let Ok(document) = toml::from_str::<toml::Value>(raw) else {
-        return container(text("Host integration status is not valid TOML").size(13))
+        return container(text(language.text(Text::IntegrationStatusInvalidToml)).size(13))
             .padding(12)
             .width(Fill)
             .style(status_box_style)
             .into();
     };
     let Some(status) = document.get("integration_runtime").and_then(toml::Value::as_table) else {
-        return container(text("Running daemon does not expose host integration status").size(13))
+        return container(text(language.text(Text::IntegrationStatusUnsupported)).size(13))
             .padding(12)
             .width(Fill)
             .style(status_box_style)
@@ -371,25 +374,44 @@ fn integration_runtime_view(runtime_status: &RuntimeStatus) -> Element<'_, Messa
 
     let bool_value = |key: &str| status.get(key).and_then(toml::Value::as_bool).unwrap_or(false);
     let string_value = |key: &str| status.get(key).and_then(toml::Value::as_str).unwrap_or("");
+    let toggle_label = |enabled: bool| {
+        if enabled {
+            language.text(Text::IntegrationOn)
+        } else {
+            language.text(Text::IntegrationOff)
+        }
+    };
+    let avail_label = |available: bool| {
+        if available {
+            language.text(Text::IntegrationAvailable)
+        } else {
+            language.text(Text::IntegrationUnavailable)
+        }
+    };
+    let media_player = string_value("media_player");
+    let audio_source = string_value("audio_source");
     let mut lines = column![
         text(format!(
-            "MPRIS: enabled={} available={} player={}",
-            bool_value("media_enabled"),
-            bool_value("media_available"),
-            string_value("media_player")
+            "{}: {} · {}{}",
+            language.text(Text::MediaIntegration),
+            toggle_label(bool_value("media_enabled")),
+            avail_label(bool_value("media_available")),
+            if media_player.is_empty() { String::new() } else { format!(" · {media_player}") }
         ))
         .size(13),
         text(format!(
-            "Audio spectrum: enabled={} available={} source={}",
-            bool_value("audio_enabled"),
-            bool_value("audio_available"),
-            string_value("audio_source")
+            "{}: {} · {}{}",
+            language.text(Text::AudioSpectrum),
+            toggle_label(bool_value("audio_enabled")),
+            avail_label(bool_value("audio_available")),
+            if audio_source.is_empty() { String::new() } else { format!(" · {audio_source}") }
         ))
         .size(13),
         text(format!(
-            "Window rules: enabled={} available={}",
-            bool_value("rules_enabled"),
-            bool_value("rules_available")
+            "{}: {} · {}",
+            language.text(Text::RuntimeRules),
+            toggle_label(bool_value("rules_enabled")),
+            avail_label(bool_value("rules_available"))
         ))
         .size(13),
     ]
@@ -397,7 +419,7 @@ fn integration_runtime_view(runtime_status: &RuntimeStatus) -> Element<'_, Messa
     for key in ["media_error", "audio_error", "rules_error"] {
         let error = string_value(key);
         if !error.is_empty() {
-            lines = lines.push(text(format!("{key}: {error}")).size(12));
+            lines = lines.push(text(format!("{key}: {error}")).size(12).color(colors().error));
         }
     }
     container(lines).padding(12).width(Fill).style(status_box_style).into()
