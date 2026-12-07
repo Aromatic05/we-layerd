@@ -84,15 +84,14 @@
 
 | 初始化器 | 状态 | 说明 |
 | --- | --- | --- |
-| Lifetime random、Size random、Color random、HSV color random、Color list、Alpha random、Velocity random、Turbulent velocity random、Rotation random、Angular velocity random、Position offset random、Position around control point（`mapsequencearoundcontrolpoint`）、Position between control points（`mapsequencebetweencontrolpoints`）、Inherit control point velocity（`inheritcontrolpointvelocity`）、Remap initial value（`remapinitialvalue`） | 已支持 | 已实现官方 16 种中的 15 种；支持用户属性实时颜色覆盖。 |
-| Inherit value from event | 尚未支持 | 官方 16 种中的其余 1 种尚未实现。 |
+| Lifetime random、Size random、Color random、HSV color random、Color list、Alpha random、Velocity random、Turbulent velocity random、Rotation random、Angular velocity random、Position offset random、Position around control point（`mapsequencearoundcontrolpoint`）、Position between control points（`mapsequencebetweencontrolpoints`）、Inherit control point velocity（`inheritcontrolpointvelocity`）、Remap initial value（`remapinitialvalue`）、Inherit value from event（`inheritinitialvaluefromevent`） | 已支持 | 官方 16 种初始化器已全部实现（16 / 16）；支持用户属性实时颜色覆盖。 |
 
 ### 算子（Operators，24 种）
 
 | 算子 | 状态 | 说明 |
 | --- | --- | --- |
-| Movement、Angular movement、Alpha fade、Size change、Color change、Alpha change、Oscillate position、Oscillate alpha、Oscillate size、Control point force（`controlpointattract`）、Maintain distance to control point、Maintain distance between control points、Reduce movement near control point、Turbulence、Vortex（`vortex` / `vortex_v2`）、Cap velocity、Boids、Remap value、Collision plane、Collision sphere、Collision bounds | 已支持 | 已实现官方 24 种中的 21 种（当前为标量 CPU 更新，尚未 SIMD 化）。 |
-| Inherit value from event、Collision quad、Collision model | 尚未支持 | 其余 3 种算子尚未实现。 |
+| Movement、Angular movement、Alpha fade、Size change、Color change、Alpha change、Oscillate position、Oscillate alpha、Oscillate size、Control point force（`controlpointattract`）、Maintain distance to control point、Maintain distance between control points、Reduce movement near control point、Turbulence、Vortex（`vortex` / `vortex_v2`）、Cap velocity、Boids、Remap value、Inherit value from event（`inheritvaluefromevent`）、Collision plane、Collision sphere、Collision bounds、Collision quad（`collisionquad`） | 已支持 | 已实现官方 24 种中的 23 种（当前为标量 CPU 更新，尚未 SIMD 化）。 |
+| Collision model | 尚未支持 | 仅剩 1 种算子尚未实现。 |
 
 ### 子粒子与控制点
 

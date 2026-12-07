@@ -84,15 +84,14 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 
 | Initializers | Status | Notes |
 | --- | --- | --- |
-| Lifetime random, Size random, Color random, HSV color random, Color list, Alpha random, Velocity random, Turbulent velocity random, Rotation random, Angular velocity random, Position offset random, Position around control point (`mapsequencearoundcontrolpoint`), Position between control points (`mapsequencebetweencontrolpoints`), Inherit control point velocity (`inheritcontrolpointvelocity`), Remap initial value (`remapinitialvalue`) | Supported | 15 / 16 official initializers implemented; live user-property color overrides supported. |
-| Inherit value from event | Not yet | 1 / 16 official initializers not implemented yet. |
+| Lifetime random, Size random, Color random, HSV color random, Color list, Alpha random, Velocity random, Turbulent velocity random, Rotation random, Angular velocity random, Position offset random, Position around control point (`mapsequencearoundcontrolpoint`), Position between control points (`mapsequencebetweencontrolpoints`), Inherit control point velocity (`inheritcontrolpointvelocity`), Remap initial value (`remapinitialvalue`), Inherit value from event (`inheritinitialvaluefromevent`) | Supported | 16 / 16 official initializers implemented; live user-property color overrides supported. |
 
 ### Operators (24)
 
 | Operators | Status | Notes |
 | --- | --- | --- |
-| Movement, Angular movement, Alpha fade, Size change, Color change, Alpha change, Oscillate position, Oscillate alpha, Oscillate size, Control point force (`controlpointattract`), Maintain distance to control point, Maintain distance between control points, Reduce movement near control point, Turbulence, Vortex (`vortex` / `vortex_v2`), Cap velocity, Boids, Remap value, Collision plane, Collision sphere, Collision bounds | Supported | 21 / 24 official operators implemented (scalar CPU updates; SIMD optimization pending). |
-| Inherit value from event, Collision quad, Collision model | Not yet | 3 / 24 operators not implemented yet. |
+| Movement, Angular movement, Alpha fade, Size change, Color change, Alpha change, Oscillate position, Oscillate alpha, Oscillate size, Control point force (`controlpointattract`), Maintain distance to control point, Maintain distance between control points, Reduce movement near control point, Turbulence, Vortex (`vortex` / `vortex_v2`), Cap velocity, Boids, Remap value, Inherit value from event (`inheritvaluefromevent`), Collision plane, Collision sphere, Collision bounds, Collision quad (`collisionquad`) | Supported | 23 / 24 official operators implemented (scalar CPU updates; SIMD optimization pending). |
+| Collision model | Not yet | 1 / 24 operators not implemented yet. |
 
 ### Children & Control Points
 
