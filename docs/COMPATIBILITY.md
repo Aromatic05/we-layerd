@@ -78,7 +78,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | --- | --- | --- |
 | Box random (`boxrandom`) | Supported | Includes dense emitter 32-bit indices and warmup. |
 | Sphere random (`sphererandom`) | Supported | Includes periodic duration/delay and audio-responsive emission. |
-| Layer image (`layerimage`) | Not yet | Spawning particles from an image/text/puppet layer is not implemented yet. |
+| Layer image (`layerimage`) | Supported | 3 / 3 official emitters implemented; spawns from sampled opaque layer pixels (with color/alpha inheritance and rect fallback). |
 
 ### Initializers (16)
 
@@ -90,8 +90,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 
 | Operators | Status | Notes |
 | --- | --- | --- |
-| Movement, Angular movement, Alpha fade, Size change, Color change, Alpha change, Oscillate position, Oscillate alpha, Oscillate size, Control point force (`controlpointattract`), Maintain distance to control point, Maintain distance between control points, Reduce movement near control point, Turbulence, Vortex (`vortex` / `vortex_v2`), Cap velocity, Boids, Remap value, Inherit value from event (`inheritvaluefromevent`), Collision plane, Collision sphere, Collision bounds, Collision quad (`collisionquad`) | Supported | 23 / 24 official operators implemented (scalar CPU updates; SIMD optimization pending). |
-| Collision model | Not yet | 1 / 24 operators not implemented yet. |
+| Movement, Angular movement, Alpha fade, Size change, Color change, Alpha change, Oscillate position, Oscillate alpha, Oscillate size, Control point force (`controlpointattract`), Maintain distance to control point, Maintain distance between control points, Reduce movement near control point, Turbulence, Vortex (`vortex` / `vortex_v2`), Cap velocity, Boids, Remap value, Inherit value from event (`inheritvaluefromevent`), Collision plane, Collision sphere, Collision bounds, Collision quad (`collisionquad`), Collision model (`collisionmodel`) | Supported | 24 / 24 official operators implemented (scalar CPU updates; SIMD optimization pending). |
 
 ### Children & Control Points
 
@@ -111,7 +110,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | **Lifecycle & System Events** | `init`, `update`, `destroy`, `resizeScreen`, `applyUserProperties`, `applyGeneralSettings` | Supported | Includes `engine.screenResolution` and `canvasSize`. |
 | **Cursor Events** | `cursorEnter`, `cursorLeave`, `cursorMove`, `cursorDown`, `cursorUp` | Supported | Dispatched from Wayland pointer input. |
 | **Audio & Media Events** | `engine.registerAudioBuffers`, `mediaStatusChanged`, `mediaPropertiesChanged`, `mediaPlaybackChanged`, `mediaThumbnailChanged` | Supported | Bridged from PipeWire/PulseAudio monitor and MPRIS. |
-| **Media Timeline** | `mediaTimelineChanged` | Not yet | Not bridged to SceneScript yet. |
+| **Media Timeline** | `mediaTimelineChanged` | Supported | Dispatches `position` and `duration` on media state updates. |
 | **Layer & Asset Classes** | `IImageLayer`, `ITextLayer`, `IParticleSystem`, `ISoundLayer`, `IAnimationLayer`, `IEffect`, `IMaterial`, `CameraTransforms` | Supported | Covers standard property, animation, bone/attachment matrix, and effect controls. |
 | **Dynamic Model / Video Texture APIs** | `IModelData` (`createModelData`/`destroyModelData`), `IVideoTexture` script controls | Not yet | Not exposed to SceneScript yet. |
 
@@ -121,7 +120,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | --- | --- | --- |
 | Loop / Random / Queue playback | Supported | Including optional `force_loop_one_shot` compatibility toggle for visible one-shot audio. |
 | Audio visualization / FFT | Supported | Opt-in PipeWire/PulseAudio monitor capture converted to 64-bin stereo spectrum. |
-| 3D Spatial audio (`spatialization`) | Not yet | Parsed in `WPSoundObject`, not wired to a 3D spatial mixer yet. |
+| 3D Spatial audio (`spatialization`) | Supported | Equal-power stereo panning and `mindistance`/`maxdistance` attenuation relative to scene listener. |
 
 ## 8. Video Wallpapers
 
@@ -143,7 +142,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | `wallpaperRegisterAudioListener` | Supported | Receives the 64-bin stereo desktop audio spectrum. |
 | `wallpaperRegisterMedia*Listener` (Status/Properties/Playback/Thumbnail) | Supported | Bridges live MPRIS status, track metadata, playback state, and `#rrggbb` thumbnail palette colors (with late-listener replay). |
 | Input & volume | Supported | Pointer movement/clicks/scroll and volume updates. |
-| `userDirectoryFilesAddedOrChanged` / `Removed` | Not yet | Directory-watch callbacks for Web user properties are not implemented yet. |
+| `userDirectoryFilesAddedOrChanged` / `Removed` | Supported | Property bridge queues/replays directory file callbacks and enumerates `type: "directory"` user properties on load. |
 | `wallpaperRegisterMediaTimelineListener` | Partial | Listener API is registered; timeline position/duration bridging from MPRIS is not wired yet. |
 | `wallpaperPluginListener` (RGB hardware / iCUE / Chroma) | Not yet | Not planned for Linux desktop runtime. |
 | Automatic CPU `OnPaint` fallback | Not yet | `shared-texture-enabled` is currently always on; automatic software fallback on GPUs lacking DRM modifiers is not wired yet. |

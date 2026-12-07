@@ -78,7 +78,7 @@
 | --- | --- | --- |
 | Box random（`boxrandom`） | 已支持 | 支持高密度 32 位索引防回绕与预热（Warmup）。 |
 | Sphere random（`sphererandom`） | 已支持 | 支持周期发射与音频响应发射。 |
-| Layer image（`layerimage`） | 尚未支持 | 基于图像/文本/Puppet 图层发射粒子尚未实现。 |
+| Layer image（`layerimage`） | 已支持 | 官方 3 种发射器已全部实现（3 / 3）；支持按不透明采样点生成粒子并继承颜色/透明度（无像素缓存时自动回退至矩形区域）。 |
 
 ### 初始化器（Initializers，16 种）
 
@@ -90,8 +90,7 @@
 
 | 算子 | 状态 | 说明 |
 | --- | --- | --- |
-| Movement、Angular movement、Alpha fade、Size change、Color change、Alpha change、Oscillate position、Oscillate alpha、Oscillate size、Control point force（`controlpointattract`）、Maintain distance to control point、Maintain distance between control points、Reduce movement near control point、Turbulence、Vortex（`vortex` / `vortex_v2`）、Cap velocity、Boids、Remap value、Inherit value from event（`inheritvaluefromevent`）、Collision plane、Collision sphere、Collision bounds、Collision quad（`collisionquad`） | 已支持 | 已实现官方 24 种中的 23 种（当前为标量 CPU 更新，尚未 SIMD 化）。 |
-| Collision model | 尚未支持 | 仅剩 1 种算子尚未实现。 |
+| Movement、Angular movement、Alpha fade、Size change、Color change、Alpha change、Oscillate position、Oscillate alpha、Oscillate size、Control point force（`controlpointattract`）、Maintain distance to control point、Maintain distance between control points、Reduce movement near control point、Turbulence、Vortex（`vortex` / `vortex_v2`）、Cap velocity、Boids、Remap value、Inherit value from event（`inheritvaluefromevent`）、Collision plane、Collision sphere、Collision bounds、Collision quad（`collisionquad`）、Collision model（`collisionmodel`） | 已支持 | 官方 24 种算子已全部实现（24 / 24；当前为标量 CPU 更新，尚未 SIMD 化）。 |
 
 ### 子粒子与控制点
 
@@ -111,7 +110,7 @@
 | **生命周期与系统事件** | `init`、`update`、`destroy`、`resizeScreen`、`applyUserProperties`、`applyGeneralSettings` | 已支持 | 含 `engine.screenResolution` 与 `canvasSize`。 |
 | **指针事件** | `cursorEnter`、`cursorLeave`、`cursorMove`、`cursorDown`、`cursorUp` | 已支持 | 由 Wayland 指针输入实时转发。 |
 | **音频与媒体事件** | `engine.registerAudioBuffers`、`mediaStatusChanged`、`mediaPropertiesChanged`、`mediaPlaybackChanged`、`mediaThumbnailChanged` | 已支持 | 分别桥接 PipeWire/PulseAudio monitor 与 MPRIS。 |
-| **媒体进度事件** | `mediaTimelineChanged` | 尚未支持 | 尚未桥接到 SceneScript。 |
+| **媒体进度事件** | `mediaTimelineChanged` | 已支持 | 媒体状态更新时自动分发 `position` 与 `duration`。 |
 | **图层与资源类** | `IImageLayer`、`ITextLayer`、`IParticleSystem`、`ISoundLayer`、`IAnimationLayer`、`IEffect`、`IMaterial`、`CameraTransforms` | 已支持 | 覆盖常规属性、动画、骨骼/挂点矩阵及特效控制。 |
 | **动态模型 / 视频纹理控制** | `IModelData`（`createModelData`/`destroyModelData`）、`IVideoTexture` 脚本控制 | 尚未支持 | 尚未暴露给 SceneScript。 |
 
@@ -121,7 +120,7 @@
 | --- | --- | --- |
 | 循环 / 随机 / 队列播放 | 已支持 | 并提供可选的 `force_loop_one_shot` 兼容开关，兼容单次可见音频。 |
 | 音频可视化 / FFT 频谱 | 已支持 | 可选采集 PipeWire/PulseAudio monitor 输出 64 档双声道频谱。 |
-| 3D 空间音效（`spatialization`） | 尚未支持 | `WPSoundObject` 已解析该字段，尚未接入 3D 空间混音器。 |
+| 3D 空间音效（`spatialization`） | 已支持 | 基于音源相对位置提供等功率立体声声像（panning）与 `mindistance`/`maxdistance` 距离衰减。 |
 
 ## 8. Video 视频壁纸
 
@@ -143,7 +142,7 @@
 | `wallpaperRegisterAudioListener` | 已支持 | 接收 64 档双声道桌面音频频谱。 |
 | `wallpaperRegisterMedia*Listener`（Status/Properties/Playback/Thumbnail） | 已支持 | 桥接实时 MPRIS 状态、曲目元数据、播放状态与 `#rrggbb` 缩略图配色（支持延迟注册补发）。 |
 | 输入与音量 | 已支持 | 转发鼠标移动/点击/滚轮，支持音量调节。 |
-| `userDirectoryFilesAddedOrChanged` / `Removed` | 尚未支持 | Web 用户属性的目录变更监听尚未实现。 |
+| `userDirectoryFilesAddedOrChanged` / `Removed` | 已支持 | 属性桥接支持延迟注册补发，并在加载时自动扫描 `type: "directory"` 用户属性目录。 |
 | `wallpaperRegisterMediaTimelineListener` | 部分支持 | 已注册监听器 API，MPRIS 播放进度/总时长桥接尚未接入。 |
 | `wallpaperPluginListener`（RGB 硬件 / iCUE / Chroma） | 尚未支持 | 暂未计划在 Linux 桌面运行时中支持。 |
 | 无 DRM modifier 时的自动 CPU `OnPaint` 回退 | 尚未支持 | 目前默认启用 `shared-texture-enabled`，尚未接入自动软件渲染降级。 |
