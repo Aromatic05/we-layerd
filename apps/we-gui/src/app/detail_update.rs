@@ -16,6 +16,10 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         return super::update::update(app, Message::PlayPressed);
     }
     match message {
+        DetailMessage::Close => {
+            app.sidebar = None;
+            return Task::none();
+        }
         DetailMessage::PropertySearchChanged(query) => {
             app.property_filter.query = query;
             return property_search_top();
@@ -89,7 +93,8 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
     };
     let profile = app.launch_settings.wallpapers.entry(selected_id).or_default();
     match message {
-        DetailMessage::Apply
+        DetailMessage::Close
+        | DetailMessage::Apply
         | DetailMessage::TogglePlayback
         | DetailMessage::Stop
         | DetailMessage::ToggleOutput(_)
@@ -101,8 +106,14 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
             unreachable!("detail action handled before profile mutation")
         }
         DetailMessage::FpsChanged(value) => {
-            if let Ok(fps) = value.parse::<u32>() {
+            app.fps_input = value.clone();
+            if let Ok(fps) = value.trim().parse::<u32>() {
+                if fps == 0 {
+                    return Task::none();
+                }
                 profile.fps = fps.clamp(1, 360);
+            } else {
+                return Task::none();
             }
         }
         DetailMessage::SpeedChanged(value) => profile.speed = value,

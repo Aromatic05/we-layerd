@@ -211,6 +211,21 @@ pub(super) fn text(key: Text) -> &'static str {
             "Run diagnostics to inspect Wayland protocols, renderer library, and paths."
         }
         Text::DiagnosticsCopied => "Diagnostic report copied to clipboard.",
+        Text::ProfileTargetPlaylist => "Playlist",
+        Text::ProfileTargetWallpaper => "Wallpaper",
+        Text::ProfileTargetInvalid => "Invalid binding",
+        Text::StatusPlaying => "Playing",
+        Text::StatusPaused => "Paused",
+        Text::EmptyLibraryHint => "No wallpapers found. Configure your Workshop path in Settings.",
+        Text::IntegrationStatusUnavailable => "Host integration status unavailable.",
+        Text::IntegrationStatusInvalidToml => "Host integration status is not valid TOML.",
+        Text::IntegrationStatusUnsupported => {
+            "Running daemon does not expose host integration status."
+        }
+        Text::IntegrationOn => "on",
+        Text::IntegrationOff => "off",
+        Text::IntegrationAvailable => "available",
+        Text::IntegrationUnavailable => "unavailable",
         Text::FillCover => "Cover",
         Text::FillFit => "Fit",
         Text::FillStretch => "Stretch",

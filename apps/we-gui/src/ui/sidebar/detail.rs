@@ -24,6 +24,7 @@ use we_core::wallpaper::{
 
 #[derive(Debug, Clone)]
 pub enum DetailMessage {
+    Close,
     Apply,
     TogglePlayback,
     Stop,
@@ -67,6 +68,7 @@ pub struct DetailViewState<'a> {
     pub settings: &'a WallpaperSettings,
     pub schema: &'a UserPropertySchema,
     pub property_filter: &'a crate::domain::property_search::PropertyFilter,
+    pub fps_input: &'a str,
     pub resolution_width: &'a str,
     pub resolution_height: &'a str,
     pub active_tab: DetailTab,
@@ -83,6 +85,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
         settings,
         schema,
         property_filter,
+        fps_input,
         resolution_width,
         resolution_height,
         active_tab,
@@ -114,6 +117,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
         DetailTab::Actions => actions_view(
             settings,
             entry.ty,
+            fps_input,
             resolution_width,
             resolution_height,
             outputs,
@@ -165,7 +169,17 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
     .align_x(Horizontal::Right);
 
     let mut content = column![
-        column![text(&entry.title).size(24), text(entry.id.as_str()).size(12)].spacing(4),
+        row![
+            column![text(&entry.title).size(24), text(entry.id.as_str()).size(12)]
+                .spacing(4)
+                .width(Fill),
+            button(text("×").size(16))
+                .on_press(DetailMessage::Close)
+                .padding([4, 10])
+                .style(outlined_button_style),
+        ]
+        .align_y(iced::Alignment::Start)
+        .spacing(8),
         tabs,
     ]
     .spacing(18);
@@ -200,9 +214,11 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
     .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn actions_view<'a>(
     settings: &'a WallpaperSettings,
     wallpaper_type: WallpaperType,
+    fps_input: &'a str,
     resolution_width: &'a str,
     resolution_height: &'a str,
     outputs: &'a [String],
@@ -242,7 +258,7 @@ fn actions_view<'a>(
         language.text(Text::Playback),
         column![
             field_label(language.text(Text::FrameRate)),
-            text_input("60", &settings.fps.to_string())
+            text_input("60", fps_input)
                 .id("detail.frame-rate")
                 .on_input(DetailMessage::FpsChanged)
                 .padding([14, 10])
@@ -471,7 +487,7 @@ fn icon_action<'a>(
     .style(style)
 }
 
-fn sidebar_style(_theme: &Theme) -> container::Style {
+pub(crate) fn sidebar_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(colors().sidebar_bg)),
         ..Default::default()
@@ -486,7 +502,7 @@ pub(crate) fn section_style(_theme: &Theme) -> container::Style {
     }
 }
 
-fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+pub(crate) fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
     let background = if matches!(status, button::Status::Hovered) {
         colors().accent_bg_hover
     } else {

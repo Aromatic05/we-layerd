@@ -44,7 +44,7 @@ impl TrayController {
     pub fn set_language(&mut self, language: Language) {
         #[cfg(target_os = "linux")]
         {
-            let _ = self.command_tx.send(TrayCommand::SetLanguage(language));
+            let _ = self.command_tx.send(TrayCommand::Language(language));
         }
 
         #[cfg(not(target_os = "linux"))]
@@ -54,18 +54,31 @@ impl TrayController {
     pub fn set_mute_checked(&mut self, checked: bool) {
         #[cfg(target_os = "linux")]
         {
-            let _ = self.command_tx.send(TrayCommand::SetMuteChecked(checked));
+            let _ = self.command_tx.send(TrayCommand::MuteChecked(checked));
         }
 
         #[cfg(not(target_os = "linux"))]
         self.items.mute.set_checked(checked);
     }
+
+    pub fn set_playback_state(&mut self, running: bool, paused: bool, has_playlist: bool) {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = self
+                .command_tx
+                .send(TrayCommand::PlaybackState { running, paused, has_playlist });
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        self.items.set_playback_state(running, paused, has_playlist);
+    }
 }
 
 #[cfg(target_os = "linux")]
 enum TrayCommand {
-    SetLanguage(Language),
-    SetMuteChecked(bool),
+    Language(Language),
+    MuteChecked(bool),
+    PlaybackState { running: bool, paused: bool, has_playlist: bool },
 }
 
 struct TrayItems {
@@ -113,6 +126,13 @@ impl TrayItems {
         self.resume.set_text(language.text(Text::TrayResume));
         self.mute.set_text(language.text(Text::TrayMuteWallpapers));
         self.quit.set_text(language.text(Text::TrayQuit));
+    }
+
+    fn set_playback_state(&self, running: bool, paused: bool, has_playlist: bool) {
+        self.pause.set_enabled(running && !paused);
+        self.resume.set_enabled(paused);
+        self.stop.set_enabled(running || paused);
+        self.next_playlist.set_enabled(has_playlist);
     }
 }
 
@@ -184,12 +204,15 @@ fn new_linux(
         gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
             while let Ok(command) = command_rx.try_recv() {
                 match command {
-                    TrayCommand::SetLanguage(language) => items.set_language(language),
-                    TrayCommand::SetMuteChecked(checked) => {
+                    TrayCommand::Language(language) => items.set_language(language),
+                    TrayCommand::MuteChecked(checked) => {
                         // Keep the menu's own toggle; only sync foreign changes.
                         if items.mute.is_checked() != checked {
                             items.mute.set_checked(checked);
                         }
+                    }
+                    TrayCommand::PlaybackState { running, paused, has_playlist } => {
+                        items.set_playback_state(running, paused, has_playlist);
                     }
                 }
             }

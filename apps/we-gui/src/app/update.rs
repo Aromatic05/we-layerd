@@ -985,6 +985,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     RuntimeStatus::Unavailable(err)
                 }
             };
+            sync_tray_playback_state(app);
             Task::none()
         }
         Message::StatusTick => {
@@ -1030,6 +1031,17 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::LiveUpdateCompleted => super::detail_update::on_live_update_completed(app),
         Message::DismissNotice => {
             app.notice = None;
+            Task::none()
+        }
+        Message::EscapePressed => {
+            if app.aspect_confirm.is_some() {
+                app.aspect_confirm = None;
+            } else if app.sidebar.is_some() {
+                app.sidebar = None;
+                app.show_settings = false;
+            } else if app.notice.is_some() {
+                app.notice = None;
+            }
             Task::none()
         }
         Message::WindowResized(size) => {
@@ -1159,6 +1171,14 @@ fn exit_application(app: &mut App) -> Task<Message> {
     iced::exit()
 }
 
+fn sync_tray_playback_state(app: &mut App) {
+    let has_playlist = app.runtime_playlist_active.is_some()
+        || app.runtime_outputs.values().any(|state| state.playlist_active.is_some());
+    if let Some(tray) = app.tray.as_mut() {
+        tray.set_playback_state(app.playback_running, app.playback_paused, has_playlist);
+    }
+}
+
 fn queue_library_scan(app: &mut App, workshop_path: String) -> Task<Message> {
     match app.library_scan.request(workshop_path) {
         Some(request) => start_library_scan(request),
@@ -1238,7 +1258,7 @@ fn refresh_visible_gif_previews(app: &mut App) -> Task<Message> {
         app.library_viewport_width,
         app.library_scroll_y,
         app.library_viewport_height,
-        app.playlist_selected.is_some(),
+        app.sidebar == Some(Sidebar::Playlist) && app.playlist_selected.is_some(),
     );
     let desired = bounded_animation_candidates(
         app.filtered_entry_indices[layout.start_item..layout.end_item]
@@ -1373,6 +1393,7 @@ fn select_wallpaper(app: &mut App, index: usize, show_details: bool) -> bool {
         })
         .clone();
     set_resolution_inputs(app, &profile);
+    app.fps_input = profile.fps.to_string();
     sync_selected_outputs_for_wallpaper(app);
     if let Err(error) = persist_wallpaper_profiles(app) {
         app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
