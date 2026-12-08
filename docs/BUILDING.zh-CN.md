@@ -89,7 +89,7 @@ NixOS 配置可以直接导入仓库导出的 module：
 
 当前打包配置以以下发行版为基准：
 
-- Fedora 43，x86_64
+- Fedora 44 和 Fedora 45，x86_64
 - Ubuntu 26.04 LTS，amd64
 
 Ubuntu 24.04 的系统 Rust 版本为 1.75，而当前锁定依赖需要 Rust 1.88 或更新版本。Ubuntu 24.04 可以使用 rustup 安装新工具链进行普通源码构建，但仓库中的 DEB 打包配置以 Ubuntu 26.04 为目标，因为它能直接使用发行版提供的 Rust 工具链。
@@ -107,7 +107,7 @@ Ubuntu 24.04 的系统 Rust 版本为 1.75，而当前锁定依赖需要 Rust 1.
 
 CEF 和 DXC 的版本、下载地址及 SHA-256 位于 `package/common/versions.env`。所有下载都会先校验哈希。
 
-## Fedora 43
+## Fedora 44 和 Fedora 45
 
 ### 安装源码构建依赖
 
