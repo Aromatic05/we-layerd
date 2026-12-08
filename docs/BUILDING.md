@@ -113,7 +113,7 @@ build so this fallback cannot silently recur.
 
 The packaging files are currently maintained against:
 
-- Fedora 43, x86_64
+- Fedora 44 and Fedora 45, x86_64
 - Ubuntu 26.04 LTS, amd64
 
 Ubuntu 24.04 ships Rust 1.75, while the current locked dependency graph requires Rust 1.88 or newer. Ubuntu 24.04 can still be used for a source build with a recent rustup toolchain, but the DEB packaging targets Ubuntu 26.04 so it can use the distribution Rust packages.
@@ -131,7 +131,7 @@ Two dependencies need special handling:
 
 Pinned versions, URLs, and SHA-256 digests are defined in `package/common/versions.env`. Every download is verified before use.
 
-## Fedora 43
+## Fedora 44 and Fedora 45
 
 ### Source build dependencies
 

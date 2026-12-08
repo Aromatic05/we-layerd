@@ -494,12 +494,24 @@ jobs:
         run: sccache --show-stats || true
 
   fedora:
-    name: Build and package Fedora 44 RPM and SRPM
+    name: Build and package Fedora ${{ matrix.fedora }} RPM and SRPM
     needs: validate
     runs-on: ubuntu-24.04
-    container: fedora:44
+    container: fedora:${{ matrix.fedora }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ship one RPM/SRPM per supported Fedora release. Packages are built
+        # inside the matching container so the automatic ELF dependencies match
+        # that release: e.g. Fedora 45 bumped xdotool's SONAME from
+        # libxdo.so.3 to libxdo.so.4, which makes the fc44 build uninstallable
+        # on fc45 unless a separate fc45 package is published.
+        fedora:
+          - "44"
+          - "45"
     env:
+      FEDORA_RELEASE: ${{ matrix.fedora }}
       CARGO_BUILD_JOBS: "2"
       CMAKE_BUILD_PARALLEL_LEVEL: "2"
       MAKEFLAGS: "-j2"
@@ -535,7 +547,7 @@ jobs:
 
           workspace_parent="$(dirname -- "${GITHUB_WORKSPACE}")"
           cache_root="${workspace_parent}/.we-layerd-cache"
-          cargo_home="${cache_root}/common/cargo-fedora44"
+          cargo_home="${cache_root}/common/cargo-fedora${FEDORA_RELEASE}"
           download_cache="${cache_root}/common/downloads"
 
           {
@@ -555,9 +567,9 @@ jobs:
             ${{ steps.cache-paths.outputs.cargo-home }}/registry/index
             ${{ steps.cache-paths.outputs.cargo-home }}/registry/cache
             ${{ steps.cache-paths.outputs.cargo-home }}/git/db
-          key: fedora44-cargo-sources-v6-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          key: fedora${{ matrix.fedora }}-cargo-sources-v6-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            fedora44-cargo-sources-v6-${{ runner.arch }}-
+            fedora${{ matrix.fedora }}-cargo-sources-v6-${{ runner.arch }}-
 
       - name: Restore pinned packaging downloads
         uses: actions/cache@v5
@@ -609,8 +621,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          compgen -G 'package/fedora/out/RPMS/x86_64/*.rpm' >/dev/null
-          compgen -G 'package/fedora/out/SRPMS/*.src.rpm' >/dev/null
+          # Guard against a package silently carrying the wrong dist tag: the
+          # release used to publish a single fc44 build regardless of the host.
+          rpm_path="$(find package/fedora/out/RPMS/x86_64 -maxdepth 1 \
+            -name "we-layerd-*.fc${FEDORA_RELEASE}.x86_64.rpm" -print -quit)"
+          srpm_path="$(find package/fedora/out/SRPMS -maxdepth 1 \
+            -name "we-layerd-*.fc${FEDORA_RELEASE}.src.rpm" -print -quit)"
+          test -n "${rpm_path}"
+          test -n "${srpm_path}"
+          rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' \
+            "${rpm_path}" "${srpm_path}"
 
       - name: Collect Fedora packages
         shell: bash
@@ -625,7 +645,7 @@ jobs:
       - name: Upload Fedora artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: we-layerd-${{ needs.validate.outputs.version }}-fedora44-x86_64
+          name: we-layerd-${{ needs.validate.outputs.version }}-fedora${{ matrix.fedora }}-x86_64
           path: release-assets/*.rpm
           if-no-files-found: error
 
@@ -666,11 +686,17 @@ jobs:
           name: we-layerd-${{ needs.validate.outputs.version }}-appimage-x86_64
           path: downloaded-artifacts/appimage
 
-      - name: Download Fedora packages
+      - name: Download Fedora 44 packages
         uses: actions/download-artifact@v7
         with:
           name: we-layerd-${{ needs.validate.outputs.version }}-fedora44-x86_64
-          path: downloaded-artifacts/fedora
+          path: downloaded-artifacts/fedora44
+
+      - name: Download Fedora 45 packages
+        uses: actions/download-artifact@v7
+        with:
+          name: we-layerd-${{ needs.validate.outputs.version }}-fedora45-x86_64
+          path: downloaded-artifacts/fedora45
 
       - name: Collect release assets
         shell: bash

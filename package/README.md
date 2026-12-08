@@ -6,7 +6,7 @@ The packaging tree contains reproducible local package builds for the supported 
 package/
 ├── appimage/ portable x86_64 AppImage build
 ├── common/   shared source-vendoring, dependency pins, and patches
-├── fedora/   Fedora 43 RPM/SRPM build
+├── fedora/   Fedora 44/45 RPM/SRPM build
 ├── nix/      Nix package and development shell definitions
 └── ubuntu/   Ubuntu 26.04 DEB build
 ```
