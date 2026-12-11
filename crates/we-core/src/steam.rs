@@ -5,18 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const STEAM_COMMON_PATHS: &[&str] = &[
-    ".local/share/Steam/steamapps/common",
-    ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common",
-    "snap/steam/common/.local/share/Steam/steamapps/common",
-];
-
-const STEAM_WORKSHOP_PATHS: &[&str] = &[
-    ".local/share/Steam/steamapps/workshop/content",
-    ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/workshop/content",
-    "snap/steam/common/.local/share/Steam/steamapps/workshop/content",
-];
-
 const STEAM_API_LIB_PATHS: &[&str] = &[
     ".local/share/we-layerd/libsteam_api.so",
     ".local/share/Steam/steamrt64/libsteam_api.so",
@@ -96,22 +84,7 @@ pub fn discover_steam_api_candidates_in(home: &Path) -> Vec<PathBuf> {
     }
 
     // Scan steamapps/common across primary and libraryfolders.vdf Steam libraries.
-    let mut library_roots = Vec::new();
-    let mut seen_roots = HashSet::new();
-    for rel in STEAM_BASE_PATHS {
-        let base = home.join(rel);
-        if base.is_dir() && seen_roots.insert(base.clone()) {
-            let vdf = base.join("steamapps/libraryfolders.vdf");
-            for extra in parse_library_folder_paths(&vdf) {
-                if extra.is_dir() && seen_roots.insert(extra.clone()) {
-                    library_roots.push(extra);
-                }
-            }
-            library_roots.push(base);
-        }
-    }
-
-    for root in library_roots {
+    for root in steam_library_roots_in(home) {
         let common = root.join("steamapps/common");
         if !common.is_dir() {
             continue;
@@ -195,22 +168,42 @@ pub fn default_config_path() -> Option<PathBuf> {
 }
 
 fn steam_common_roots() -> Vec<PathBuf> {
-    steam_roots(STEAM_COMMON_PATHS)
+    steam_library_roots()
+        .into_iter()
+        .map(|root| root.join("steamapps/common"))
+        .collect()
 }
 
 fn steam_workshop_roots() -> Vec<PathBuf> {
-    steam_roots(STEAM_WORKSHOP_PATHS)
+    steam_library_roots()
+        .into_iter()
+        .map(|root| root.join("steamapps/workshop/content"))
+        .collect()
 }
 
-fn steam_roots(paths: &[&str]) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(home) = env::var_os("HOME") {
-        let base = PathBuf::from(home);
-        for rel in paths {
-            roots.push(base.join(rel));
+fn steam_library_roots() -> Vec<PathBuf> {
+    let Some(home) = env::var_os("HOME") else {
+        return Vec::new();
+    };
+    steam_library_roots_in(Path::new(&home))
+}
+
+fn steam_library_roots_in(home: &Path) -> Vec<PathBuf> {
+    let mut library_roots = Vec::new();
+    let mut seen_roots = HashSet::new();
+    for rel in STEAM_BASE_PATHS {
+        let base = home.join(rel);
+        if base.is_dir() && seen_roots.insert(base.clone()) {
+            library_roots.push(base.clone());
+            let vdf = base.join("steamapps/libraryfolders.vdf");
+            for extra in parse_library_folder_paths(&vdf) {
+                if extra.is_dir() && seen_roots.insert(extra.clone()) {
+                    library_roots.push(extra);
+                }
+            }
         }
     }
-    roots
+    library_roots
 }
 
 #[cfg(test)]
@@ -221,7 +214,8 @@ mod tests {
     };
 
     use super::{
-        discover_steam_api_library_in, workshop_item_steam_url, workshop_item_web_url,
+        discover_steam_api_library_in, steam_library_roots_in, workshop_item_steam_url,
+        workshop_item_web_url,
     };
 
     #[test]
@@ -255,6 +249,33 @@ mod tests {
         fs::write(&lib64, b"\x7fELF\x02stub").expect("write elf64");
 
         assert_eq!(discover_steam_api_library_in(&home), Some(lib64));
+
+        fs::remove_dir_all(&home).expect("cleanup temp home");
+    }
+
+    #[test]
+    fn parses_secondary_steam_library_roots_from_vdf() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock must be after epoch")
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("we-layerd-steam-vdf-{suffix}"));
+        let primary = home.join(".local/share/Steam");
+        let secondary = home.join("ExternalSteamLibrary");
+        fs::create_dir_all(primary.join("steamapps")).expect("create primary steamapps");
+        fs::create_dir_all(&secondary).expect("create secondary library");
+        fs::write(
+            primary.join("steamapps/libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\"\n{{\n  \"0\"\n  {{\n    \"path\" \"{}\"\n  }}\n  \"1\"\n  {{\n    \"path\" \"{}\"\n  }}\n}}\n",
+                primary.display(),
+                secondary.display()
+            ),
+        )
+        .expect("write vdf");
+
+        let roots = steam_library_roots_in(&home);
+        assert_eq!(roots, vec![primary, secondary]);
 
         fs::remove_dir_all(&home).expect("cleanup temp home");
     }

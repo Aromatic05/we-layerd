@@ -349,13 +349,16 @@ impl SteamUgcSession {
 
     pub fn search(&self, query: &WorkshopQuery) -> Result<WorkshopPage> {
         let page = query.page.max(1);
+        if query.sort == WorkshopSort::Subscribed {
+            return self.search_subscribed(query, page);
+        }
         let search_trimmed = query.search_text.trim();
         let e_query = match query.sort {
             WorkshopSort::Trend if !search_trimmed.is_empty() => UGC_QUERY_RANKED_BY_TEXT_SEARCH,
             WorkshopSort::Trend => UGC_QUERY_RANKED_BY_TREND,
             WorkshopSort::Popular => UGC_QUERY_RANKED_BY_TOTAL_UNIQUE_SUBSCRIPTIONS,
             WorkshopSort::Recent => UGC_QUERY_RANKED_BY_PUBLICATION_DATE,
-            WorkshopSort::Subscribed => UGC_QUERY_RANKED_BY_TOTAL_UNIQUE_SUBSCRIPTIONS,
+            WorkshopSort::Subscribed => unreachable!(),
             WorkshopSort::TopRated => UGC_QUERY_RANKED_BY_VOTE,
         };
 
@@ -454,6 +457,69 @@ impl SteamUgcSession {
             total_matching: total,
             cached,
             items,
+        })
+    }
+
+    fn search_subscribed(&self, query: &WorkshopQuery, page: u32) -> Result<WorkshopPage> {
+        let ids = self.subscribed_ids();
+        if ids.is_empty() {
+            return Ok(WorkshopPage {
+                page,
+                total_matching: 0,
+                cached: false,
+                items: Vec::new(),
+            });
+        }
+        let mut items = self.query_details(&ids)?;
+        let needle = query.search_text.trim().to_ascii_lowercase();
+        let type_tag = query.type_filter.steam_tag().map(|t| t.to_ascii_lowercase());
+
+        items.retain(|item| {
+            if !needle.is_empty()
+                && !item.title.to_ascii_lowercase().contains(&needle)
+                && !item.id.to_string().contains(&needle)
+                && !item
+                    .tags
+                    .iter()
+                    .any(|tag| tag.to_ascii_lowercase().contains(&needle))
+            {
+                return false;
+            }
+            if let Some(expected_type) = type_tag.as_deref() {
+                if item.wallpaper_type != expected_type
+                    && !item
+                        .tags
+                        .iter()
+                        .any(|tag| tag.eq_ignore_ascii_case(expected_type))
+                {
+                    return false;
+                }
+            }
+            match query.age_filter {
+                WorkshopAgeFilter::Everyone => !item.tags.iter().any(|tag| {
+                    tag.eq_ignore_ascii_case("Questionable") || tag.eq_ignore_ascii_case("Mature")
+                }),
+                WorkshopAgeFilter::IncludeQuestionable => {
+                    !item.tags.iter().any(|tag| tag.eq_ignore_ascii_case("Mature"))
+                }
+                WorkshopAgeFilter::All => true,
+            }
+        });
+
+        let total_matching = items.len() as u32;
+        let page_size = 50usize;
+        let start = ((page - 1) as usize).saturating_mul(page_size);
+        let paged = if start < items.len() {
+            items.into_iter().skip(start).take(page_size).collect()
+        } else {
+            Vec::new()
+        };
+
+        Ok(WorkshopPage {
+            page,
+            total_matching,
+            cached: false,
+            items: paged,
         })
     }
 
