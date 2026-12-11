@@ -1,81 +1,89 @@
 # Troubleshooting
 
-## The renderer library cannot be loaded
+Start with the built-in diagnostics before digging into logs manually.
 
-Check these paths in order:
+## Table of Contents
 
-1. `renderer.library_path`
-2. `~/.local/lib/libwallpaper-engine-renderer.so`
-3. `/usr/lib/libwallpaper-engine-renderer.so`
-4. standard system library paths
+- [Step 1: Run Built-in Diagnostics](#step-1-run-built-in-diagnostics)
+- [No Wallpaper Shown or Black Screen](#no-wallpaper-shown-or-black-screen)
+- [Renderer Library Cannot Be Loaded](#renderer-library-cannot-be-loaded)
+- [Web Wallpapers Fail or Show Black Screen (Linux CEF)](#web-wallpapers-fail-or-show-black-screen-linux-cef)
+- [Audio or Audio Spectrum Does Not Work](#audio-or-audio-spectrum-does-not-work)
+- [Built-in Steam Workshop Browser Cannot Connect or Download](#built-in-steam-workshop-browser-cannot-connect-or-download)
+- [GNOME Desktop Issues](#gnome-desktop-issues)
+- [DMA-BUF & Hybrid / PRIME GPU Issues](#dma-buf--hybrid--prime-gpu-issues)
+- [`we-layerd ctl` Cannot Connect](#we-layerd-ctl-cannot-connect)
 
-For local repo builds, rerun:
+## Step 1: Run Built-in Diagnostics
+
+1. **In `we-gui`:** Open the **Diagnostics** panel to view live daemon status, active backend, per-output errors, and `we-layerd doctor` output in one place.
+2. **In a terminal:**
+   ```bash
+   we-layerd doctor --config ~/.config/we-layerd/config.toml
+   we-layerd ctl status
+   ```
+   Pay attention to `phase`, `last_error`, `renderer_version`, `output_count`, and `[integration_runtime]`.
+
+## No Wallpaper Shown or Black Screen
+
+- Confirm `renderer.source` points to a real Workshop item directory (containing `project.json`), not a standalone video file.
+- Confirm `renderer.assets_path` points to Wallpaper Engine's `assets/` directory.
+- On Linux Wayland, confirm your compositor exposes `zwlr_layer_shell_v1` (or that you are using the GNOME extension on GNOME).
+- If `we-layerd doctor` reports `ERR global wl_compositor` or `ERR global zwlr_layer_shell_v1`, your current session does not expose layer-shell.
+- If `we-layerd doctor` reports `WARN global wp_viewporter` or `WARN global wp_fractional_scale_manager_v1`, wallpapers still run, but fractional HiDPI scaling is limited.
+
+## Renderer Library Cannot Be Loaded
+
+`we-layerd` searches for the renderer library in this order:
+
+1. `renderer.library_path` in `config.toml`
+2. Bundled `Frameworks/libwallpaper-engine-renderer.dylib` (macOS `.app` bundle)
+3. `~/.local/lib/libwallpaper-engine-renderer.so`
+4. `/usr/lib/libwallpaper-engine-renderer.so` and standard system library paths
+
+For source builds, make sure the submodule was initialized and built:
 
 ```bash
+cd we-layerd
 git submodule update --init --recursive
-cargo build --workspace
+cargo build --locked --workspace --release
 ```
 
-## The submodule builds but the library is missing
+## Web Wallpapers Fail or Show Black Screen (Linux CEF)
 
-Expected locations after a successful build:
+- The Linux CEF helper (`we-cef-helper`) currently supports **Linux `x86_64`** only.
+- On AMD GPUs with CEF 156+, `we-layerd` automatically applies `AMD_DEBUG=nodcc` for CEF GPU subprocesses.
+- When the compositor/GPU lacks compatible DRM modifiers or accelerated frames time out, the renderer automatically restarts CEF in CPU `OnPaint` / SHM fallback mode. Ensure `renderer.allow_shm_fallback = true`.
 
-```text
-~/.local/lib/libwallpaper-engine-renderer.so
-/usr/lib/libwallpaper-engine-renderer.so
-```
+## Audio or Audio Spectrum Does Not Work
 
-If the build fails inside the submodule, inspect the CMake step under:
+- **Multi-monitor audio:** By design, only one output owns audio playback at a time (the first non-muted output by name) so displays never play overlapping soundtracks.
+- **Runtime mute:** Check `[integration_runtime].manual_muted` in `we-layerd ctl status`. If muted, run `we-layerd ctl unmute` or remove `<config>.runtime-mute`.
+- **Linux audio spectrum:** Requires `integrations.audio_spectrum = true` and an active PipeWire/PulseAudio monitor (`@DEFAULT_MONITOR@`).
+- **macOS audio spectrum:** Uses CoreAudio Process Tap. On first enable, grant **System Audio Recording** permission when macOS prompts (or in **System Settings → Privacy & Security → Screen & System Audio Recording**), then restart the app.
 
-```text
-third_party/wallpaper-engine-renderer
-```
+## Built-in Steam Workshop Browser Cannot Connect or Download
 
-## No wallpaper is shown
+- The built-in Workshop browser (`we-workshop-helper`) currently targets **Linux** and requires a running **Steam** client with Wallpaper Engine owned/installed.
+- If `we-workshop-helper` reports it cannot locate `libsteam_api.so`, make sure Steam is installed or set `WE_STEAM_API_PATH=/path/to/libsteam_api.so`.
+- On **macOS**, point `we-gui` at a local Workshop directory containing downloaded wallpaper folders.
 
-- Confirm the compositor exposes `zwlr_layer_shell_v1`
-- Confirm `renderer.source` points to a real workshop item directory
-- Confirm `renderer.assets_path` points to the Wallpaper Engine `assets/` directory
-- Run `we-layerd doctor --config ~/.config/we-layerd/config.toml`
-- Check `we-layerd ctl status` for:
-  - `phase`
-  - `last_error`
-  - `render_width` / `render_height`
-  - `last_present_backend`
-  - `in_flight_buffers`
+## GNOME Desktop Issues
 
-## GNOME selects layer-shell or shows no wallpaper
+- Verify the bundled `we-layerd@aromatic` extension is installed under `~/.local/share/gnome-shell/extensions/` or `/usr/share/gnome-shell/extensions/` and enabled in GNOME Extensions (supports GNOME Shell 45–51).
+- AppImage users can install it with `./we-layerd-*.AppImage --install-gnome-extension`.
+- After enabling the extension for the first time, log out and back in.
+- Keep `general.backend = "auto"` (or `"gnome"`).
 
-- Use `backend = "auto"` (default) in `[general]`; older `backend = "layer_shell"` files are interpreted as auto.
-- Run `we-layerd doctor --config ~/.config/we-layerd/config.toml`. On a GNOME session, `OK backend = gnome` and `OK gnome_extension` should appear. Mutter does not expose `zwlr_layer_shell_v1`, which the GNOME backend does not require.
-- Install/enable the bundled GNOME Shell extension and check its D-Bus name `io.github.weLayerd.Gnome`. You may also force the GNOME backend using `backend = "gnome"`.
+## DMA-BUF & Hybrid / PRIME GPU Issues
 
-## Pointer interaction does not work
+- Keep `renderer.prefer_dmabuf = true` and `renderer.allow_shm_fallback = true`.
+- Check `dmabuf_formats_known` and `dmabuf_format_count` in `we-layerd ctl status`.
+- On hybrid/PRIME-offload laptops, SHM fallback is required and used automatically.
 
-- Ensure `general.interactive = true`
-- Confirm the wallpaper itself is interactive
-- If the compositor never sends pointer focus to the wallpaper surface, events will not be forwarded
-- With Niri `place-within-backdrop`, use `general.input_mode = "background_proxy"` and match only the `wallpaper-engine-renderer` namespace in Niri layer rules (see [Configuration](./CONFIGURATION.md#interactive-wallpaper-in-niris-backdrop)). The input proxy namespace must stay outside the backdrop.
+## `we-layerd ctl` Cannot Connect
 
-## DMA-BUF does not work
-
-- Leave `renderer.prefer_dmabuf = true`
-- Keep `renderer.allow_shm_fallback = true` unless you explicitly want DMA-BUF only
-- Some compositor/GPU combinations will fall back to SHM even when DMA-BUF is preferred
-- Check `dmabuf_formats_known` and `dmabuf_format_count` in `we-layerd ctl status`
-- linux-dmabuf v4 uses per-surface feedback; v3 uses the global modifier list
-- On hybrid or PRIME-offload setups, keep SHM fallback enabled; PRIME offload is forced to SHM
-
-## `ctl` cannot connect
-
-Check:
-
-- the daemon is running
-- `XDG_RUNTIME_DIR` matches the active login session
-- the command is running as the same user as the daemon
-
-## `doctor` reports missing globals
-
-- `ERR global wl_compositor` or `ERR global zwlr_layer_shell_v1` means the active Wayland session cannot host the current layer-shell backend
-- `WARN global zwp_linux_dmabuf_v1` means the runtime can still run, but presentation is limited to SHM
-- `WARN global wp_viewporter` or `WARN global wp_fractional_scale_manager_v1` means high-DPI geometry will be more limited
+Verify:
+- The daemon is running (`pgrep -a we-layerd` or `systemctl --user status we-layerd.service`).
+- `XDG_RUNTIME_DIR` matches your active graphical session (Linux).
+- You are running `we-layerd ctl` as the same user as the daemon.

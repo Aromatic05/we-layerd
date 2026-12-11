@@ -1,74 +1,108 @@
-# Advanced
+# CLI, Daemon & Autostart
 
-## IPC And Single-Instance
+This guide covers command-line control of `we-layerd`, IPC behavior, and login autostart on Linux and macOS.
 
-- On Linux, control IPC uses an abstract Unix socket name (`we-layerd.control.<uid>`).
-- File-socket fallback is kept for compatibility.
-- Daemon startup acquires an instance lock; launching a second instance under the same user returns an `already running` error.
+## Table of Contents
 
-## Start on Login
+- [IPC and Single-Instance Locking](#ipc-and-single-instance-locking)
+- [Start on Login (Linux & macOS)](#start-on-login-linux--macos)
+- [CLI Command Reference](#cli-command-reference)
+  - [Running & Reconfiguring](#running--reconfiguring)
+  - [Playback & Runtime Controls (`ctl`)](#playback--runtime-controls-ctl)
+  - [Playlists & Profiles](#playlists--profiles)
+  - [Diagnostics & Inspection](#diagnostics--inspection)
 
-Native packages install `we-layerd.service` as a systemd user service. Enable it for future
-graphical logins with:
+## IPC and Single-Instance Locking
+
+- **Linux:** Control IPC uses an abstract Unix socket (`we-layerd.control.<uid>`) with a file-socket fallback under `$XDG_RUNTIME_DIR` (or `/tmp/we-layerd-control.sock`).
+- **macOS:** Control IPC uses a Unix domain socket under the user runtime/temp path.
+- Daemon startup acquires an instance lock; launching a second daemon under the same user returns an `already running` error.
+
+## Start on Login (Linux & macOS)
+
+### Linux (`systemd --user`)
+
+Native packages install `we-layerd.service` as a systemd user unit. Enable it for future graphical logins:
 
 ```bash
-systemctl --user enable we-layerd.service
+systemctl --user enable --now we-layerd.service
 ```
 
-If no daemon is currently running and you also want to start it in the current session, run
-`systemctl --user start we-layerd.service`.
+The service loads `~/.config/we-layerd/config.toml` so your last saved wallpaper, playlists, and output bindings restore automatically. You can toggle the same setting in `we-gui` under **Settings → Behaviour → Start wallpaper on login** (AppImage and local builds create a unit under `~/.config/systemd/user/`).
 
-The service loads `~/.config/we-layerd/config.toml`, so the wallpaper and output bindings last saved
-by `we-gui` are restored at the next graphical login. The GUI exposes the same enable/disable state
-as **Settings → Behaviour → Start wallpaper on login**. AppImage and local-binary launches create a
-user unit under `~/.config/systemd/user/` when that setting is enabled.
+Closing `we-gui` does not stop a daemon managed by systemd or another external process.
 
-Closing `we-gui` does not stop a daemon that was already running under systemd or another external
-owner. A fallback daemon spawned directly by the GUI remains GUI-owned and is cleaned up with the
-GUI. The explicit **Stop** action still stops the current daemon regardless of ownership.
+### macOS (`LaunchAgents`)
 
-## Runtime Control
+Toggle **Settings → Behaviour → Start wallpaper on login** in `we-gui` to manage native user agents under `~/Library/LaunchAgents/`:
 
-Control a running daemon:
+- `io.github.aromatic05.we-layerd.plist` (daemon)
+- `io.github.aromatic05.we-gui.plist` (GUI, when enabled)
+
+## CLI Command Reference
+
+### Running & Reconfiguring
+
 ```bash
-we-layerd ctl stop
-we-layerd ctl pause
-we-layerd ctl resume
-we-layerd ctl reload
-we-layerd ctl status
+# Start the daemon in the foreground
+we-layerd run --config ~/.config/we-layerd/config.toml
+
+# Reconfigure a running daemon with an updated config
+we-layerd switch --config ~/.config/we-layerd/config.toml
+
+# Hot-reload only [scenes] and [adaptive] without resetting live playback or playlists
+we-layerd reload-scenes --config ~/.config/we-layerd/config.toml
 ```
 
-Daemon-managed playlists keep progressing when `we-gui` is closed:
+### Playback & Runtime Controls (`ctl`)
+
+```bash
+we-layerd ctl status   # Print live daemon, output, integration, and scene status
+we-layerd ctl pause    # Pause playback (manual pause persists across rule changes)
+we-layerd ctl resume   # Resume playback
+we-layerd ctl mute     # Mute all outputs live (persisted in <config>.runtime-mute)
+we-layerd ctl unmute   # Restore audio live
+we-layerd ctl reload   # Reload the active configuration
+we-layerd ctl stop     # Stop the running daemon
+```
+
+### Playlists & Profiles
+
+Control daemon-managed playlists globally or per output (`--output <name>`):
 
 ```bash
 we-layerd playlist play "Daily"
 we-layerd playlist next
 we-layerd playlist previous
 we-layerd playlist stop
-```
 
-On layer-shell, target one output's independent playlist runtime with `--output`:
-
-```bash
+# Target a specific output on multi-monitor setups
 we-layerd playlist play "Daily" --output DP-1
 we-layerd playlist next --output DP-1
 we-layerd playlist previous --output DP-1
 we-layerd playlist stop --output DP-1
 ```
 
-`playlist stop` stops playlist progression and leaves the currently rendered wallpaper running.
-Playlist position is restored after daemon restart for both the global playlist runtime and
-output-scoped playlist workers (keyed by stable `wl_output.name`); each restored entry starts with
-a fresh timer.
+`playlist stop` halts automatic progression while keeping the current wallpaper running. Playlist cursors are restored automatically after daemon restarts.
 
-The GUI **Playlists** sidebar controls these commands directly. Closing the wallpaper library window
-does not drive playlist timing: progression remains daemon-owned. GUI playlist edits are persisted in
-the normal configuration and a running edited playlist is reloaded by the daemon.
+Apply a saved multi-output profile:
 
-Other commands:
 ```bash
-we-layerd doctor
-we-layerd print-config --config ~/.config/we-layerd/config.toml
+we-layerd profile apply "Work"
 ```
 
-See [CONFIGURATION.md](./CONFIGURATION.md) for the active renderer-native config model.
+### Diagnostics & Inspection
+
+```bash
+# Run environment, compositor, renderer, and config diagnostics
+we-layerd doctor --config ~/.config/we-layerd/config.toml
+
+# Print the resolved effective configuration as TOML
+we-layerd print-config --config ~/.config/we-layerd/config.toml
+
+# List discovered display names as JSON (add --geometry for rotated on-screen sizes)
+we-layerd outputs
+we-layerd outputs --geometry
+```
+
+See [CONFIGURATION.md](./CONFIGURATION.md) for the full `config.toml` schema.

@@ -1,17 +1,22 @@
-# GNOME Shell Extension
+# GNOME Shell Extension (`we-layerd@aromatic`)
 
-`cargo xtask install` now installs the extension into the matching prefix automatically:
+Supports **GNOME Shell 45 – 51**.
 
-- `~/.local/share/gnome-shell/extensions/we-layerd@aromatic/`
-- `/usr/share/gnome-shell/extensions/we-layerd@aromatic/`
+## Installation
 
-If you need a manual install, copy the extension directory into:
+- **Native packages (Arch `PKGBUILD`, Fedora RPM, Ubuntu DEB)** install the extension automatically into `/usr/share/gnome-shell/extensions/we-layerd@aromatic/`.
+- **Source installs (`cargo xtask install`)** install it into `~/.local/share/gnome-shell/extensions/we-layerd@aromatic/` (or `/usr/share/...` with `--prefix /usr`).
+- **AppImage** users can install it for the current user with:
+  ```bash
+  ./we-layerd-*.AppImage --install-gnome-extension
+  ```
+- **Manual install:** copy `contrib/gnome-shell-extension/we-layerd@aromatic` into `~/.local/share/gnome-shell/extensions/`.
 
-```bash
-~/.local/share/gnome-shell/extensions/we-layerd@aromatic/
-```
+After installing, log out and back in, then enable **we-layerd** in GNOME Extensions (or run `gnome-extensions enable we-layerd@aromatic`).
 
-Then restart GNOME Shell or log out/in, and enable `we-layerd`.
+## What It Does
 
-This extension exposes the D-Bus name `io.github.weLayerd.Gnome` and keeps the
-matched Wallpaper Engine XWayland window pinned to the desktop bottom layer.
+The extension exposes the D-Bus service `io.github.weLayerd.Gnome` to:
+
+- Pin each per-monitor `we-layerd` renderer window to the desktop background layer (and survive "Show Desktop").
+- Report window states (`GetWindowStatesV2`, with `GetWindowStates` fallback) so `we-layerd` can apply fullscreen, maximized, focused, and per-app pause/mute rules on GNOME.

@@ -1,100 +1,81 @@
 # Architecture
 
-## Runtime path
+## Table of Contents
 
-```text
-Wayland output discovery (`wl_output.name`)
--> layer-shell orchestrator
--> one isolated output worker / Wayland connection per applicable output
--> renderer dynamic library + renderer session
--> renderer tick / acquire
--> frame-callback paced present
--> in-flight buffer backpressure
--> acquire dmabuf/shm frame
--> output-bound Wayland layer-shell surface
--> pointer input forwarding
--> per-output status / playlist state
-```
+- [Workspace Layout](#workspace-layout)
+- [Multi-Backend Runtime](#multi-backend-runtime)
+  - [Wayland Layer-Shell (`src/backend/layer_shell/`)](#wayland-layer-shell-srcbackendlayer_shell)
+  - [GNOME Backend (`src/backend/gnome/`)](#gnome-backend-srcbackendgnome)
+  - [macOS Backend (`src/backend/macos/`)](#macos-backend-srcbackendmacos)
+- [Shared Runtime Subsystems (`src/runtime/` & `src/hooks.rs`)](#shared-runtime-subsystems-srcruntime--srchooksrs)
+- [Renderer Source of Truth](#renderer-source-of-truth)
 
-`we-layerd` no longer launches Wallpaper Engine through Wine and no longer captures X11 windows.
-
-## Workspace layout
+## Workspace Layout
 
 - `we-layerd` (root crate)
-  - daemon entrypoint
-  - config loading
-  - IPC control server
-  - Wayland renderer runtime
-  - build integration for the renderer submodule
-
-- `crates/we-renderer-sys`
-  - raw ABI mapping for `wallpaper/abi/WeRenderer.h`
-  - dynamic symbol loading
-
-- `crates/we-renderer`
-  - safe Rust wrapper for renderer sessions
-  - frame ownership and fd duplication
-  - input event encoding
-
+  - Daemon entrypoint (`src/main.rs`, `src/app.rs`, `src/cli.rs`)
+  - Configuration loader (`src/config.rs`) and IPC control server (`src/ipc.rs`)
+  - Platform presentation backends (`src/backend/{layer_shell,gnome,macos,wayland_common}`)
+  - Runtime policy, automation, playlist, media, audio, and hook subsystems (`src/runtime/`, `src/hooks.rs`)
+  - Build integration for the `wallpaper-engine-renderer` C++ submodule
 - `crates/we-core`
-  - shared config model
-  - Steam/workshop discovery
-  - wallpaper metadata scanning
-
+  - Shared TOML config model, Steam/Workshop path discovery, wallpaper metadata scanning, and palette helpers
+- `crates/we-renderer-sys`
+  - Raw C ABI bindings for `wallpaper/abi/WeRenderer.h` and dynamic symbol loading
+- `crates/we-renderer`
+  - Safe Rust wrapper for renderer sessions, frame ownership / fd duplication, and input event encoding
+- `crates/we-workshop`
+  - Steam UGC API integration (`libsteam_api.so`) and `we-workshop-helper` binary for in-GUI Workshop browsing, subscription, and downloads
 - `apps/we-gui`
-  - workshop browser
-  - renderer-native config generation
-  - daemon lifecycle and tray controls
+  - Iced desktop GUI (Adwaita styling): wallpaper library, Steam Workshop browser, playlists, multi-output profiles, Smart Scenes automation editor, Diagnostics panel, tray controls, and login autostart (`systemd --user` / macOS `LaunchAgents`)
+- `xtask`
+  - Source-build install/uninstall automation (`cargo xtask install` / `uninstall`)
 
-## Wayland runtime
+## Multi-Backend Runtime
 
-The active runtime is centered in:
+`we-layerd` runs wallpapers natively without Wine or X11 window capture. Backend selection defaults to `auto` and dispatches to one of three native backends:
 
-- `src/backend/layer_shell/orchestrator.rs`
-- `src/backend/layer_shell/event_loop.rs`
-- `src/backend/layer_shell/state.rs`
-- `src/backend/layer_shell/surface.rs`
-- `src/backend/layer_shell/presenter.rs`
-- `src/backend/wayland_common/`
-- `src/runtime/status.rs`
+### Wayland Layer-Shell (`src/backend/layer_shell/`)
 
-Current behavior:
+```text
+Wayland output discovery (wl_output.name v4)
+-> layer-shell orchestrator
+-> isolated output worker(s) (independent, clone, or span mode)
+-> renderer dynamic library + renderer session
+-> frame-callback paced present with bounded in-flight buffers
+-> DMA-BUF (linux-dmabuf v4 surface feedback / v3 fallback) or SHM present
+-> optional fade transition & pointer input forwarding (direct or background_proxy)
+-> live per-output status, playlist cursor, and single audio owner
+```
 
-- stable output identity from `wl_output.name` (protocol version 4)
-- one independent renderer session and layer-shell surface per active output worker
-- independent worker lifecycle, playlist cursor/timer, presentation state, and error status
-- hotplug reconciliation that starts/stops only affected workers
-- output-local reconfiguration/failure isolation instead of tearing down unrelated displays
-- one presenter path that supports DMA-BUF and SHM
-- presentation paced by `wl_surface.frame` callbacks
-- acquire throttled by an in-flight buffer cap
-- pointer input forwarding when `general.interactive = true`; opt-in `background_proxy` uses a separate transparent Background input surface within the same output worker and renderer session
-- live per-output runtime status exported through `we-layerd ctl status`
-- linux-dmabuf v4 surface feedback, with v3 global modifier fallback
-- exact `(fourcc, modifier)` capability forwarding to the renderer before output binding
-- dynamic renderer output renegotiation when v4 surface feedback changes
+- Output hotplug reconciliation starts or stops only affected workers without tearing down healthy displays.
+- Exact `(fourcc, modifier)` pairs are negotiated dynamically against `wallpaper-engine-renderer`, with automatic SHM fallback on hybrid/PRIME setups.
 
-Current non-goals:
+### GNOME Backend (`src/backend/gnome/`)
 
-- no independent GPU-device selection in `we-layerd`; the renderer performs export capability intersection
-- no scanout-device preference policy beyond the compositor-provided tranche ordering
+- Uses the bundled `we-layerd@aromatic` GNOME Shell extension (GNOME Shell 45–51) over D-Bus (`io.github.weLayerd.Gnome`).
+- Runs one native renderer window per monitor, maintains a single audio owner across displays, paces occluded windows, and drives window pause/mute rules through the extension's `GetWindowStatesV2` bridge.
 
-## Renderer source of truth
+### macOS Backend (`src/backend/macos/`)
 
-Layer-shell behavior is intentionally aligned with:
+- Targets Apple Silicon (`macOS 13.0+`) via Objective-C++ / Cocoa bridges (`bridge.mm`, `audio_macos.mm`).
+- Renders Scene wallpapers through Vulkan / MoltenVK on Metal (with CoreText text layout and AVFoundation video textures), Video wallpapers via native `AVFoundation`, and Web wallpapers via native `WKWebView`.
+- Captures desktop audio spectrum via **CoreAudio Process Tap** and honors per-display wallpapers, playlists, and user properties.
+
+## Shared Runtime Subsystems (`src/runtime/` & `src/hooks.rs`)
+
+- `playlist.rs` — daemon-owned named playlists (`sequential`, `repeat`, `shuffle`, `manual`) with persistent per-output cursors.
+- `rules.rs` — per-output window rules (`focused`, `maximized`, `fullscreen`) and ordered per-app overrides (`[[rules.apps]]`), kept strictly separate from manual pause.
+- `scenes.rs` — ordered Smart Scene evaluation (clock time, solar sunrise/sunset, weekdays, power state, system light/dark appearance, connected outputs).
+- `power.rs`, `session.rs`, `appearance.rs` — battery level/charging state, screen lock/idle pause, and light/dark appearance observers.
+- `media.rs`, `audio.rs` — MPRIS metadata collector (Linux) and 64-bin stereo audio spectrum capture (PipeWire/PulseAudio on Linux; CoreAudio Process Tap on macOS).
+- `status.rs` — structured live runtime snapshot served via `we-layerd ctl status` and consumed by `we-gui`'s Diagnostics panel.
+- `hooks.rs` — asynchronous `wallpaper_applied` and `profile_switched` command hooks with optional preview color palette extraction.
+
+## Renderer Source of Truth
+
+Wayland layer-shell presentation is aligned with:
 
 ```text
 third_party/wallpaper-engine-renderer/standalone_layer_view/layerwallpaper.cpp
-```
-
-The key reference flow is:
-
-```text
-onRegistryGlobal
--> initWayland
--> onLayerSurfaceConfigure
--> createBufferForFrame
--> attach frame callback
--> presentFrame
--> main loop
 ```

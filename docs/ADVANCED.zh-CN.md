@@ -1,67 +1,108 @@
-# 高级主题
+# 命令行、守护进程与自启动
 
-## IPC 与单实例
+本文档介绍 `we-layerd` 的命令行控制、IPC 通信机制以及 Linux / macOS 开机自启动配置。
 
-- Linux 下控制 IPC 默认使用抽象 Unix socket 名称（`we-layerd.control.<uid>`）。
-- 同时保留文件 socket 回退逻辑以兼容更多环境。
-- 守护进程启动时会获取单实例锁；同一用户重复启动会返回 `already running`。
+## 目录
 
-## 登录时自动启动
+- [IPC 通信与单实例锁](#ipc-通信与单实例锁)
+- [开机自启动（Linux 与 macOS）](#开机自启动linux-与-macos)
+- [CLI 命令参考](#cli-命令参考)
+  - [启动与热更新配置](#启动与热更新配置)
+  - [播放与运行时控制（`ctl`）](#播放与运行时控制ctl)
+  - [播放列表与多屏方案](#播放列表与多屏方案)
+  - [诊断与信息查看](#诊断与信息查看)
 
-原生软件包会安装 systemd 用户服务 `we-layerd.service`。要让它在后续图形会话登录时
-自动启动，可以执行：
+## IPC 通信与单实例锁
+
+- **Linux**：控制 IPC 默认使用抽象 Unix 套接字（`we-layerd.control.<uid>`），并保留 `$XDG_RUNTIME_DIR`（或 `/tmp/we-layerd-control.sock`）文件路径回退。
+- **macOS**：控制 IPC 使用用户运行时/临时目录下的 Unix 域套接字。
+- 守护进程启动时会获取单实例锁；同一用户下重复启动会返回 `already running` 错误。
+
+## 开机自启动（Linux 与 macOS）
+
+### Linux（`systemd --user`）
+
+原生安装包会安装 `we-layerd.service` 用户服务。可通过以下命令启用并立即启动：
 
 ```bash
-systemctl --user enable we-layerd.service
+systemctl --user enable --now we-layerd.service
 ```
 
-如果当前没有 daemon 正在运行，并且希望本次会话立即启动，再执行
-`systemctl --user start we-layerd.service`。
+服务会读取 `~/.config/we-layerd/config.toml`，自动恢复上次在 `we-gui` 中保存的壁纸、播放列表和多屏绑定。你也可以直接在 `we-gui` 的 **设置 → 行为 → 登录时启动壁纸** 中切换（AppImage 与本地编译会在 `~/.config/systemd/user/` 下生成对应 unit）。
 
-服务会读取 `~/.config/we-layerd/config.toml`，因此 `we-gui` 最近保存的壁纸与输出绑定会在
-下一次图形会话登录时自动恢复。GUI 中的 **设置 → 行为 → 登录时自动启动壁纸** 管理同一个
-enable/disable 状态。AppImage 或本地二进制没有随包 unit 时，启用该设置会在
-`~/.config/systemd/user/` 下生成当前启动器对应的用户 unit。
+关闭 `we-gui` 窗口不会停止由 systemd 或外部启动的守护进程。
 
-关闭 `we-gui` 不会停止已经由 systemd 或其他外部 owner 启动的守护进程；只有 GUI 自己
-直接拉起的 fallback 子进程会随 GUI 回收。显式的 **停止** 操作仍会停止当前守护进程，
-不区分 owner。
+### macOS（`LaunchAgents`）
 
-## 运行时控制
+在 `we-gui` 中切换 **设置 → 行为 → 登录时启动壁纸**，即可自动管理 `~/Library/LaunchAgents/` 下的原生启动项：
 
-控制运行中的守护进程：
+- `io.github.aromatic05.we-layerd.plist`（守护进程）
+- `io.github.aromatic05.we-gui.plist`（图形界面，按需启用）
+
+## CLI 命令参考
+
+### 启动与热更新配置
+
 ```bash
-we-layerd ctl stop
-we-layerd ctl pause
-we-layerd ctl resume
-we-layerd ctl reload
-we-layerd ctl status
+# 在前台启动守护进程
+we-layerd run --config ~/.config/we-layerd/config.toml
+
+# 使用更新后的配置重新配置正在运行的守护进程
+we-layerd switch --config ~/.config/we-layerd/config.toml
+
+# 仅热重载 [scenes] 与 [adaptive]，不中断当前播放与播放列表进度
+we-layerd reload-scenes --config ~/.config/we-layerd/config.toml
 ```
 
-守护进程管理的播放列表在 `we-gui` 关闭后仍会继续推进：
+### 播放与运行时控制（`ctl`）
+
+```bash
+we-layerd ctl status   # 查看守护进程、各屏幕、集成模块与智能场景实时状态
+we-layerd ctl pause    # 暂停播放（手动暂停不会被窗口规则解除）
+we-layerd ctl resume   # 恢复播放
+we-layerd ctl mute     # 实时全局静音（持久化到 <config>.runtime-mute）
+we-layerd ctl unmute   # 实时取消静音
+we-layerd ctl reload   # 重新加载当前配置
+we-layerd ctl stop     # 停止正在运行的守护进程
+```
+
+### 播放列表与多屏方案
+
+控制守护进程托管的播放列表，可用 `--output <输出名>` 定向控制单块屏幕：
 
 ```bash
 we-layerd playlist play "Daily"
 we-layerd playlist next
 we-layerd playlist previous
 we-layerd playlist stop
-```
 
-layer-shell 下可以用 `--output` 只控制指定输出自己的播放列表运行时：
-
-```bash
+# 在多屏环境下仅控制指定显示器
 we-layerd playlist play "Daily" --output DP-1
 we-layerd playlist next --output DP-1
 we-layerd playlist previous --output DP-1
 we-layerd playlist stop --output DP-1
 ```
 
-全局播放列表与按输出绑定的播放列表（按稳定的 `wl_output.name` 区分）均会在守护进程重启后恢复上次的播放位置，恢复后的条目重新开始计时。
+`playlist stop` 会停止自动轮播并保留当前正在播放的壁纸。守护进程重启后会自动恢复各屏幕的播放位置。
 
-其他命令：
+应用已保存的多屏方案（Profile）：
+
 ```bash
-we-layerd doctor
-we-layerd print-config --config ~/.config/we-layerd/config.toml
+we-layerd profile apply "Work"
 ```
 
-具体配置块见 [CONFIGURATION.zh-CN.md](./CONFIGURATION.zh-CN.md)；当前主路径已经是 renderer-native 配置。
+### 诊断与信息查看
+
+```bash
+# 运行环境、合成器、渲染器与配置自检
+we-layerd doctor --config ~/.config/we-layerd/config.toml
+
+# 以 TOML 输出最终生效的合并配置
+we-layerd print-config --config ~/.config/we-layerd/config.toml
+
+# 以 JSON 列出检测到的显示器名称（加 --geometry 同时输出旋转后的逻辑尺寸）
+we-layerd outputs
+we-layerd outputs --geometry
+```
+
+完整的 `config.toml` 字段说明见 [CONFIGURATION.zh-CN.md](./CONFIGURATION.zh-CN.md)。
