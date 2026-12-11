@@ -1,120 +1,113 @@
-# 构建与打包
+# 构建与安装指南
 
-本文说明如何从源码安装 `we-layerd`，以及如何生成对应的原生发行版软件包。
+本文档涵盖 Linux 与 macOS 下的发行版原生打包、独立安装包构建以及源码编译步骤。
 
-## Arch Linux 源码构建
+> **想直接下载预编译包？** Fedora `.rpm`、Ubuntu `.deb` 与 Linux x86_64 AppImage 可直接从 [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) 获取，无需手动编译。
 
-安装项目本体与渲染器依赖：
+## 目录
+
+- [获取源码](#获取源码)
+- [Arch Linux（推荐 PKGBUILD）](#arch-linux推荐-pkgbuild)
+  - [使用 `makepkg` 打包并安装（推荐）](#使用-makepkg-打包并安装推荐)
+  - [手动源码编译（开发者）](#手动源码编译开发者)
+- [Fedora 44 与 45](#fedora-44-与-45)
+  - [构建并安装 RPM 包（推荐）](#构建并安装-rpm-包推荐)
+  - [手动源码编译](#手动源码编译)
+- [Ubuntu 24.04 与 26.04 LTS](#ubuntu-2404-与-2604-lts)
+  - [构建并安装 DEB 包（推荐）](#构建并安装-deb-包推荐)
+  - [手动源码编译（Ubuntu 26.04 / 24.04）](#手动源码编译ubuntu-2604--2404)
+- [Nix / NixOS](#nix--nixos)
+- [AppImage（便携版 Linux x86_64）](#appimage便携版-linux-x86_64)
+- [macOS（Apple Silicon）](#macosapple-silicon)
+- [安装文件清单](#安装文件清单)
+
+## 获取源码
+
+克隆仓库（包含 `wallpaper-engine-renderer` 子模块）并进入项目目录：
+
+```bash
+git clone --recurse-submodules https://github.com/Aromatic05/we-layerd.git
+cd we-layerd
+```
+
+如果你之前克隆时没有加 `--recurse-submodules`，请在仓库目录内补齐子模块：
+
+```bash
+cd we-layerd
+git submodule update --init --recursive
+```
+
+如无特别说明，下文命令均默认在 `we-layerd` 仓库根目录执行。
+
+## Arch Linux（推荐 PKGBUILD）
+
+### 使用 `makepkg` 打包并安装（推荐）
+
+在 Arch Linux 及衍生发行版上，**推荐使用仓库内置的 `PKGBUILD` 打包并通过 `pacman` 安装**。这种方式会自动安装并统一管理所有文件（`we-layerd`、`we-gui`、`we-workshop-helper`、systemd 用户服务、桌面图标和 GNOME 扩展），后续升级或卸载都很干净。
+
+> 运行 `makepkg` 前请确保已安装 `base-devel`、`git`，且可以安装 `cef`（来自 AUR 或 archlinuxcn 等社区源）。
+
+```bash
+git clone https://github.com/Aromatic05/we-layerd.git
+cd we-layerd/package/archlinux
+makepkg -si
+```
+
+如需卸载：
+
+```bash
+sudo pacman -Rns we-layerd-git
+```
+
+### 手动源码编译（开发者）
+
+安装构建与运行依赖：
 
 ```bash
 sudo pacman -S --needed \
   rustup gcc cmake pkgconf git \
   wayland wayland-protocols libxkbcommon \
   gtk3 xdotool \
-  vulkan-headers vulkan-icd-loader mesa libglvnd \
+  vulkan-headers vulkan-icd-loader mesa libglvnd libdrm libva \
   gstreamer gst-libav gst-plugins-base-libs gst-plugins-bad-libs gst-plugins-good \
   lz4 pango fontconfig freetype2 \
   directx-shader-compiler cef
 ```
 
-初始化渲染器 submodule，并构建完整 workspace：
+编译并安装到 `~/.local`（默认前缀）：
 
 ```bash
+cd we-layerd
 git submodule update --init --recursive
 cargo build --locked --workspace --release
-```
-
-源码构建默认使用 `~/.local` 作为安装前缀，可以直接安装：
-
-```bash
 cargo xtask install
 ```
 
-如需安装到系统目录，应在构建时记录 `/usr` 前缀，并使用相同路径安装：
+如需系统级安装到 `/usr`：
 
 ```bash
 WE_LAYERD_INSTALL_PREFIX=/usr cargo build --locked --workspace --release
 sudo cargo xtask install --prefix /usr
 ```
 
-使用相同的安装前缀即可卸载 `xtask` 安装的文件：
+卸载 `xtask` 安装的文件：
 
 ```bash
 cargo xtask uninstall
+# 或卸载 /usr 安装：
 sudo cargo xtask uninstall --prefix /usr
 ```
 
-卸载命令只移除 `cargo xtask install` 安装的两个可执行文件、渲染器动态库、CEF helper 和 GNOME 扩展，不会删除用户配置或渲染器缓存。
+## Fedora 44 与 45
 
-发行版打包可以通过 `DESTDIR` 暂存安装结果：
+### 构建并安装 RPM 包（推荐）
 
-```bash
-DESTDIR="$pkgdir" cargo xtask install --prefix /usr
-```
-
-构建脚本会启用网页壁纸后端。`directx-shader-compiler` 用于满足渲染器的 DXC 探测，`cef` 则提供网页壁纸所需的 Chromium 运行时。
-
-## Nix / NixOS
-
-仓库根目录的 flake 提供 x86_64 Linux 软件包和开发环境：
-
-```bash
-nix build
-nix develop
-```
-
-flake 会把 renderer 及其源码 submodule 固定为 flake inputs。Nix 包会单独构建该 renderer，使用 nixpkgs 提供的 CEF 和 DXC，再通过现有 prebuilt renderer 接口把产物交给 Rust 构建。最终生成的 wrapper 还会设置网页壁纸运行时需要的 CEF 资源路径和 GStreamer 插件路径。
-
-NixOS 配置可以直接导入仓库导出的 module：
-
-```nix
-{
-  inputs.we-layerd.url = "github:Aromatic05/we-layerd";
-
-  outputs = { nixpkgs, we-layerd, ... }: {
-    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";
-      modules = [
-        we-layerd.nixosModules.default
-        { services.we-layerd.enable = true; }
-      ];
-    };
-  };
-}
-```
-
-`we-cef-helper` 当前只支持 Linux x86_64，因此 flake 目前只暴露 `x86_64-linux`。
-
-## 支持范围
-
-当前打包配置以以下发行版为基准：
-
-- Fedora 44 和 Fedora 45，x86_64
-- Ubuntu 26.04 LTS，amd64
-
-Ubuntu 24.04 的系统 Rust 版本为 1.75，而当前锁定依赖需要 Rust 1.88 或更新版本。Ubuntu 24.04 可以使用 rustup 安装新工具链进行普通源码构建，但仓库中的 DEB 打包配置以 Ubuntu 26.04 为目标，因为它能直接使用发行版提供的 Rust 工具链。
-
-`we-cef-helper` 当前只支持 Linux x86_64，因此 RPM 和 DEB 也只生成 x86_64/amd64 包。
-
-## 依赖组成
-
-项目同时包含 Rust、C++、Wayland、Vulkan、GStreamer、GTK 3、CEF 和 DXC 组件。
-
-其中有两个需要特别说明的依赖：
-
-- **CEF**：Web 壁纸后端由构建脚本强制启用。Fedora 提供 `cef` 和 `cef-devel`，RPM 使用系统 CEF。Ubuntu 26.04 没有可用的 CEF 开发包，DEB 构建脚本会下载固定版本的官方 CEF minimal binary distribution，并把运行时放入 `/usr/lib/cef`。
-- **DXC**：当前着色器路径只使用 DirectX Shader Compiler。Fedora 和 Ubuntu 的基础仓库都没有对应开发包，因此两套打包脚本都会下载固定版本的 Microsoft DXC Linux 发行包，并把运行时放入 `/usr/lib/we-layerd/dxc`。
-
-CEF 和 DXC 的版本、下载地址及 SHA-256 位于 `package/common/versions.env`。所有下载都会先校验哈希。
-
-## Fedora 44 和 Fedora 45
-
-### 安装源码构建依赖
+安装编译与 RPM 打包依赖：
 
 ```bash
 sudo dnf install \
   gcc-c++ cmake pkgconf-pkg-config git curl ca-certificates \
-  rust cargo \
+  rust cargo rpm-build rpmdevtools \
   wayland-devel wayland-protocols-devel libxkbcommon-devel \
   gtk3-devel \
   lz4-devel pango-devel fontconfig-devel freetype-devel \
@@ -125,9 +118,22 @@ sudo dnf install \
   cef cef-devel libxdo-devel xdotool patchelf
 ```
 
-普通源码构建还需要准备 DXC：
+在仓库根目录执行打包并安装：
 
 ```bash
+cd we-layerd
+package/fedora/build.sh
+sudo dnf install package/fedora/out/RPMS/x86_64/we-layerd-*.rpm
+```
+
+产物位于 `package/fedora/out/RPMS/x86_64/` 和 `package/fedora/out/SRPMS/`。RPM 包直接使用 Fedora 系统 CEF，并将固定版本的 DXC 打包到 `/usr/lib/we-layerd/dxc`。
+
+### 手动源码编译
+
+安装上述依赖后，拉取 DXC 并编译：
+
+```bash
+cd we-layerd
 package/common/fetch-dependencies.sh dxc
 source package/common/versions.env
 
@@ -142,65 +148,57 @@ git submodule update --init --recursive
 cargo build --locked --workspace --release
 ```
 
-### 安装 RPM 构建工具
+固定依赖版本、下载地址与 SHA-256 校验值均定义在 `package/common/versions.env`。
 
-```bash
-sudo dnf install rpm-build rpmdevtools
-```
+## Ubuntu 24.04 与 26.04 LTS
 
-### 构建 RPM
+### 构建并安装 DEB 包（推荐）
 
-在仓库根目录运行：
-
-```bash
-package/fedora/build.sh
-```
-
-输出目录：
-
-```text
-package/fedora/out/RPMS/x86_64/
-package/fedora/out/SRPMS/
-```
-
-安装生成的包：
-
-```bash
-sudo dnf install package/fedora/out/RPMS/x86_64/we-layerd-*.rpm
-```
-
-RPM 使用 Fedora 的系统 CEF（vendored 渲染器已原生兼容 Fedora 通过 `FindCEF.cmake` 提供的 `/usr/lib64/cef` 和 `/usr/src/cef-*` 布局），并把固定版本 DXC 随包安装。
-
-## Ubuntu 26.04 LTS
-
-### 安装源码构建依赖
+安装编译与 DEB 打包依赖：
 
 ```bash
 sudo apt update
 sudo apt install \
   build-essential cmake pkg-config git curl ca-certificates \
-  rustc cargo \
+  debhelper devscripts dpkg-dev fakeroot patchelf \
   libwayland-dev wayland-protocols libxkbcommon-dev \
   libgtk-3-dev \
   liblz4-dev libpango1.0-dev libfontconfig1-dev libfreetype-dev \
-  libvulkan-dev libgl-dev \
-  libdrm-dev libva-dev \
+  libvulkan-dev libgl-dev libdrm-dev libva-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libgstreamer-plugins-bad1.0-dev \
-  libxdo-dev xdotool patchelf
+  libxdo-dev xdotool
 ```
 
-普通源码构建需要准备 CEF 和 DXC：
+- **Ubuntu 26.04 LTS**：执行 `sudo apt install rustc cargo`
+- **Ubuntu 24.04 LTS**：需要通过 `rustup` 安装新版 Rust：
+  ```bash
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  rustup default stable
+  ```
+
+在仓库根目录执行打包并安装：
 
 ```bash
+cd we-layerd
+package/ubuntu/build.sh
+sudo apt install ./package/ubuntu/out/we-layerd_*.deb
+```
+
+DEB 包内置固定版本的 CEF（`/usr/lib/cef`）与 DXC（`/usr/lib/we-layerd/dxc`），并使用干净的 `$ORIGIN` 运行时搜索路径。
+
+### 手动源码编译（Ubuntu 26.04 / 24.04）
+
+安装好上述依赖与 Rust 工具链后执行：
+
+```bash
+cd we-layerd
 package/common/fetch-dependencies.sh all
 source package/common/versions.env
 
 mkdir -p .deps/cef .deps/dxc
-tar -xjf "${WE_LAYERD_DOWNLOAD_CACHE}/${CEF_ARCHIVE}" \
-  -C .deps/cef --strip-components=1
-tar -xzf "${WE_LAYERD_DOWNLOAD_CACHE}/${DXC_ARCHIVE}" \
-  -C .deps/dxc
+tar -xjf "${WE_LAYERD_DOWNLOAD_CACHE}/${CEF_ARCHIVE}" -C .deps/cef --strip-components=1
+tar -xzf "${WE_LAYERD_DOWNLOAD_CACHE}/${DXC_ARCHIVE}" -C .deps/dxc
 
 export CEF_ROOT="$PWD/.deps/cef"
 export CMAKE_PREFIX_PATH="$PWD/.deps/dxc"
@@ -211,82 +209,43 @@ git submodule update --init --recursive
 cargo build --locked --workspace --release
 ```
 
-### 安装 DEB 构建工具
+## Nix / NixOS
+
+仓库提供完整的 Nix Flake（`flake.nix`），包含软件包、开发环境与 NixOS 模块。
+
+构建或进入开发环境：
 
 ```bash
-sudo apt install \
-  debhelper devscripts dpkg-dev fakeroot patchelf
+cd we-layerd
+nix build
+nix develop
 ```
 
-### 构建 DEB
+在 NixOS Flake 配置中启用：
 
-在仓库根目录运行：
+```nix
+{
+  inputs.we-layerd.url = "github:Aromatic05/we-layerd";
 
-```bash
-package/ubuntu/build.sh
+  outputs = { nixpkgs, we-layerd, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        we-layerd.nixosModules.default
+        {
+          services.we-layerd.enable = true;
+        }
+      ];
+    };
+  };
+}
 ```
 
-输出目录：
+## AppImage（便携版 Linux x86_64）
 
-```text
-package/ubuntu/out/we-layerd_*.deb
-```
+建议在 Ubuntu 24.04（或较旧 glibc 基线）上构建，以保证产物可在更多发行版上运行。
 
-安装生成的包：
-
-```bash
-sudo apt install ./package/ubuntu/out/we-layerd_*.deb
-```
-
-DEB 会把 CEF 和 DXC 私有运行时放在项目自己的目录中，并为以下文件写入相对 RUNPATH：
-
-```text
-/usr/lib/libwallpaper-engine-renderer.so -> $ORIGIN/we-layerd/dxc
-/usr/lib/we-cef-helper                  -> $ORIGIN/cef
-```
-
-这样生成的包不依赖构建机上的临时目录。
-
-## Ubuntu 24.04 源码构建
-
-Ubuntu 24.04 可以安装系统原生 C/C++ 依赖，但 Rust 必须通过 rustup 升级：
-
-```bash
-sudo apt install curl build-essential cmake pkg-config git \
-  libwayland-dev wayland-protocols libxkbcommon-dev libgtk-3-dev \
-  liblz4-dev libpango1.0-dev libfontconfig1-dev libfreetype-dev \
-  libvulkan-dev libgl-dev libdrm-dev libva-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-  libgstreamer-plugins-bad1.0-dev libxdo-dev xdotool patchelf
-
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustup toolchain install stable
-rustup default stable
-```
-
-随后按照 Ubuntu 26.04 的 CEF/DXC 准备步骤构建即可。仓库不提供面向 Ubuntu 24.04 原生工具链的 DEB 构建保证。
-
-## 包内容
-
-两套包均安装：
-
-```text
-/usr/bin/we-layerd
-/usr/bin/we-gui
-/usr/lib/libwallpaper-engine-renderer.so
-/usr/lib/we-cef-helper
-/usr/share/applications/we-gui.desktop
-/usr/share/icons/hicolor/scalable/apps/we-gui.svg
-/usr/share/gnome-shell/extensions/we-layerd@aromatic/
-```
-
-Ubuntu 包额外包含 `/usr/lib/cef`，两套包都包含 `/usr/lib/we-layerd/dxc`。
-
-## AppImage
-
-AppImage 当前只生成 x86_64 包，建议在 Ubuntu 24.04 或其他较老的受支持基线上构建。虽然包内不会携带 glibc，但如果在更新的发行版上编译，生成的二进制仍会提高宿主机所需的最低 glibc 版本。
-
-安装前文列出的 Ubuntu 24.04 源码依赖和 rustup 工具链，并补充 AppImage 会携带的 GStreamer 运行插件：
+安装 Ubuntu 24.04 编译依赖、通过 `rustup` 安装最新版 Rust，再补齐 GStreamer 运行时插件：
 
 ```bash
 sudo apt install \
@@ -296,18 +255,81 @@ sudo apt install \
   gstreamer1.0-plugins-bad
 ```
 
-在仓库根目录运行：
+在仓库根目录执行：
 
 ```bash
+cd we-layerd
 package/appimage/build.sh
 ```
 
-输出位于：
+产物输出到 `package/appimage/out/we-layerd-<version>-x86_64.AppImage`。
 
-```text
-package/appimage/out/we-layerd-<version>-x86_64.AppImage
+常用启动参数：
+
+```bash
+# 启动图形界面
+./we-layerd-*.AppImage
+
+# 调用守护进程 CLI
+./we-layerd-*.AppImage --cli doctor
+
+# 为当前用户安装随包的 GNOME Shell 扩展
+./we-layerd-*.AppImage --install-gnome-extension
 ```
 
-AppImage 默认启动 `we-gui`。使用 `--cli` 可以进入 `we-layerd` 命令行；使用 `--install-gnome-extension` 可以把随包携带的 GNOME 扩展复制到当前用户的扩展目录。
+AppImage 有意排除宿主机 glibc、动态加载器和 OpenGL/Vulkan/VA-API 驱动，以便原生渲染器直接使用宿主机图形栈。
 
-构建脚本会明确排除 glibc、ELF 动态加载器以及宿主 OpenGL/Vulkan/VA-API 驱动栈，并分别检查 AppDir 和最终 AppImage 的解包内容。只要发现 `libc.so`、`libpthread.so`、`libdl.so`、`librt.so`、`libm.so`、`ld-linux` 或其他相关 glibc 文件，构建立即失败。CEF 自带的 EGL/GLES/SwiftShader 文件仍保留在 `usr/lib/cef`；原生 renderer 继续使用宿主机图形栈。
+## macOS（Apple Silicon）
+
+需要 **Apple Silicon 芯片**与 **macOS 13.0 及以上系统**。
+
+### 前置依赖
+
+1. 安装 Xcode 命令行工具：
+   ```bash
+   xcode-select --install
+   ```
+2. 通过 Homebrew 安装 CMake 与 `lz4`，并安装 Rust（`rustup`）：
+   ```bash
+   brew install cmake lz4
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   ```
+3. 安装 **LunarG Vulkan SDK for macOS**（提供 `libvulkan.1.dylib`、`libMoltenVK.dylib`、`libdxcompiler.dylib`），并放在 `.deps/vulkan-sdk/macOS/`（或通过 `VULKAN_SDK_LIB` 指向其 `lib` 目录）。
+
+### 构建并打包 `.app` / `.dmg`
+
+1. 克隆仓库并进入目录：
+   ```bash
+   git clone --recurse-submodules https://github.com/Aromatic05/we-layerd.git
+   cd we-layerd
+   ```
+2. 配置并编译渲染器到 `target/macos-renderer-build`：
+   ```bash
+   cmake -S third_party/wallpaper-engine-renderer -B target/macos-renderer-build \
+     -DCMAKE_BUILD_TYPE=Release
+   cmake --build target/macos-renderer-build --target wallpaper-engine-renderer --parallel "$(sysctl -n hw.ncpu)"
+   ```
+3. 编译 `we-layerd` 与 `we-gui`，并打包独立 **WE Layerd.app**（加 `--dmg` 同时生成 `.dmg`）：
+   ```bash
+   package/macos/build.sh --release --dmg
+   ```
+
+产物位于 `package/macos/out/WE Layerd.app`（及 `.dmg`）。打包结果内置 `we-gui`、`we-layerd`、`libwallpaper-engine-renderer.dylib`、Vulkan、MoltenVK、DXC 与 `lz4`，无外部运行时依赖。
+
+## 安装文件清单
+
+Linux 原生包（Arch、Fedora、Ubuntu）安装的核心路径如下：
+
+```text
+/usr/bin/we-layerd
+/usr/bin/we-gui
+/usr/bin/we-workshop-helper
+/usr/lib/libwallpaper-engine-renderer.so
+/usr/lib/we-cef-helper
+/usr/lib/systemd/user/we-layerd.service
+/usr/share/applications/we-gui.desktop
+/usr/share/icons/hicolor/scalable/apps/we-gui.svg
+/usr/share/gnome-shell/extensions/we-layerd@aromatic/
+```
+
+其中 Fedora 额外包含 `/usr/lib/we-layerd/dxc`，Ubuntu 额外包含 `/usr/lib/we-layerd/dxc` 与 `/usr/lib/cef`。
