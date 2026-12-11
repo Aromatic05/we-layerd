@@ -8,3 +8,4 @@ package/macos/out/
 
 # Local machine notes
 LOCAL_NOTES.md
+.DS_Store
