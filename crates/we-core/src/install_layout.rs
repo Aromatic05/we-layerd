@@ -30,6 +30,17 @@ pub fn renderer_library_candidates(configured_path: &str) -> Vec<PathBuf> {
 
     push_unique(&mut candidates, &mut seen, normalized_candidate(configured_path));
 
+    #[cfg(target_os = "macos")]
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(bin_dir) = current_exe.parent() {
+            push_unique(
+                &mut candidates,
+                &mut seen,
+                Some(bin_dir.join("../Frameworks").join(RENDERER_LIBRARY_NAME)),
+            );
+        }
+    }
+
     if let Some(home) = std::env::var_os("HOME") {
         push_unique(
             &mut candidates,
