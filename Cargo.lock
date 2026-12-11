@@ -5739,9 +5739,11 @@ dependencies = [
  "resvg 0.42.0",
  "rfd",
  "serde_json",
+ "tokio",
  "toml",
  "tray-icon",
  "we-core",
+ "we-workshop",
 ]
 
 [[package]]
@@ -5785,6 +5787,17 @@ version = "0.2.13"
 dependencies = [
  "libloading 0.8.9",
  "thiserror 2.0.19",
+]
+
+[[package]]
+name = "we-workshop"
+version = "0.2.12"
+dependencies = [
+ "anyhow",
+ "libloading 0.8.9",
+ "serde",
+ "serde_json",
+ "we-core",
 ]
 
 [[package]]

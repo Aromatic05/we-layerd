@@ -14,7 +14,8 @@ use crate::{
     domain::{
         i18n::{Language, Text},
         library_grid::{grid_window, GridWindow},
-        ui_state::{AnimatedPreview, Sidebar},
+        ui_state::{AnimatedPreview, MainView, Sidebar},
+        workshop::WorkshopMessage,
     },
 };
 
@@ -99,12 +100,17 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(2);
         if size.width >= 760.0 {
-            row![title.width(Fill), top_bar_buttons(language, active_sidebar)]
+            row![title.width(Fill), top_bar_buttons(language, active_sidebar, MainView::Library)]
                 .width(Fill)
                 .align_y(Vertical::Center)
                 .into()
         } else {
-            column![title, top_bar_buttons(language, active_sidebar).wrap().vertical_spacing(8)]
+            column![
+                title,
+                top_bar_buttons(language, active_sidebar, MainView::Library)
+                    .wrap()
+                    .vertical_spacing(8)
+            ]
                 .spacing(12)
                 .into()
         }
@@ -150,15 +156,31 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn top_bar_buttons(language: Language, active_sidebar: Option<Sidebar>) -> Row<'static, Message> {
+pub(crate) fn top_bar_buttons(
+    language: Language,
+    active_sidebar: Option<Sidebar>,
+    active_view: MainView,
+) -> Row<'static, Message> {
+    let workshop_active = active_view == MainView::Workshop;
     let playlists_active = active_sidebar == Some(Sidebar::Playlist);
     let profiles_active = active_sidebar == Some(Sidebar::Profile);
     let scenes_active = active_sidebar == Some(Sidebar::Scenes);
     let settings_active = active_sidebar == Some(Sidebar::Settings);
+    let refresh_msg = if workshop_active {
+        Message::Workshop(WorkshopMessage::Refresh)
+    } else {
+        Message::RefreshLibrary
+    };
     row![
         container(
+            button(text(format!("✦  {}", language.text(Text::Workshop))).size(16))
+                .on_press(Message::Workshop(WorkshopMessage::Open))
+                .style(move |theme, status| top_bar_nav_style(theme, status, workshop_active)),
+        )
+        .id("library.workshop"),
+        container(
             button(text(format!("↻  {}", language.text(Text::RefreshLibrary))).size(16))
-                .on_press(Message::RefreshLibrary)
+                .on_press(refresh_msg)
                 .style(|theme, status| top_bar_nav_style(theme, status, false)),
         )
         .id("library.refresh"),
@@ -411,14 +433,14 @@ fn image_card_button_style(_theme: &Theme, _status: button::Status) -> button::S
     }
 }
 
-fn library_style(_theme: &Theme) -> container::Style {
+pub(crate) fn library_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(colors().view_bg)),
         ..Default::default()
     }
 }
 
-fn search_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+pub(crate) fn search_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     let border = if matches!(status, text_input::Status::Focused { .. }) {
         colors().accent_bg
     } else {

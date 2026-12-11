@@ -9,6 +9,7 @@ members = [
     "crates/we-core",
     "crates/we-renderer-sys",
     "crates/we-renderer",
+    "crates/we-workshop",
     "apps/we-gui",
     "xtask",
 ]

@@ -98,6 +98,8 @@ rustPlatform.buildRustPackage {
     "we-layerd"
     "-p"
     "we-gui"
+    "-p"
+    "we-workshop"
   ];
 
   nativeBuildInputs = [
@@ -143,6 +145,7 @@ rustPlatform.buildRustPackage {
     cargoTarget=target/${stdenv.hostPlatform.rust.rustcTarget}/release
     install -Dm755 "$cargoTarget/we-layerd" $out/bin/we-layerd
     install -Dm755 "$cargoTarget/we-gui" $out/bin/we-gui
+    install -Dm755 "$cargoTarget/we-workshop-helper" $out/bin/we-workshop-helper
     cp -a ${renderer}/lib/. $out/lib/
     cp -a contrib/gnome-shell-extension/we-layerd@aromatic/. \
       $out/share/gnome-shell/extensions/we-layerd@aromatic/

@@ -30,13 +30,14 @@ override_dh_auto_build:
 	if [ -n "$(WE_LAYERD_PREBUILT_ROOT)" ]; then \
 		test -x "$(BUILD_BIN)/we-layerd"; \
 		test -x "$(BUILD_BIN)/we-gui"; \
+		test -x "$(BUILD_BIN)/we-workshop-helper"; \
 		test -f "$(BUILD_LIB)/libwallpaper-engine-renderer.so"; \
 		test -x "$(BUILD_LIB)/we-cef-helper"; \
 	else \
 		CEF_ROOT="$(CEF_ROOT)" \
 		CMAKE_PREFIX_PATH="$(DXC_ROOT)" \
 		PATH="$(DXC_ROOT)/bin:$$PATH" \
-		cargo build --frozen --offline --release -p we-layerd -p we-gui; \
+		cargo build --frozen --offline --release -p we-layerd -p we-gui -p we-workshop; \
 	fi
 
 override_dh_auto_test:
@@ -48,6 +49,8 @@ override_dh_auto_install:
 		$(PACKAGE_USR)/bin/we-layerd
 	install -Dm0755 "$(BUILD_BIN)/we-gui" \
 		$(PACKAGE_USR)/bin/we-gui
+	install -Dm0755 "$(BUILD_BIN)/we-workshop-helper" \
+		$(PACKAGE_USR)/bin/we-workshop-helper
 	install -Dm0755 "$(BUILD_LIB)/libwallpaper-engine-renderer.so" \
 		$(PRIVATE_LIB)/libwallpaper-engine-renderer.so
 	install -Dm0755 "$(BUILD_LIB)/we-cef-helper" \

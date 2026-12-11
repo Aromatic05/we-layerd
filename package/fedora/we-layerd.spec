@@ -67,7 +67,7 @@ export CARGO_NET_OFFLINE=true
 export CMAKE_PREFIX_PATH="%{_builddir}/%{name}-%{version}/.deps/dxc"
 export PATH="%{_builddir}/%{name}-%{version}/.deps/dxc/bin:${PATH}"
 export WE_LAYERD_INSTALL_PREFIX=/usr
-cargo build --frozen --offline --release -p we-layerd -p we-gui
+cargo build --frozen --offline --release -p we-layerd -p we-gui -p we-workshop
 
 %install
 rm -rf %{buildroot}
@@ -76,6 +76,8 @@ install -Dm0755 target/release/we-layerd \
   %{buildroot}%{_bindir}/we-layerd
 install -Dm0755 target/release/we-gui \
   %{buildroot}%{_bindir}/we-gui
+install -Dm0755 target/release/we-workshop-helper \
+  %{buildroot}%{_bindir}/we-workshop-helper
 install -Dm0755 target/we-renderer-upstream/install/lib/libwallpaper-engine-renderer.so \
   %{buildroot}%{_prefix}/lib/libwallpaper-engine-renderer.so
 install -Dm0755 target/we-renderer-upstream/install/lib/we-cef-helper \
@@ -125,6 +127,7 @@ readelf -d %{buildroot}%{_prefix}/lib/libwallpaper-engine-renderer.so \
 %files
 %{_bindir}/we-layerd
 %{_bindir}/we-gui
+%{_bindir}/we-workshop-helper
 %{_prefix}/lib/libwallpaper-engine-renderer.so
 %{_prefix}/lib/we-cef-helper
 %{_prefix}/lib/we-layerd/dxc/

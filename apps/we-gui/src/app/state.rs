@@ -20,7 +20,8 @@ use crate::{
         runtime_status::{NoticeLevel, RuntimeStatus, UiNotice},
         scene_editor::SceneEditor,
         settings::{ScaleModeOption, UiSettings},
-        ui_state::{AnimatedPreview, GifFrame, Pane, Sidebar},
+        ui_state::{AnimatedPreview, GifFrame, MainView, Pane, Sidebar},
+        workshop::{WorkshopMessage, WorkshopState},
     },
     platform::tray,
     services::runtime::{DaemonStatus, DoctorEntry},
@@ -107,6 +108,8 @@ pub(crate) struct App {
     pub playlist_migration_completed: bool,
     pub live_update_in_flight: bool,
     pub live_update_dirty: bool,
+    pub main_view: MainView,
+    pub workshop: WorkshopState,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -173,6 +176,7 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.release_owned_runtime();
+        super::workshop_update::disconnect_helper_now();
     }
 }
 
@@ -306,4 +310,5 @@ pub(crate) enum Message {
     StopCompleted(bool),
     PlaybackControlCompleted { pause: bool, result: Result<(), String> },
     SceneReloadCompleted(Result<bool, String>),
+    Workshop(WorkshopMessage),
 }

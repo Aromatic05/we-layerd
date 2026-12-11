@@ -13,6 +13,7 @@ PROJECT_PACKAGES = {
     "we-gui",
     "we-renderer",
     "we-renderer-sys",
+    "we-workshop",
     "xtask",
 }
 
@@ -22,6 +23,7 @@ MANIFESTS = (
     "crates/we-core/Cargo.toml",
     "crates/we-renderer-sys/Cargo.toml",
     "crates/we-renderer/Cargo.toml",
+    "crates/we-workshop/Cargo.toml",
     "xtask/Cargo.toml",
 )
 

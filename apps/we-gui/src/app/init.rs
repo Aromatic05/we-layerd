@@ -13,7 +13,8 @@ use crate::{
         runtime_status::RuntimeStatus,
         scene_editor::SceneEditor,
         settings::{ScaleModeOption, UiSettings},
-        ui_state::Pane,
+        ui_state::{MainView, Pane},
+        workshop::WorkshopState,
     },
     platform::tray,
     services::preferences,
@@ -181,6 +182,8 @@ pub(crate) fn initialize(open_window: bool) -> (App, Task<Message>) {
             playlist_migration_completed: preferences.playlist_migration_completed,
             live_update_in_flight: false,
             live_update_dirty: false,
+            main_view: MainView::Library,
+            workshop: WorkshopState::default(),
         },
         Task::batch({
             let mut tasks = vec![

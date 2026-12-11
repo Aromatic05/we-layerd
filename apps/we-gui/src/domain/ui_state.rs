@@ -8,6 +8,13 @@ pub(crate) enum Pane {
     Sidebar,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MainView {
+    #[default]
+    Library,
+    Workshop,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sidebar {
     Detail,

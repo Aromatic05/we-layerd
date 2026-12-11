@@ -46,6 +46,22 @@ pub struct WallpaperEntry {
     pub source_file: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallpaperVerification {
+    pub directory_exists: bool,
+    pub project_json_valid: bool,
+    pub main_file_exists: bool,
+    pub declared_main_file: Option<String>,
+    pub total_bytes: u64,
+    pub file_count: u64,
+}
+
+impl WallpaperVerification {
+    pub fn is_healthy(&self) -> bool {
+        self.directory_exists && self.project_json_valid && self.main_file_exists
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ProjectJson {
     #[serde(default)]
@@ -64,36 +80,111 @@ pub fn scan_workshop_wallpapers(workshop_app_root: &Path) -> Result<Vec<Wallpape
     {
         let dir = dir?;
         let path = dir.path();
-        if !path.is_dir() {
-            continue;
+        if let Some(entry) = scan_workshop_wallpaper_dir(&path)? {
+            result.push(entry);
         }
-
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let id = name.to_string();
-        let project_json = path.join("project.json");
-        if !project_json.is_file() {
-            continue;
-        }
-
-        let meta = parse_project_json(&project_json)?;
-        let ty = parse_type(&meta.r#type);
-        let source_file =
-            if meta.file.trim().is_empty() { None } else { Some(path.join(meta.file)) };
-        let preview = detect_preview_image(&path);
-        result.push(WallpaperEntry {
-            id,
-            project_json,
-            title: if meta.title.trim().is_empty() { "Untitled".to_string() } else { meta.title },
-            ty,
-            preview,
-            source_file,
-        });
     }
 
     result.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(result)
+}
+
+pub fn scan_workshop_wallpaper_by_id(
+    workshop_app_root: &Path,
+    id: &str,
+) -> Result<Option<WallpaperEntry>> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return Ok(None);
+    }
+    scan_workshop_wallpaper_dir(&workshop_app_root.join(trimmed))
+}
+
+pub fn scan_workshop_wallpaper_dir(path: &Path) -> Result<Option<WallpaperEntry>> {
+    if !path.is_dir() {
+        return Ok(None);
+    }
+
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return Ok(None);
+    };
+    let id = name.to_string();
+    let project_json = path.join("project.json");
+    if !project_json.is_file() {
+        return Ok(None);
+    }
+
+    let meta = parse_project_json(&project_json)?;
+    let ty = parse_type(&meta.r#type);
+    let source_file =
+        if meta.file.trim().is_empty() { None } else { Some(path.join(meta.file)) };
+    let preview = detect_preview_image(path);
+    Ok(Some(WallpaperEntry {
+        id,
+        project_json,
+        title: if meta.title.trim().is_empty() { "Untitled".to_string() } else { meta.title },
+        ty,
+        preview,
+        source_file,
+    }))
+}
+
+pub fn verify_workshop_wallpaper_dir(wallpaper_dir: &Path) -> WallpaperVerification {
+    if !wallpaper_dir.is_dir() {
+        return WallpaperVerification {
+            directory_exists: false,
+            project_json_valid: false,
+            main_file_exists: false,
+            declared_main_file: None,
+            total_bytes: 0,
+            file_count: 0,
+        };
+    }
+
+    let project_json = wallpaper_dir.join("project.json");
+    let parsed = parse_project_json(&project_json).ok();
+    let declared_main_file = parsed
+        .as_ref()
+        .map(|meta| meta.file.trim().to_string())
+        .filter(|file| !file.is_empty());
+    let main_file_exists = match declared_main_file.as_deref() {
+        Some(rel) => wallpaper_dir.join(rel).is_file(),
+        None => parsed.is_some(),
+    };
+
+    let (total_bytes, file_count) = directory_size_stats(wallpaper_dir);
+    WallpaperVerification {
+        directory_exists: true,
+        project_json_valid: parsed.is_some(),
+        main_file_exists,
+        declared_main_file,
+        total_bytes,
+        file_count,
+    }
+}
+
+fn directory_size_stats(root: &Path) -> (u64, u64) {
+    let mut total_bytes = 0u64;
+    let mut file_count = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                file_count += 1;
+                total_bytes = total_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (total_bytes, file_count)
 }
 
 fn parse_project_json(path: &Path) -> Result<ProjectJson> {
@@ -161,6 +252,9 @@ mod tests {
     };
 
     use super::detect_preview_image;
+    use super::{
+        scan_workshop_wallpaper_by_id, verify_workshop_wallpaper_dir, WallpaperType,
+    };
 
     #[test]
     fn gif_preview_takes_priority_over_static_preview() {
@@ -176,5 +270,43 @@ mod tests {
         assert_eq!(detect_preview_image(&dir), Some(dir.join("preview.gif")));
 
         fs::remove_dir_all(dir).expect("temporary wallpaper directory must be removed");
+    }
+
+    #[test]
+    fn scans_and_verifies_single_workshop_wallpaper_by_id() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock must be after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("we-layerd-scan-single-{suffix}"));
+        let item_dir = root.join("987654");
+        fs::create_dir_all(&item_dir).expect("create item dir");
+        fs::write(
+            item_dir.join("project.json"),
+            r#"{"title":"Rainy Tokyo","type":"scene","file":"scene.json"}"#,
+        )
+        .expect("write project.json");
+        fs::write(item_dir.join("scene.json"), b"{}").expect("write scene.json");
+
+        let entry = scan_workshop_wallpaper_by_id(&root, "987654")
+            .expect("scan must succeed")
+            .expect("entry must exist");
+        assert_eq!(entry.id, "987654");
+        assert_eq!(entry.title, "Rainy Tokyo");
+        assert_eq!(entry.ty, WallpaperType::Scene);
+        assert_eq!(entry.source_file, Some(item_dir.join("scene.json")));
+
+        let verified = verify_workshop_wallpaper_dir(&item_dir);
+        assert!(verified.is_healthy());
+        assert_eq!(verified.file_count, 2);
+        assert!(verified.total_bytes > 0);
+
+        fs::remove_file(item_dir.join("scene.json")).expect("remove scene.json");
+        let broken = verify_workshop_wallpaper_dir(&item_dir);
+        assert!(!broken.is_healthy());
+        assert!(broken.project_json_valid);
+        assert!(!broken.main_file_exists);
+
+        fs::remove_dir_all(&root).expect("cleanup temp root");
     }
 }
