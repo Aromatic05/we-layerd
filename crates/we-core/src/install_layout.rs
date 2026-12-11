@@ -2,6 +2,9 @@ use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::{anyhow, Result};
 
+#[cfg(target_os = "macos")]
+pub const RENDERER_LIBRARY_NAME: &str = "libwallpaper-engine-renderer.dylib";
+#[cfg(not(target_os = "macos"))]
 pub const RENDERER_LIBRARY_NAME: &str = "libwallpaper-engine-renderer.so";
 pub const RENDERER_LIBRARY_OVERRIDE_ENV: &str = "WE_LAYERD_RENDERER_LIBRARY_PATH";
 
@@ -27,6 +30,17 @@ pub fn renderer_library_candidates(configured_path: &str) -> Vec<PathBuf> {
 
     push_unique(&mut candidates, &mut seen, normalized_candidate(configured_path));
 
+    #[cfg(target_os = "macos")]
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(bin_dir) = current_exe.parent() {
+            push_unique(
+                &mut candidates,
+                &mut seen,
+                Some(bin_dir.join("../Frameworks").join(RENDERER_LIBRARY_NAME)),
+            );
+        }
+    }
+
     if let Some(home) = std::env::var_os("HOME") {
         push_unique(
             &mut candidates,
@@ -43,6 +57,12 @@ pub fn renderer_library_candidates(configured_path: &str) -> Vec<PathBuf> {
 
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(bin_dir) = current_exe.parent() {
+            #[cfg(target_os = "macos")]
+            push_unique(
+                &mut candidates,
+                &mut seen,
+                Some(bin_dir.join("../Frameworks").join(RENDERER_LIBRARY_NAME)),
+            );
             push_unique(
                 &mut candidates,
                 &mut seen,
@@ -63,6 +83,16 @@ pub fn renderer_library_candidates(configured_path: &str) -> Vec<PathBuf> {
 
         if let Ok(current_dir) = std::env::current_dir() {
             push_unique(&mut candidates, &mut seen, Some(current_dir.join(RENDERER_LIBRARY_NAME)));
+            #[cfg(target_os = "macos")]
+            push_unique(
+                &mut candidates,
+                &mut seen,
+                Some(
+                    current_dir
+                        .join("target/macos-renderer-build/src")
+                        .join(RENDERER_LIBRARY_NAME),
+                ),
+            );
             push_unique(
                 &mut candidates,
                 &mut seen,

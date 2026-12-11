@@ -23,14 +23,12 @@ use we_renderer::RendererLibrary;
 use crate::{
     backend::{
         self,
-        layer_shell::state::LayerShellState,
         traits::{BackendContext, BackendKind},
-        wayland_common::{connection, outputs, registry},
     },
     config::Config,
     hooks::{self, WallpaperAppliedContext, WallpaperAppliedTrigger},
     ipc::{
-        self, ControlCommand, OutputPlaylistAction, PlaylistCommand, ProfileCommand,
+        self, ControlCommand, PlaylistCommand, ProfileCommand,
         RuntimeLoopExit,
     },
     runtime::{
@@ -41,6 +39,13 @@ use crate::{
         status::RuntimeStatusSnapshot,
     },
 };
+#[cfg(target_os = "linux")]
+use crate::backend::{
+    layer_shell::state::LayerShellState,
+    wayland_common::{connection, outputs, registry},
+};
+#[cfg(target_os = "macos")]
+use crate::backend::macos::outputs;
 
 pub fn run(config_path: Option<&Path>) -> Result<()> {
     let mut cfg = Config::load(config_path)?;
@@ -203,11 +208,16 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
             let playlist_runtime = playlist_runtime.clone();
             let playlist_state_path = playlist_state_path.clone();
             let output_playlist_tx = output_playlist_tx.clone();
+            #[cfg(target_os = "macos")]
+            let output_playlist_state = output_playlist_state.clone();
             let persisted_config_path = persisted_config_path.clone();
             let scene_runtime = scene_runtime.clone();
             move |command| {
                 if let PlaylistCommand::Output { output, action } = &command {
-                    if let OutputPlaylistAction::Play(name) = action {
+                    // Linux reconciles workers from the new binding. macOS validates the
+                    // target in its AppKit session before returning the binding to persist.
+                    #[cfg(target_os = "linux")]
+                    if let ipc::OutputPlaylistAction::Play(name) = action {
                         let next_cfg = desired_cfg
                             .lock()
                             .map_err(|_| anyhow!("failed to read desired output config"))?
@@ -260,6 +270,8 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                             binding,
                             persisted_config_path.as_deref(),
                         )?;
+                        #[cfg(target_os = "macos")]
+                        output_playlist_state.save(output, None);
                         if let Ok(mut scene) = scene_runtime.lock() {
                             scene.manual_override();
                         }
@@ -918,6 +930,13 @@ fn resolve_backend_for_session(
     configured: we_core::config::Backend,
     gnome_session: bool,
 ) -> BackendKind {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (configured, gnome_session);
+        return BackendKind::Macos;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     use we_core::config::Backend;
     match configured {
         Backend::Auto => {
@@ -929,6 +948,7 @@ fn resolve_backend_for_session(
         }
         Backend::LayerShell => BackendKind::LayerShell,
         Backend::Gnome => BackendKind::Gnome,
+    }
     }
 }
 
@@ -985,9 +1005,13 @@ fn prepare_backend_source(cfg: &mut Config, backend: BackendKind) -> Result<()> 
             playlist::apply_selection_to_config(cfg, &selection)?;
         }
     }
-    if cfg.renderer.source.trim().is_empty()
-        && !(backend == BackendKind::LayerShell && !cfg.outputs.is_empty())
-    {
+    let output_binding_can_provide_source = match backend {
+        BackendKind::LayerShell => !cfg.outputs.is_empty(),
+        BackendKind::Gnome => false,
+        #[cfg(target_os = "macos")]
+        BackendKind::Macos => !cfg.outputs.is_empty(),
+    };
+    if cfg.renderer.source.trim().is_empty() && !output_binding_can_provide_source {
         return Err(anyhow!(
             "renderer.source is required when no per-output bindings are configured"
         ));
@@ -1184,6 +1208,7 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
         None => lines.push("WARN config = using built-in defaults".to_string()),
     }
 
+    #[cfg(target_os = "linux")]
     match connection::connect_to_env() {
         Ok(conn) => {
             lines.push("OK wayland_display = connected".to_string());
@@ -1208,6 +1233,20 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
             }
         }
         Err(err) => lines.push(format!("ERR wayland_display = {err}")),
+    }
+
+    #[cfg(target_os = "macos")]
+    match backend::macos::outputs::list_output_geometry() {
+        Ok(outputs) if !outputs.is_empty() => {
+            let desc = outputs
+                .iter()
+                .map(|o| format!("{} ({}x{})", o.name, o.width, o.height))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("OK macos_displays = {desc}"));
+        }
+        Ok(_) => lines.push("ERR macos_displays = no active displays detected".to_string()),
+        Err(err) => lines.push(format!("ERR macos_displays = {err}")),
     }
 
     match resolve_renderer_library(&cfg.renderer.library_path) {
@@ -1300,6 +1339,7 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
     }
 
     if backend == BackendKind::Gnome {
+        #[cfg(target_os = "linux")]
         match backend::gnome::dbus::ping_extension(&cfg.gnome.extension_dbus_name) {
             Ok(version) => lines.push(format!("OK gnome_extension = {version}")),
             Err(error) => lines.push(format!("ERR gnome_extension = {error}")),
@@ -1331,6 +1371,7 @@ fn load_doctor_config(config_path: Option<&Path>) -> Result<(Config, Option<Path
     Ok((Config::default(), None))
 }
 
+#[cfg(target_os = "linux")]
 fn push_global_check(
     lines: &mut Vec<String>,
     globals: &[wayland_client::globals::Global],
@@ -1385,10 +1426,12 @@ mod tests {
 
     use super::{
         desktop_is_gnome, handle_runtime_control_command, persist_output_binding_change,
-        request_runtime_shutdown, resolve_backend_for_session, resolve_renderer_assets_path,
+        request_runtime_shutdown, resolve_backend_for_session,
         schedule_config_reconfigure_guarded, schedule_scene_settings_reload,
         update_playlist_active_config, RuntimePhase, RuntimeState,
     };
+    #[cfg(target_os = "linux")]
+    use super::resolve_renderer_assets_path;
     use crate::{
         config::Config,
         ipc::{ControlCommand, RuntimeLoopExit},
@@ -1406,10 +1449,20 @@ mod tests {
         assert!(desktop_is_gnome(["gnome-classic".to_string()]));
         assert!(!desktop_is_gnome(["KDE".to_string()]));
         assert!(!desktop_is_gnome(["notgnome".to_string()]));
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::Macos);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
         assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Gnome);
         assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::LayerShell);
         assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Gnome);
         assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::LayerShell);
+        }
     }
 
     fn temp_config_path(label: &str) -> std::path::PathBuf {
@@ -1669,6 +1722,7 @@ user_properties = { enabled = false }
         assert_eq!(cfg.to_toml_pretty().unwrap(), before);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn runtime_resolves_assets_before_output_workers_clone_config() {
         let mut cfg = Config::default();

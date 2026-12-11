@@ -1,7 +1,7 @@
 #![allow(non_camel_case_types)]
 
 use std::{
-    ffi::{c_char, OsStr},
+    ffi::{c_char, c_void, OsStr},
     fmt,
 };
 
@@ -181,6 +181,7 @@ type WeSessionSetRenderConfig =
     unsafe extern "C" fn(*mut we_session_t, *const we_render_config_v1) -> i32;
 type WeSessionSetDmabufFormats =
     unsafe extern "C" fn(*mut we_session_t, *const u32, *const u64, u32) -> i32;
+type WeSessionSetMetalLayer = unsafe extern "C" fn(*mut we_session_t, *mut c_void) -> i32;
 type WeSessionResizeOutput = unsafe extern "C" fn(*mut we_session_t, u32, u32) -> i32;
 type WeSessionSetUserPropertiesJson = unsafe extern "C" fn(*mut we_session_t, *const c_char) -> i32;
 type WeSessionApplyRuntimeSettings =
@@ -211,6 +212,7 @@ pub struct RendererLibrary {
     we_session_set_source: WeSessionSetSource,
     we_session_set_render_config: WeSessionSetRenderConfig,
     we_session_set_dmabuf_formats: WeSessionSetDmabufFormats,
+    we_session_set_metal_layer: Option<WeSessionSetMetalLayer>,
     we_session_resize_output: WeSessionResizeOutput,
     we_session_set_user_properties_json: WeSessionSetUserPropertiesJson,
     we_session_apply_runtime_settings: WeSessionApplyRuntimeSettings,
@@ -248,6 +250,12 @@ impl RendererLibrary {
             unsafe { *library.get::<WeSessionSetRenderConfig>(b"we_session_set_render_config\0")? };
         let we_session_set_dmabuf_formats = unsafe {
             *library.get::<WeSessionSetDmabufFormats>(b"we_session_set_dmabuf_formats\0")?
+        };
+        let we_session_set_metal_layer = unsafe {
+            library
+                .get::<WeSessionSetMetalLayer>(b"we_session_set_metal_layer\0")
+                .ok()
+                .map(|symbol| *symbol)
         };
         let we_session_resize_output =
             unsafe { *library.get::<WeSessionResizeOutput>(b"we_session_resize_output\0")? };
@@ -297,6 +305,7 @@ impl RendererLibrary {
             we_session_set_source,
             we_session_set_render_config,
             we_session_set_dmabuf_formats,
+            we_session_set_metal_layer,
             we_session_resize_output,
             we_session_set_user_properties_json,
             we_session_apply_runtime_settings,
@@ -320,6 +329,10 @@ impl RendererLibrary {
 
     pub fn supports_audio_samples(&self) -> bool {
         self.we_session_push_audio_samples.is_some()
+    }
+
+    pub fn supports_metal_layer(&self) -> bool {
+        self.we_session_set_metal_layer.is_some()
     }
 
     /// # Safety
@@ -369,6 +382,17 @@ impl RendererLibrary {
         count: u32,
     ) -> i32 {
         (self.we_session_set_dmabuf_formats)(session, fourccs, modifiers, count)
+    }
+
+    /// # Safety
+    ///
+    /// `ca_metal_layer` must be a valid `CAMetalLayer*` pointer or null to detach.
+    pub unsafe fn session_set_metal_layer(
+        &self,
+        session: *mut we_session_t,
+        ca_metal_layer: *mut c_void,
+    ) -> Option<i32> {
+        self.we_session_set_metal_layer.map(|function| function(session, ca_metal_layer))
     }
 
     /// # Safety

@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
 use std::{os::fd::RawFd, path::Path};
 
 use anyhow::{Context, Result};
@@ -39,6 +41,13 @@ impl RendererSession {
 
     pub(crate) fn set_dmabuf_formats(&mut self, formats: &[(u32, u64)]) -> Result<()> {
         self.session.set_dmabuf_formats(formats).context("failed to set renderer DMA-BUF formats")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) unsafe fn set_metal_layer(&mut self, ca_metal_layer: *mut c_void) -> Result<()> {
+        self.session
+            .set_metal_layer(ca_metal_layer)
+            .context("failed to bind CAMetalLayer to renderer session")
     }
 
     pub(crate) fn configure(&mut self, config: RenderConfig) -> Result<()> {

@@ -383,6 +383,13 @@ fn layerd_command() -> io::Result<Command> {
 }
 
 fn resolve_layerd_executable() -> Option<PathBuf> {
+    if let Some(sibling) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(LAYERD_EXECUTABLE)))
+        .filter(|candidate| is_executable_file(candidate))
+    {
+        return Some(sibling);
+    }
     let path = std::env::var_os("PATH");
     let home = std::env::var_os("HOME");
     let system_dirs = SYSTEM_BINARY_DIRS.map(Path::new);

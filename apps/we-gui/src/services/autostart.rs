@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "macos", allow(dead_code))]
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -17,6 +19,12 @@ pub struct AutostartStatus {
 }
 
 pub fn status() -> Result<AutostartStatus, String> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     let unit = systemctl(&["cat", UNIT_NAME])?;
     let system_managed = if unit.status.success() {
         String::from_utf8_lossy(&unit.stdout).contains(SYSTEM_MANAGED_UNIT_MARKER)
@@ -40,9 +48,16 @@ pub fn status() -> Result<AutostartStatus, String> {
         }
         _ => Err(output_error("failed to query systemd user autostart state", &output)),
     }
+    }
 }
 
 pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::set_enabled(enabled, config_path);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     if status()?.system_managed {
         return Err("we-layerd autostart is managed by the system configuration".to_string());
     }
@@ -56,19 +71,33 @@ pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
         }
         remove_managed_unit()
     }
+    }
 }
 
 pub fn restart_if_active() -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        return Ok(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     if !is_active()? {
         return Ok(false);
     }
     run_systemctl(&["restart", UNIT_NAME], "failed to restart systemd-managed we-layerd")?;
     Ok(true)
+    }
 }
 
 /// we-gui's own login unit. It starts the tray without opening a window, so
 /// the mute/pause menu is available from login even after the GUI is closed.
 pub fn gui_status() -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::gui_status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     let output = systemctl(&["is-enabled", GUI_UNIT_NAME])?;
     if output.status.success() {
         return Ok(true);
@@ -80,9 +109,16 @@ pub fn gui_status() -> Result<bool, String> {
         "disabled" | "masked" | "static" | "indirect" => Ok(false),
         _ => Err(output_error("failed to query the we-gui autostart state", &output)),
     }
+    }
 }
 
 pub fn gui_set_enabled(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos::gui_set_enabled(enabled);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     if enabled {
         if !packaged_gui_unit_available()? {
             let executable = gui_executable()?;
@@ -109,6 +145,128 @@ pub fn gui_set_enabled(enabled: bool) -> Result<(), String> {
             return Err(output_error("failed to disable we-gui at login", &output));
         }
         remove_managed_unit_named(GUI_UNIT_NAME)
+    }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::{
+        env, fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    use super::AutostartStatus;
+
+    const DAEMON_LABEL: &str = "io.github.aromatic05.we-layerd";
+    const GUI_LABEL: &str = "io.github.aromatic05.we-gui";
+
+    fn launch_agents_dir() -> Result<PathBuf, String> {
+        let home = env::var_os("HOME")
+            .ok_or_else(|| "HOME is not set for macOS LaunchAgents".to_string())?;
+        Ok(PathBuf::from(home).join("Library/LaunchAgents"))
+    }
+
+    fn plist_path(label: &str) -> Result<PathBuf, String> {
+        Ok(launch_agents_dir()?.join(format!("{label}.plist")))
+    }
+
+    fn xml_escape(value: &str) -> String {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    fn render_plist(label: &str, args: &[String], keep_alive_on_crash: bool) -> String {
+        let mut xml = String::new();
+        xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        xml.push_str(
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+        );
+        xml.push_str("<plist version=\"1.0\">\n<dict>\n");
+        xml.push_str(&format!("    <key>Label</key>\n    <string>{}</string>\n", xml_escape(label)));
+        xml.push_str("    <key>ProgramArguments</key>\n    <array>\n");
+        for arg in args {
+            xml.push_str(&format!("        <string>{}</string>\n", xml_escape(arg)));
+        }
+        xml.push_str("    </array>\n");
+        xml.push_str("    <key>RunAtLoad</key>\n    <true/>\n");
+        if keep_alive_on_crash {
+            xml.push_str(
+                "    <key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n",
+            );
+        }
+        xml.push_str("</dict>\n</plist>\n");
+        xml
+    }
+
+    pub fn status() -> Result<AutostartStatus, String> {
+        let path = plist_path(DAEMON_LABEL)?;
+        Ok(AutostartStatus { enabled: path.is_file(), system_managed: false })
+    }
+
+    pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
+        let path = plist_path(DAEMON_LABEL)?;
+        if enabled {
+            let exe = super::super::runtime::layerd_executable().ok_or_else(|| {
+                "we-layerd executable was not found for macOS LaunchAgent".to_string()
+            })?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    format!("failed to create LaunchAgents directory {}: {err}", parent.display())
+                })?;
+            }
+            let args = vec![
+                exe.to_string_lossy().into_owned(),
+                "run".to_string(),
+                "--config".to_string(),
+                config_path.to_string_lossy().into_owned(),
+            ];
+            let plist = render_plist(DAEMON_LABEL, &args, true);
+            fs::write(&path, plist)
+                .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
+            Ok(())
+        } else {
+            if path.is_file() {
+                let _ = Command::new("launchctl").arg("unload").arg(&path).output();
+                fs::remove_file(&path)
+                    .map_err(|err| format!("failed to remove {}: {err}", path.display()))?;
+            }
+            Ok(())
+        }
+    }
+
+    pub fn gui_status() -> Result<bool, String> {
+        Ok(plist_path(GUI_LABEL)?.is_file())
+    }
+
+    pub fn gui_set_enabled(enabled: bool) -> Result<(), String> {
+        let path = plist_path(GUI_LABEL)?;
+        if enabled {
+            let exe = env::current_exe()
+                .map_err(|err| format!("failed to resolve the we-gui executable: {err}"))?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    format!("failed to create LaunchAgents directory {}: {err}", parent.display())
+                })?;
+            }
+            let args = vec![exe.to_string_lossy().into_owned(), "--tray".to_string()];
+            let plist = render_plist(GUI_LABEL, &args, false);
+            fs::write(&path, plist)
+                .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
+            Ok(())
+        } else {
+            if path.is_file() {
+                let _ = Command::new("launchctl").arg("unload").arg(&path).output();
+                fs::remove_file(&path)
+                    .map_err(|err| format!("failed to remove {}: {err}", path.display()))?;
+            }
+            Ok(())
+        }
     }
 }
 

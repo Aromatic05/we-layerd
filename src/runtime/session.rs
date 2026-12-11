@@ -1,15 +1,24 @@
+#[cfg(target_os = "linux")]
 use std::{os::fd::AsRawFd, time::Duration};
+#[cfg(not(target_os = "linux"))]
+use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use anyhow::{bail, Context, Result};
+#[cfg(not(target_os = "linux"))]
+use anyhow::Result;
+#[cfg(target_os = "linux")]
 use wayland_client::{
     protocol::{wl_registry, wl_seat::WlSeat},
     Connection, Dispatch, QueueHandle,
 };
+#[cfg(target_os = "linux")]
 use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
 
+#[cfg(target_os = "linux")]
 use crate::backend::wayland_common::{connection, registry};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -27,12 +36,14 @@ impl SessionState {
 
 /// Probes session lock and suspend hints over `org.freedesktop.login1` (system bus),
 /// falling back to `org.freedesktop.ScreenSaver` (session bus) when login1 is unavailable.
+#[cfg(target_os = "linux")]
 pub(crate) struct LockStateMonitor {
     system_bus: Option<zbus::blocking::Connection>,
     session_path: Option<zbus::zvariant::OwnedObjectPath>,
     session_bus: Option<zbus::blocking::Connection>,
 }
 
+#[cfg(target_os = "linux")]
 impl LockStateMonitor {
     pub(crate) fn connect() -> Self {
         let system_bus = zbus::blocking::Connection::system().ok();
@@ -93,6 +104,7 @@ impl LockStateMonitor {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn resolve_login1_session_path(
     conn: &zbus::blocking::Connection,
 ) -> Option<zbus::zvariant::OwnedObjectPath> {
@@ -121,11 +133,13 @@ fn resolve_login1_session_path(
     manager.call::<_, _, zbus::zvariant::OwnedObjectPath>("GetSession", &("auto",)).ok()
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct IdleProbeState {
     idle: bool,
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) struct WaylandIdleMonitor {
     _connection: Connection,
     queue: wayland_client::EventQueue<IdleProbeState>,
@@ -136,6 +150,7 @@ pub(crate) struct WaylandIdleMonitor {
     _notification: ExtIdleNotificationV1,
 }
 
+#[cfg(target_os = "linux")]
 impl WaylandIdleMonitor {
     pub(crate) fn connect(timeout_secs: u32) -> Result<Self> {
         let timeout_secs = timeout_secs.max(1);
@@ -203,6 +218,7 @@ impl WaylandIdleMonitor {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListContents>
     for IdleProbeState
 {
@@ -217,6 +233,7 @@ impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListConten
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<ExtIdleNotifierV1, ()> for IdleProbeState {
     fn event(
         _state: &mut Self,
@@ -229,6 +246,7 @@ impl Dispatch<ExtIdleNotifierV1, ()> for IdleProbeState {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<WlSeat, ()> for IdleProbeState {
     fn event(
         _state: &mut Self,
@@ -241,6 +259,7 @@ impl Dispatch<WlSeat, ()> for IdleProbeState {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<ExtIdleNotificationV1, ()> for IdleProbeState {
     fn event(
         state: &mut Self,
@@ -255,6 +274,40 @@ impl Dispatch<ExtIdleNotificationV1, ()> for IdleProbeState {
             ext_idle_notification_v1::Event::Resumed => state.idle = false,
             _ => {}
         }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct LockStateMonitor;
+
+#[cfg(not(target_os = "linux"))]
+impl LockStateMonitor {
+    pub(crate) fn connect() -> Self {
+        Self
+    }
+
+    pub(crate) fn poll(&mut self) -> (bool, bool) {
+        (false, false)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct WaylandIdleMonitor {
+    timeout_secs: u32,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl WaylandIdleMonitor {
+    pub(crate) fn connect(_timeout_secs: u32) -> Result<Self> {
+        anyhow::bail!("Wayland idle monitor is only supported on Linux")
+    }
+
+    pub(crate) fn timeout_secs(&self) -> u32 {
+        self.timeout_secs
+    }
+
+    pub(crate) fn poll(&mut self, _timeout: Duration) -> Result<bool> {
+        Ok(false)
     }
 }
 

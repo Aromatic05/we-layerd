@@ -1,20 +1,27 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    os::fd::AsRawFd,
     time::Duration,
 };
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 
+#[cfg(target_os = "linux")]
 use anyhow::{bail, Context, Result};
+#[cfg(not(target_os = "linux"))]
+use anyhow::Result;
+#[cfg(target_os = "linux")]
 use wayland_client::{
     protocol::{wl_output, wl_registry},
     Connection, Dispatch, Proxy, QueueHandle,
 };
+#[cfg(target_os = "linux")]
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 use we_core::config::{AppRule, AppRuleCondition, RuntimeRuleAction, RuntimeRulesConfig};
 
+#[cfg(target_os = "linux")]
 use crate::backend::wayland_common::{connection, registry};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -377,6 +384,7 @@ impl ForeignToplevelProbe {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) struct ForeignToplevelMonitor {
     _connection: Connection,
     queue: wayland_client::EventQueue<ForeignToplevelProbe>,
@@ -384,6 +392,7 @@ pub(crate) struct ForeignToplevelMonitor {
     _manager: ZwlrForeignToplevelManagerV1,
 }
 
+#[cfg(target_os = "linux")]
 impl ForeignToplevelMonitor {
     pub(crate) fn connect() -> Result<Self> {
         let connection = connection::connect_to_env()?;
@@ -460,6 +469,7 @@ impl ForeignToplevelMonitor {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListContents>
     for ForeignToplevelProbe
 {
@@ -483,6 +493,7 @@ impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListConten
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<wl_output::WlOutput, u32> for ForeignToplevelProbe {
     fn event(
         state: &mut Self,
@@ -498,6 +509,7 @@ impl Dispatch<wl_output::WlOutput, u32> for ForeignToplevelProbe {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for ForeignToplevelProbe {
     fn event(
         state: &mut Self,
@@ -523,6 +535,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for ForeignToplevelProbe {
     ]);
 }
 
+#[cfg(target_os = "linux")]
 impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ForeignToplevelProbe {
     fn event(
         state: &mut Self,
@@ -564,11 +577,13 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ForeignToplevelProbe {
 /// GNOME has no wlr foreign-toplevel protocol. The we-layerd shell extension
 /// already tracks every window, so the rule collector polls its D-Bus bridge
 /// instead and maps the reply onto the same ToplevelActivity shape.
+#[cfg(target_os = "linux")]
 pub(crate) struct GnomeToplevelMonitor {
     connection: zbus::blocking::Connection,
     bus_name: String,
 }
 
+#[cfg(target_os = "linux")]
 impl GnomeToplevelMonitor {
     pub(crate) fn bus_name(&self) -> &str {
         &self.bus_name
@@ -590,6 +605,46 @@ impl GnomeToplevelMonitor {
         let states =
             crate::backend::gnome::dbus::get_window_states(&self.connection, &self.bus_name)?;
         Ok(gnome_activities(states))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct ForeignToplevelMonitor;
+
+#[cfg(not(target_os = "linux"))]
+impl ForeignToplevelMonitor {
+    pub(crate) fn connect() -> Result<Self> {
+        anyhow::bail!("Wayland foreign-toplevel monitor is only supported on Linux")
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<(Vec<String>, Vec<ToplevelActivity>)> {
+        Ok((Vec::new(), Vec::new()))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct GnomeToplevelMonitor {
+    bus_name: String,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl GnomeToplevelMonitor {
+    pub(crate) fn bus_name(&self) -> &str {
+        &self.bus_name
+    }
+
+    pub(crate) fn connect(_bus_name: &str) -> Result<Self> {
+        anyhow::bail!("GNOME toplevel monitor is only supported on Linux")
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        _timeout: Duration,
+    ) -> Result<(Vec<String>, Vec<ToplevelActivity>)> {
+        Ok((Vec::new(), Vec::new()))
     }
 }
 

@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc, Arc, Mutex,
@@ -34,7 +33,8 @@ use crate::{
     ipc::{ControlCommand, OutputPlaylistAction, OutputPlaylistRequest, RuntimeLoopExit},
     runtime::{
         playlist::{
-            self, AdvanceDirection, OutputPlaylistStateStore, PlaylistRuntime, PlaylistSelection,
+            self, apply_output_playlist_action, playlist_item_is_available, OutputPlaylistStateStore,
+            PlaylistRuntime, PlaylistSelection,
         },
         status::RuntimeStatusSnapshot,
     },
@@ -832,7 +832,12 @@ fn spawn_worker(
     let worker_role = spec.role.clone();
     let mut initial_config = spec.config.clone();
     let playlist_runtime =
-        prepare_output_playlist(&spec, &mut initial_config, &output_playlist_state)?;
+        playlist::prepare_output_playlist(
+            &spec.output_name,
+            spec.playlist_name(),
+            &mut initial_config,
+            &output_playlist_state,
+        )?;
     let playlist_runtime = Arc::new(Mutex::new(playlist_runtime));
     let desired_cfg = Arc::new(Mutex::new(initial_config));
     let (control_tx, control_rx) = mpsc::channel::<ControlCommand>();
@@ -1026,40 +1031,6 @@ fn output_playlist_action_requires_reconcile(action: &OutputPlaylistAction) -> b
     matches!(action, OutputPlaylistAction::Play(_))
 }
 
-fn prepare_output_playlist(
-    spec: &OutputSpec,
-    config: &mut Config,
-    state_store: &OutputPlaylistStateStore,
-) -> Result<Option<PlaylistRuntime>> {
-    let Some(playlist_name) = spec.playlist_name() else {
-        config.playlists.active = None;
-        state_store.save(&spec.output_name, None);
-        return Ok(None);
-    };
-    if !config.playlists.definitions.contains_key(playlist_name) {
-        bail!("output '{}' references missing playlist '{playlist_name}'", spec.output_name);
-    }
-    config.playlists.active = Some(playlist_name.to_string());
-    let now = Instant::now();
-    let mut runtime = match state_store.snapshot_for(&spec.output_name, playlist_name) {
-        Some(snapshot) => PlaylistRuntime::restore(config.playlists.clone(), snapshot, now),
-        None => PlaylistRuntime::new(config.playlists.clone(), playlist::random_seed()),
-    };
-    let selection = runtime
-        .ensure_started(now)
-        .filter(playlist_selection_is_available)
-        .or_else(|| runtime.advance(AdvanceDirection::Next, now, playlist_item_is_available))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "output '{}' playlist '{playlist_name}' has no playable wallpaper",
-                spec.output_name
-            )
-        })?;
-    playlist::apply_selection_to_config(config, &selection)?;
-    state_store.save(&spec.output_name, runtime.snapshot());
-    Ok(Some(runtime))
-}
-
 fn spawn_playlist_scheduler(
     output_name: String,
     runtime: Arc<Mutex<Option<PlaylistRuntime>>>,
@@ -1155,57 +1126,6 @@ fn handle_output_playlist_request(
         })?;
     }
     Ok(persisted_binding)
-}
-
-fn apply_output_playlist_action<F>(
-    runtime: &mut PlaylistRuntime,
-    config: &mut Config,
-    action: &OutputPlaylistAction,
-    now: Instant,
-    playable: F,
-) -> Result<Option<OutputBinding>>
-where
-    F: Fn(&we_core::playlist::PlaylistItem) -> bool + Copy,
-{
-    let selection = match action {
-        OutputPlaylistAction::Play(name) => {
-            let first = runtime.play(name, now).map_err(anyhow::Error::msg)?;
-            let first_is_playable = config
-                .playlists
-                .definitions
-                .get(name)
-                .and_then(|playlist| playlist.items.get(first.index))
-                .is_some_and(playable);
-            if first_is_playable {
-                Some(first)
-            } else {
-                runtime.advance(AdvanceDirection::Next, now, playable)
-            }
-        }
-        OutputPlaylistAction::Next => runtime.advance(AdvanceDirection::Next, now, playable),
-        OutputPlaylistAction::Previous => {
-            runtime.advance(AdvanceDirection::Previous, now, playable)
-        }
-        OutputPlaylistAction::Stop => {
-            let selection = runtime
-                .current_selection()
-                .ok_or_else(|| anyhow::anyhow!("playlist has no current wallpaper to preserve"))?;
-            return Ok(Some(OutputBinding::wallpaper(selection.wallpaper_id, selection.source)));
-        }
-    };
-
-    let selection = selection.ok_or_else(|| anyhow::anyhow!("playlist has no playable item"))?;
-    config.playlists.active = runtime.active_name().map(str::to_string);
-    playlist::apply_selection_to_config(config, &selection)?;
-    Ok(None)
-}
-
-fn playlist_selection_is_available(selection: &PlaylistSelection) -> bool {
-    Path::new(&selection.source).join("project.json").is_file()
-}
-
-fn playlist_item_is_available(item: &we_core::playlist::PlaylistItem) -> bool {
-    Path::new(&item.source).join("project.json").is_file()
 }
 
 fn stop_worker(workers: &mut BTreeMap<String, OutputWorker>, output: &str) {

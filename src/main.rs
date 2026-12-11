@@ -27,16 +27,24 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Outputs { geometry: false } => {
+            #[cfg(target_os = "linux")]
+            let names = backend::wayland_common::outputs::list_output_names()?;
+            #[cfg(target_os = "macos")]
+            let names = backend::macos::outputs::list_output_names()?;
             println!(
                 "{}",
-                serde_json::to_string(&backend::wayland_common::outputs::list_output_names()?)?
+                serde_json::to_string(&names)?
             );
             Ok(())
         }
         Command::Outputs { geometry: true } => {
+            #[cfg(target_os = "linux")]
+            let geometry = backend::wayland_common::outputs::list_output_geometry()?;
+            #[cfg(target_os = "macos")]
+            let geometry = backend::macos::outputs::list_output_geometry()?;
             println!(
                 "{}",
-                serde_json::to_string(&backend::wayland_common::outputs::list_output_geometry()?)?
+                serde_json::to_string(&geometry)?
             );
             Ok(())
         }

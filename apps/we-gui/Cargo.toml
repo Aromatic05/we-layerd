@@ -21,4 +21,6 @@ we-workshop = { path = "../../crates/we-workshop" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
