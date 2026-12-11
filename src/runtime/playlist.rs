@@ -9,15 +9,16 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+use we_core::config::OutputBinding;
 use we_core::playlist::{
     Playlist, PlaylistConfig, PlaylistCursor, PlaylistCursorSnapshot, PlaylistItem,
 };
 use we_core::wallpaper::settings::{RenderResolution, WallpaperSettings};
 
-use crate::config::Config;
+use crate::{config::Config, ipc::OutputPlaylistAction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdvanceDirection {
@@ -181,13 +182,21 @@ impl PlaylistRuntime {
         if self.paused || self.exhausted {
             return None;
         }
-        let current = self.ensure_started(now)?;
-        let playlist = self.active_playlist_definition()?;
-        let duration = playlist.timed_duration_for(current.index)?;
-        if self.elapsed(now) < duration {
+        self.ensure_started(now)?;
+        if !self.is_due(now) {
             return None;
         }
         self.advance(AdvanceDirection::Next, now, playable)
+    }
+
+    pub(crate) fn is_due(&self, now: Instant) -> bool {
+        if self.paused || self.exhausted {
+            return false;
+        }
+        self.active_playlist_definition()
+            .zip(self.cursor.current_index())
+            .and_then(|(playlist, index)| playlist.timed_duration_for(index))
+            .is_some_and(|duration| self.elapsed(now) >= duration)
     }
 
     pub(crate) fn advance<F>(
@@ -380,6 +389,91 @@ impl OutputPlaylistStateStore {
             }
         }
     }
+}
+
+pub(crate) fn prepare_output_playlist(
+    output: &str,
+    playlist_name: Option<&str>,
+    config: &mut Config,
+    state_store: &OutputPlaylistStateStore,
+) -> Result<Option<PlaylistRuntime>> {
+    let Some(playlist_name) = playlist_name else {
+        config.playlists.active = None;
+        state_store.save(output, None);
+        return Ok(None);
+    };
+    if !config.playlists.definitions.contains_key(playlist_name) {
+        bail!("output '{output}' references missing playlist '{playlist_name}'");
+    }
+    config.playlists.active = Some(playlist_name.to_string());
+    let now = Instant::now();
+    let mut runtime = match state_store.snapshot_for(output, playlist_name) {
+        Some(snapshot) => PlaylistRuntime::restore(config.playlists.clone(), snapshot, now),
+        None => PlaylistRuntime::new(config.playlists.clone(), random_seed()),
+    };
+    let selection = runtime
+        .ensure_started(now)
+        .filter(playlist_selection_is_available)
+        .or_else(|| runtime.advance(AdvanceDirection::Next, now, playlist_item_is_available))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "output '{output}' playlist '{playlist_name}' has no playable wallpaper"
+            )
+        })?;
+    apply_selection_to_config(config, &selection)?;
+    state_store.save(output, runtime.snapshot());
+    Ok(Some(runtime))
+}
+
+pub(crate) fn apply_output_playlist_action<F>(
+    runtime: &mut PlaylistRuntime,
+    config: &mut Config,
+    action: &OutputPlaylistAction,
+    now: Instant,
+    playable: F,
+) -> Result<Option<OutputBinding>>
+where
+    F: Fn(&we_core::playlist::PlaylistItem) -> bool + Copy,
+{
+    let selection = match action {
+        OutputPlaylistAction::Play(name) => {
+            let first = runtime.play(name, now).map_err(anyhow::Error::msg)?;
+            let first_is_playable = config
+                .playlists
+                .definitions
+                .get(name)
+                .and_then(|playlist| playlist.items.get(first.index))
+                .is_some_and(playable);
+            if first_is_playable {
+                Some(first)
+            } else {
+                runtime.advance(AdvanceDirection::Next, now, playable)
+            }
+        }
+        OutputPlaylistAction::Next => runtime.advance(AdvanceDirection::Next, now, playable),
+        OutputPlaylistAction::Previous => {
+            runtime.advance(AdvanceDirection::Previous, now, playable)
+        }
+        OutputPlaylistAction::Stop => {
+            let selection = runtime
+                .current_selection()
+                .ok_or_else(|| anyhow::anyhow!("playlist has no current wallpaper to preserve"))?;
+            return Ok(Some(OutputBinding::wallpaper(selection.wallpaper_id, selection.source)));
+        }
+    };
+
+    let selection = selection.ok_or_else(|| anyhow::anyhow!("playlist has no playable item"))?;
+    config.playlists.active = runtime.active_name().map(str::to_string);
+    apply_selection_to_config(config, &selection)?;
+    Ok(None)
+}
+
+fn playlist_selection_is_available(selection: &PlaylistSelection) -> bool {
+    Path::new(&selection.source).join("project.json").is_file()
+}
+
+pub(crate) fn playlist_item_is_available(item: &PlaylistItem) -> bool {
+    Path::new(&item.source).join("project.json").is_file()
 }
 
 fn load_output_snapshots(path: &Path) -> Result<BTreeMap<String, PlaylistRuntimeSnapshot>> {
@@ -700,5 +794,61 @@ mod tests {
         assert!(!path.exists(), "empty output playlist state file should be removed");
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn output_playlist_binding_starts_and_restores_an_independent_cursor() {
+        use super::{apply_output_playlist_action, playlist_item_is_available, prepare_output_playlist};
+        use crate::{config::Config, ipc::OutputPlaylistAction};
+        use we_core::config::OutputBinding;
+
+        let suffix = SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("we-layerd-output-binding-{}-{suffix}", std::process::id()));
+        let mut first = Config {
+            playlists: config(PlaylistMode::Repeat, &["a", "b"]),
+            ..Config::default()
+        };
+        let items = &mut first.playlists.definitions.get_mut("daily").unwrap().items;
+        for item in items {
+            let wallpaper = root.join(&item.wallpaper_id);
+            fs::create_dir_all(&wallpaper).unwrap();
+            fs::write(wallpaper.join("project.json"), r#"{"type":"scene"}"#).unwrap();
+            item.source = wallpaper.to_str().unwrap().to_string();
+        }
+        let mut second = first.clone();
+        let store = super::OutputPlaylistStateStore::default();
+        let mut runtime = prepare_output_playlist("DP-1", Some("daily"), &mut first, &store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.renderer.source, root.join("a").to_str().unwrap());
+        assert_eq!(
+            apply_output_playlist_action(
+                &mut runtime,
+                &mut first,
+                &OutputPlaylistAction::Next,
+                Instant::now(),
+                playlist_item_is_available,
+            )
+            .unwrap(),
+            None,
+        );
+        store.save("DP-1", runtime.snapshot());
+        prepare_output_playlist("DP-1", Some("daily"), &mut first, &store).unwrap().unwrap();
+        prepare_output_playlist("DP-2", Some("daily"), &mut second, &store).unwrap().unwrap();
+        assert_eq!(first.renderer.source, root.join("b").to_str().unwrap());
+        assert_eq!(second.renderer.source, root.join("a").to_str().unwrap());
+        assert_eq!(
+            apply_output_playlist_action(
+                &mut runtime,
+                &mut first,
+                &OutputPlaylistAction::Stop,
+                Instant::now(),
+                playlist_item_is_available,
+            )
+            .unwrap(),
+            Some(OutputBinding::wallpaper("b".to_string(), first.renderer.source.clone())),
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

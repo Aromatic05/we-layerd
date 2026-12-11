@@ -28,7 +28,7 @@ use crate::{
     config::Config,
     hooks::{self, WallpaperAppliedContext, WallpaperAppliedTrigger},
     ipc::{
-        self, ControlCommand, OutputPlaylistAction, PlaylistCommand, ProfileCommand,
+        self, ControlCommand, PlaylistCommand, ProfileCommand,
         RuntimeLoopExit,
     },
     runtime::{
@@ -208,11 +208,16 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
             let playlist_runtime = playlist_runtime.clone();
             let playlist_state_path = playlist_state_path.clone();
             let output_playlist_tx = output_playlist_tx.clone();
+            #[cfg(target_os = "macos")]
+            let output_playlist_state = output_playlist_state.clone();
             let persisted_config_path = persisted_config_path.clone();
             let scene_runtime = scene_runtime.clone();
             move |command| {
                 if let PlaylistCommand::Output { output, action } = &command {
-                    if let OutputPlaylistAction::Play(name) = action {
+                    // Linux reconciles workers from the new binding. macOS validates the
+                    // target in its AppKit session before returning the binding to persist.
+                    #[cfg(target_os = "linux")]
+                    if let ipc::OutputPlaylistAction::Play(name) = action {
                         let next_cfg = desired_cfg
                             .lock()
                             .map_err(|_| anyhow!("failed to read desired output config"))?
@@ -265,6 +270,8 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                             binding,
                             persisted_config_path.as_deref(),
                         )?;
+                        #[cfg(target_os = "macos")]
+                        output_playlist_state.save(output, None);
                         if let Ok(mut scene) = scene_runtime.lock() {
                             scene.manual_override();
                         }
@@ -998,9 +1005,13 @@ fn prepare_backend_source(cfg: &mut Config, backend: BackendKind) -> Result<()> 
             playlist::apply_selection_to_config(cfg, &selection)?;
         }
     }
-    if cfg.renderer.source.trim().is_empty()
-        && !(backend == BackendKind::LayerShell && !cfg.outputs.is_empty())
-    {
+    let output_binding_can_provide_source = match backend {
+        BackendKind::LayerShell => !cfg.outputs.is_empty(),
+        BackendKind::Gnome => false,
+        #[cfg(target_os = "macos")]
+        BackendKind::Macos => !cfg.outputs.is_empty(),
+    };
+    if cfg.renderer.source.trim().is_empty() && !output_binding_can_provide_source {
         return Err(anyhow!(
             "renderer.source is required when no per-output bindings are configured"
         ));

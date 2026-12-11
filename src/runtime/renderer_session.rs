@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
 use std::{os::fd::RawFd, path::Path};
 
 use anyhow::{Context, Result};
@@ -41,6 +43,7 @@ impl RendererSession {
         self.session.set_dmabuf_formats(formats).context("failed to set renderer DMA-BUF formats")
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) unsafe fn set_metal_layer(&mut self, ca_metal_layer: *mut c_void) -> Result<()> {
         self.session
             .set_metal_layer(ca_metal_layer)
@@ -151,4 +154,3 @@ impl RendererSession {
             .context("failed to apply live wallpaper user properties")
     }
 }
-use std::ffi::c_void;

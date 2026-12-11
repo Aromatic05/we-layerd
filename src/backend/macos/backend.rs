@@ -3,11 +3,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
+    time::Instant,
 };
 
 use anyhow::{anyhow, Context, Result};
 use tracing::{info, warn};
 use we_core::{
+    config::OutputBinding,
     install_layout::{expand_tilde, resolve_renderer_library},
     wallpaper::{
         scan_workshop_wallpaper_dir, settings::WallpaperFillMode, WallpaperType,
@@ -18,10 +20,9 @@ use we_renderer::{FillMode, InputEvent, RenderConfig, RuntimeSettings, Source};
 use crate::{
     backend::traits::{BackendCapabilities, BackendContext, BackendKind, WallpaperBackend},
     config::Config,
-    ipc::{ControlCommand, RuntimeLoopExit},
+    ipc::{ControlCommand, OutputPlaylistAction, OutputPlaylistRequest, RuntimeLoopExit},
     runtime::{
-        audio::PulseAudioCapture,
-        playlist::{self, PlaylistSelection},
+        playlist::{self, PlaylistRuntime, PlaylistSelection},
         renderer_session::RendererSession,
         status::{
             FrameStats, OptionsJsonDiagnostics, PresentationStatus, RuntimeDiagnostics,
@@ -31,6 +32,7 @@ use crate::{
 };
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct WeMacosSurfaceInfo {
     display_id: u32,
     metal_layer: *mut c_void,
@@ -135,10 +137,7 @@ impl WallpaperBackend for MacosBackend {
             ctx,
             library_path,
             outputs: Vec::new(),
-            web_audio_tap: None,
-            web_audio_tap_attempted: false,
             manual_paused: false,
-            manual_muted: false,
             ignore_occlusion,
             exit_reason: RuntimeLoopExit::Stop,
             startup_error: None,
@@ -180,8 +179,12 @@ struct OutputSession {
     logical_height: f64,
     render_width: u32,
     render_height: u32,
-    player: OutputPlayer,
+    surface: WeMacosSurfaceInfo,
+    player: Option<OutputPlayer>,
+    playlist: Option<PlaylistRuntime>,
     paused: bool,
+    configured_muted: bool,
+    applied_muted: bool,
     audio_generation: u64,
     last_mouse_x: f32,
     last_mouse_y: f32,
@@ -191,10 +194,7 @@ struct MacosRunState<'a> {
     ctx: BackendContext<'a>,
     library_path: Option<PathBuf>,
     outputs: Vec<OutputSession>,
-    web_audio_tap: Option<PulseAudioCapture>,
-    web_audio_tap_attempted: bool,
     manual_paused: bool,
-    manual_muted: bool,
     ignore_occlusion: bool,
     exit_reason: RuntimeLoopExit,
     startup_error: Option<anyhow::Error>,
@@ -333,22 +333,22 @@ fn build_web_initial_properties_json(
     }
 }
 
-fn resolve_effective_config_for_output(cfg: &Config, output_name: &str) -> Result<(Config, String)> {
-    let mut effective = cfg.clone();
-    if let Some(binding) = cfg.outputs.get(output_name) {
+fn resolve_effective_config_for_output(
+    mut effective: Config,
+    output_name: &str,
+) -> Result<(Config, String)> {
+    if let Some(binding) = effective.outputs.get(output_name) {
         if let (Some(wallpaper_id), Some(source)) =
             (binding.wallpaper_id.as_ref(), binding.source.as_ref())
         {
             let trimmed = source.trim();
             if !trimmed.is_empty() {
-                playlist::apply_selection_to_config(
-                    &mut effective,
-                    &PlaylistSelection {
-                        index: 0,
-                        wallpaper_id: wallpaper_id.clone(),
-                        source: trimmed.to_string(),
-                    },
-                )?;
+                let selection = PlaylistSelection {
+                    index: 0,
+                    wallpaper_id: wallpaper_id.clone(),
+                    source: trimmed.to_string(),
+                };
+                playlist::apply_selection_to_config(&mut effective, &selection)?;
                 let resolved = expand_tilde(&effective.renderer.source)
                     .to_string_lossy()
                     .into_owned();
@@ -406,7 +406,9 @@ fn ensure_moltenvk_icd_env() {
 
 impl OutputSession {
     fn set_paused(&mut self, paused: bool) {
-        match &mut self.player {
+        self.paused = paused;
+        let Some(player) = &mut self.player else { return };
+        match player {
             OutputPlayer::Scene(session) => {
                 if paused {
                     session.pause();
@@ -423,11 +425,14 @@ impl OutputSession {
         }
     }
 
-    fn set_muted(&mut self, muted: bool) {
-        match &mut self.player {
-            OutputPlayer::Scene(session) => {
-                let _ = session.set_muted(muted);
-            }
+    fn set_policy_muted(&mut self, policy_muted: bool) -> Result<()> {
+        let muted = self.configured_muted || policy_muted;
+        if self.applied_muted == muted {
+            return Ok(());
+        }
+        let Some(player) = &mut self.player else { return Ok(()) };
+        match player {
+            OutputPlayer::Scene(session) => session.set_muted(muted)?,
             OutputPlayer::Video { output_idx, volume, speed, fill_mode } => unsafe {
                 we_macos_video_update(*output_idx, *volume, u8::from(muted), *speed, *fill_mode);
             },
@@ -435,13 +440,16 @@ impl OutputSession {
                 we_macos_web_set_audio(*output_idx, u8::from(muted), *volume);
             },
         }
+        self.applied_muted = muted;
+        Ok(())
     }
 
     fn push_audio(&mut self, samples: &[f32]) {
         if samples.is_empty() {
             return;
         }
-        match &mut self.player {
+        let Some(player) = &mut self.player else { return };
+        match player {
             OutputPlayer::Scene(session) => {
                 if session.supports_audio_samples() {
                     let _ = session.push_audio_samples(samples);
@@ -454,8 +462,9 @@ impl OutputSession {
         }
     }
 
-    fn stop(self) {
-        match self.player {
+    fn stop(&mut self) {
+        let Some(player) = self.player.take() else { return };
+        match player {
             OutputPlayer::Scene(session) => session.stop(),
             OutputPlayer::Video { output_idx, .. } => unsafe {
                 we_macos_video_detach(output_idx);
@@ -472,202 +481,343 @@ impl<'a> MacosRunState<'a> {
         if surfaces.is_empty() {
             return Err(anyhow!("no active macOS displays found"));
         }
-        let cache_path = expand_tilde(&self.ctx.cfg.renderer.cache_path);
-        let assets_uri = expand_tilde(&self.ctx.cfg.renderer.assets_path)
-            .to_string_lossy()
-            .into_owned();
-
         for (idx, surf) in surfaces.iter().enumerate() {
-            let output_idx = idx as u32;
             let name = unsafe { CStr::from_ptr(surf.name.as_ptr()) }
                 .to_string_lossy()
                 .into_owned();
-            let (out_cfg, source_uri) =
-                resolve_effective_config_for_output(self.ctx.cfg, &name)?;
-            let (wallpaper_type, resolved) = resolve_macos_source(&source_uri);
-            let muted = out_cfg.renderer.muted || idx > 0;
-            let render_w = out_cfg.renderer.render_width.unwrap_or(surf.render_width).max(2);
-            let render_h = out_cfg.renderer.render_height.unwrap_or(surf.render_height).max(2);
-            let window_id = unsafe { we_macos_window_id(output_idx) };
-
-            let player = match resolved {
-                ResolvedSource::Video { file_path } => {
-                    let c_path = CString::new(file_path.to_string_lossy().as_bytes())
-                        .context("video path contains NUL byte")?;
-                    let fill_code = video_fill_mode_code(out_cfg.renderer.fill_mode);
-                    let rc = unsafe {
-                        we_macos_video_attach(
-                            output_idx,
-                            c_path.as_ptr(),
-                            out_cfg.renderer.volume,
-                            u8::from(muted),
-                            out_cfg.renderer.speed,
-                            fill_code,
-                        )
-                    };
-                    if rc != 0 {
-                        return Err(anyhow!(
-                            "failed to attach macOS AVFoundation video player for {} (rc={rc})",
-                            file_path.display()
-                        ));
-                    }
-                    info!(
-                        output = %name,
-                        window_id,
-                        kind = "video",
-                        file = %file_path.display(),
-                        "macOS desktop surface playing"
-                    );
-                    OutputPlayer::Video {
-                        output_idx,
-                        volume: out_cfg.renderer.volume,
-                        speed: out_cfg.renderer.speed,
-                        fill_mode: fill_code,
-                    }
-                }
-                ResolvedSource::Web { html_path, dir_path, project_json } => {
-                    let c_html = CString::new(html_path.to_string_lossy().as_bytes())
-                        .context("web html path contains NUL byte")?;
-                    let c_dir = CString::new(dir_path.to_string_lossy().as_bytes())
-                        .context("web dir path contains NUL byte")?;
-                    let initial_props = build_web_initial_properties_json(
-                        project_json.as_deref(),
-                        out_cfg.renderer.options_json.as_deref(),
-                    );
-                    let c_props = initial_props
-                        .as_deref()
-                        .and_then(|s| CString::new(s.as_bytes()).ok());
-                    let rc = unsafe {
-                        we_macos_web_attach(
-                            output_idx,
-                            c_html.as_ptr(),
-                            c_dir.as_ptr(),
-                            c_props.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-                            u8::from(muted),
-                            out_cfg.renderer.volume,
-                        )
-                    };
-                    if rc != 0 {
-                        return Err(anyhow!(
-                            "failed to attach macOS WKWebView for {} (rc={rc})",
-                            html_path.display()
-                        ));
-                    }
-                    info!(
-                        output = %name,
-                        window_id,
-                        kind = "web",
-                        file = %html_path.display(),
-                        "macOS desktop surface playing"
-                    );
-                    OutputPlayer::Web { output_idx, volume: out_cfg.renderer.volume }
-                }
-                ResolvedSource::Scene => {
-                    let fps = effective_fps(&out_cfg);
-                    let lib_path = self.library_path.as_deref().ok_or_else(|| {
-                        anyhow!(
-                            "failed to resolve libwallpaper-engine-renderer.dylib for Scene wallpaper"
-                        )
-                    })?;
-                    let mut session =
-                        RendererSession::create(lib_path, Some(&cache_path))
-                            .with_context(|| {
-                                format!("failed to create renderer session for {name}")
-                            })?;
-                    unsafe {
-                        session
-                            .set_metal_layer(surf.metal_layer)
-                            .with_context(|| format!("failed to bind CAMetalLayer for {name}"))?;
-                    }
-                    session.set_source(Source {
-                        uri: source_uri.clone(),
-                        assets_uri: assets_uri.clone(),
-                        fps,
-                        speed: out_cfg.renderer.speed,
-                        volume: out_cfg.renderer.volume,
-                        muted,
-                        options_json: out_cfg.renderer.options_json.clone(),
-                    })?;
-                    session.configure(RenderConfig {
-                        width: render_w,
-                        height: render_h,
-                        enable_valid_layer: false,
-                        prefer_dmabuf: false,
-                        allow_shm_fallback: false,
-                        msaa_samples: out_cfg.renderer.msaa_samples.max(1),
-                        fill_mode: fill_mode_from_config(out_cfg.renderer.fill_mode),
-                        rotation_degrees: out_cfg.renderer.rotation_degrees,
-                    })?;
-                    session.play()?;
-                    info!(
-                        output = %name,
-                        window_id,
-                        kind = "scene",
-                        width = render_w,
-                        height = render_h,
-                        fps = fps,
-                        "macOS desktop surface playing"
-                    );
-                    OutputPlayer::Scene(session)
-                }
-            };
-
-            self.outputs.push(OutputSession {
-                name,
-                source: source_uri,
-                wallpaper_type,
-                logical_x: surf.logical_x,
-                logical_y: surf.logical_y,
-                logical_width: surf.logical_width,
-                logical_height: surf.logical_height,
-                render_width: render_w,
-                render_height: render_h,
-                player,
-                paused: false,
-                audio_generation: 0,
-                last_mouse_x: -1.0,
-                last_mouse_y: -1.0,
-            });
+            let mut config = self.ctx.cfg.clone();
+            let playlist_name = config.outputs.get(&name).and_then(|binding| binding.playlist.clone());
+            let runtime = playlist::prepare_output_playlist(
+                &name,
+                playlist_name.as_deref(),
+                &mut config,
+                &self.ctx.output_playlist_state,
+            )?;
+            let mut output = self.start_output(idx, &name, *surf, config)?;
+            output.playlist = runtime;
+            self.outputs.push(output);
         }
         self.publish_status();
         Ok(())
     }
 
-    fn publish_status(&mut self) {
-        let first = self.outputs.first();
-        let (opt_present, opt_len, opt_valid) = self.ctx.cfg.renderer.options_json_diagnostics();
-        let audio_supported = first
-            .map(|o| matches!(o.wallpaper_type, WallpaperType::Scene | WallpaperType::Web))
-            .unwrap_or(false);
-        let snapshot = RuntimeStatusSnapshot {
-            output_name: first.map(|o| o.name.clone()).unwrap_or_default(),
-            output_source: first.map(|o| o.source.clone()).unwrap_or_default(),
-            runtime: RuntimeDiagnostics {
-                wayland_connected: true,
-                audio_integration_supported: audio_supported,
-                options_json: OptionsJsonDiagnostics {
-                    present: opt_present,
-                    len: opt_len,
-                    valid: opt_valid,
-                },
-                ..RuntimeDiagnostics::default()
-            },
-            presentation: PresentationStatus {
-                configured: first.is_some(),
-                logical_width: first.map(|o| o.logical_width.round() as u32).unwrap_or(0),
-                logical_height: first.map(|o| o.logical_height.round() as u32).unwrap_or(0),
-                render_width: first.map(|o| o.render_width).unwrap_or(0),
-                render_height: first.map(|o| o.render_height).unwrap_or(0),
-                output_mode_width: first.map(|o| o.render_width).unwrap_or(0),
-                output_mode_height: first.map(|o| o.render_height).unwrap_or(0),
-                paused: self.manual_paused || self.outputs.iter().all(|o| o.paused),
-                scale_mode: self.ctx.cfg.general.scale_mode,
-                ..PresentationStatus::default()
-            },
-            frame_stats: FrameStats::default(),
-            ..RuntimeStatusSnapshot::default()
+    fn start_output(
+        &self,
+        idx: usize,
+        name: &str,
+        surf: WeMacosSurfaceInfo,
+        config: Config,
+    ) -> Result<OutputSession> {
+        let output_idx = idx as u32;
+        let (out_cfg, source_uri) = resolve_effective_config_for_output(config, name)?;
+        let (wallpaper_type, resolved) = resolve_macos_source(&source_uri);
+        let configured_muted = out_cfg.renderer.muted || idx > 0;
+        let muted = configured_muted || self.ctx.host_integrations.snapshot_for_output(name).policy.mute;
+        let render_w = out_cfg.renderer.render_width.unwrap_or(surf.render_width).max(2);
+        let render_h = out_cfg.renderer.render_height.unwrap_or(surf.render_height).max(2);
+        let window_id = unsafe { we_macos_window_id(output_idx) };
+        let cache_path = expand_tilde(&out_cfg.renderer.cache_path);
+        let assets_uri = expand_tilde(&out_cfg.renderer.assets_path).to_string_lossy().into_owned();
+
+        let player = match resolved {
+            ResolvedSource::Video { file_path } => {
+                let c_path = CString::new(file_path.to_string_lossy().as_bytes())
+                    .context("video path contains NUL byte")?;
+                let fill_code = video_fill_mode_code(out_cfg.renderer.fill_mode);
+                let rc = unsafe {
+                    we_macos_video_attach(
+                        output_idx,
+                        c_path.as_ptr(),
+                        out_cfg.renderer.volume,
+                        u8::from(muted),
+                        out_cfg.renderer.speed,
+                        fill_code,
+                    )
+                };
+                if rc != 0 {
+                    return Err(anyhow!(
+                        "failed to attach macOS AVFoundation video player for {} (rc={rc})",
+                        file_path.display()
+                    ));
+                }
+                info!(
+                    output = %name,
+                    window_id,
+                    kind = "video",
+                    file = %file_path.display(),
+                    "macOS desktop surface playing"
+                );
+                OutputPlayer::Video {
+                    output_idx,
+                    volume: out_cfg.renderer.volume,
+                    speed: out_cfg.renderer.speed,
+                    fill_mode: fill_code,
+                }
+            }
+            ResolvedSource::Web { html_path, dir_path, project_json } => {
+                let c_html = CString::new(html_path.to_string_lossy().as_bytes())
+                    .context("web html path contains NUL byte")?;
+                let c_dir = CString::new(dir_path.to_string_lossy().as_bytes())
+                    .context("web dir path contains NUL byte")?;
+                let initial_props = build_web_initial_properties_json(
+                    project_json.as_deref(),
+                    out_cfg.renderer.options_json.as_deref(),
+                );
+                let c_props = initial_props
+                    .as_deref()
+                    .and_then(|s| CString::new(s.as_bytes()).ok());
+                let rc = unsafe {
+                    we_macos_web_attach(
+                        output_idx,
+                        c_html.as_ptr(),
+                        c_dir.as_ptr(),
+                        c_props.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                        u8::from(muted),
+                        out_cfg.renderer.volume,
+                    )
+                };
+                if rc != 0 {
+                    return Err(anyhow!(
+                        "failed to attach macOS WKWebView for {} (rc={rc})",
+                        html_path.display()
+                    ));
+                }
+                info!(
+                    output = %name,
+                    window_id,
+                    kind = "web",
+                    file = %html_path.display(),
+                    "macOS desktop surface playing"
+                );
+                OutputPlayer::Web { output_idx, volume: out_cfg.renderer.volume }
+            }
+            ResolvedSource::Scene => {
+                let fps = effective_fps(&out_cfg);
+                let lib_path = self.library_path.as_deref().ok_or_else(|| {
+                    anyhow!(
+                        "failed to resolve libwallpaper-engine-renderer.dylib for Scene wallpaper"
+                    )
+                })?;
+                let mut session =
+                    RendererSession::create(lib_path, Some(&cache_path))
+                        .with_context(|| {
+                            format!("failed to create renderer session for {name}")
+                        })?;
+                unsafe {
+                    session
+                        .set_metal_layer(surf.metal_layer)
+                        .with_context(|| format!("failed to bind CAMetalLayer for {name}"))?;
+                }
+                session.set_source(Source {
+                    uri: source_uri.clone(),
+                    assets_uri,
+                    fps,
+                    speed: out_cfg.renderer.speed,
+                    volume: out_cfg.renderer.volume,
+                    muted,
+                    options_json: out_cfg.renderer.options_json.clone(),
+                })?;
+                session.configure(RenderConfig {
+                    width: render_w,
+                    height: render_h,
+                    enable_valid_layer: false,
+                    prefer_dmabuf: false,
+                    allow_shm_fallback: false,
+                    msaa_samples: out_cfg.renderer.msaa_samples.max(1),
+                    fill_mode: fill_mode_from_config(out_cfg.renderer.fill_mode),
+                    rotation_degrees: out_cfg.renderer.rotation_degrees,
+                })?;
+                session.play()?;
+                info!(
+                    output = %name,
+                    window_id,
+                    kind = "scene",
+                    width = render_w,
+                    height = render_h,
+                    fps = fps,
+                    "macOS desktop surface playing"
+                );
+                OutputPlayer::Scene(session)
+            }
         };
-        (self.ctx.status_sink)(snapshot);
+
+        Ok(OutputSession {
+            name: name.to_string(),
+            source: source_uri,
+            wallpaper_type,
+            logical_x: surf.logical_x,
+            logical_y: surf.logical_y,
+            logical_width: surf.logical_width,
+            logical_height: surf.logical_height,
+            render_width: render_w,
+            render_height: render_h,
+            surface: surf,
+            player: Some(player),
+            playlist: None,
+            paused: false,
+            configured_muted,
+            applied_muted: muted,
+            audio_generation: 0,
+            last_mouse_x: -1.0,
+            last_mouse_y: -1.0,
+        })
+    }
+
+    fn publish_status(&mut self) {
+        let (opt_present, opt_len, opt_valid) = self.ctx.cfg.renderer.options_json_diagnostics();
+        for out in &self.outputs {
+            let runtime = out.playlist.as_ref();
+            (self.ctx.status_sink)(RuntimeStatusSnapshot {
+                output_name: out.name.clone(),
+                output_source: out.source.clone(),
+                output_playlist_active: runtime
+                    .and_then(PlaylistRuntime::active_name)
+                    .map(str::to_string),
+                output_playlist_index: runtime
+                    .and_then(PlaylistRuntime::current_selection)
+                    .map(|selection| selection.index),
+                runtime: RuntimeDiagnostics {
+                    wayland_connected: true,
+                    audio_integration_supported: matches!(
+                        out.wallpaper_type,
+                        WallpaperType::Scene | WallpaperType::Web
+                    ),
+                    options_json: OptionsJsonDiagnostics {
+                        present: opt_present,
+                        len: opt_len,
+                        valid: opt_valid,
+                    },
+                    ..RuntimeDiagnostics::default()
+                },
+                presentation: PresentationStatus {
+                    configured: out.player.is_some(),
+                    logical_width: out.logical_width.round() as u32,
+                    logical_height: out.logical_height.round() as u32,
+                    render_width: out.render_width,
+                    render_height: out.render_height,
+                    output_mode_width: out.render_width,
+                    output_mode_height: out.render_height,
+                    paused: out.paused,
+                    scale_mode: self.ctx.cfg.general.scale_mode,
+                    ..PresentationStatus::default()
+                },
+                frame_stats: FrameStats::default(),
+                ..RuntimeStatusSnapshot::default()
+            });
+        }
+    }
+
+    fn switch_playlist_output(
+        &mut self,
+        idx: usize,
+        config: Config,
+        runtime: PlaylistRuntime,
+    ) -> Result<()> {
+        let out = &mut self.outputs[idx];
+        let paused = out.paused;
+        let name = out.name.clone();
+        let surface = out.surface;
+        let mut previous_config = self.ctx.cfg.clone();
+        if let Some(selection) = out.playlist.as_ref().and_then(PlaylistRuntime::current_selection) {
+            playlist::apply_selection_to_config(&mut previous_config, &selection)?;
+        }
+        let previous_runtime = out.playlist.take();
+        out.stop();
+        match self.start_output(idx, &name, surface, config) {
+            Ok(mut output) => {
+                output.playlist = Some(runtime);
+                if paused {
+                    output.set_paused(true);
+                }
+                self.ctx.output_playlist_state.save(
+                    &name,
+                    output.playlist.as_ref().and_then(PlaylistRuntime::snapshot),
+                );
+                self.outputs[idx] = output;
+                Ok(())
+            }
+            Err(error) => {
+                match self.start_output(idx, &name, surface, previous_config) {
+                    Ok(mut output) => {
+                        output.playlist = previous_runtime;
+                        if paused {
+                            output.set_paused(true);
+                        }
+                        self.outputs[idx] = output;
+                    }
+                    Err(restore_error) => {
+                        warn!(output = %name, %restore_error, "failed to restore previous wallpaper");
+                        self.outputs[idx].playlist = previous_runtime;
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn handle_playlist_request(
+        &mut self,
+        request: &OutputPlaylistRequest,
+    ) -> Result<Option<OutputBinding>> {
+        let idx = self.outputs.iter().position(|out| out.name == request.output)
+            .with_context(|| format!("output '{}' is not active", request.output))?;
+        let mut config = self.ctx.cfg.clone();
+        let now = Instant::now();
+        if let OutputPlaylistAction::Play(name) = &request.action {
+            let mut runtime = PlaylistRuntime::new(config.playlists.clone(), playlist::random_seed());
+            playlist::apply_output_playlist_action(
+                &mut runtime,
+                &mut config,
+                &request.action,
+                now,
+                playlist::playlist_item_is_available,
+            )?;
+            return Ok(Some(OutputBinding::playlist(name.clone())));
+        }
+
+        let mut runtime = self.outputs[idx].playlist.clone()
+            .with_context(|| format!("output '{}' is not bound to a playlist", request.output))?;
+        let binding = playlist::apply_output_playlist_action(
+            &mut runtime,
+            &mut config,
+            &request.action,
+            now,
+            playlist::playlist_item_is_available,
+        )?;
+        if binding.is_none() {
+            let result = self.switch_playlist_output(idx, config, runtime);
+            self.publish_status();
+            result?;
+        }
+        Ok(binding)
+    }
+
+    fn advance_due_playlists(&mut self, now: Instant) {
+        let mut changed = false;
+        for idx in 0..self.outputs.len() {
+            let out = &mut self.outputs[idx];
+            let Some(runtime) = out.playlist.as_mut() else { continue };
+            if !runtime.is_due(now) {
+                continue;
+            }
+            let mut next = runtime.clone();
+            let Some(selection) = next.due_selection(now, playlist::playlist_item_is_available) else {
+                *runtime = next;
+                continue;
+            };
+            let mut config = self.ctx.cfg.clone();
+            let result = playlist::apply_selection_to_config(&mut config, &selection)
+                .and_then(|()| self.switch_playlist_output(idx, config, next));
+            if let Err(error) = result {
+                let out = &mut self.outputs[idx];
+                out.playlist.as_mut().expect("active playlist").pause(now);
+                warn!(output = %out.name, %error, "failed to advance playlist");
+            }
+            changed = true;
+        }
+        if changed {
+            self.publish_status();
+        }
     }
 
     fn apply_live_update(&mut self) {
@@ -675,18 +825,26 @@ impl<'a> MacosRunState<'a> {
             return;
         };
         for (idx, out) in self.outputs.iter_mut().enumerate() {
-            let out_cfg = resolve_effective_config_for_output(&desired, &out.name)
-                .map(|(cfg, _)| cfg)
-                .unwrap_or_else(|_| desired.clone());
+            let mut config = desired.clone();
+            if let Some(selection) = out.playlist.as_ref().and_then(PlaylistRuntime::current_selection) {
+                if let Err(error) = playlist::apply_selection_to_config(&mut config, &selection) {
+                    warn!(output = %out.name, %error, "failed to apply playlist settings");
+                    continue;
+                }
+            }
+            let Ok((out_cfg, _)) = resolve_effective_config_for_output(config, &out.name) else {
+                continue;
+            };
             let fps = effective_fps(&out_cfg);
-            let muted = out_cfg.renderer.muted || self.manual_muted || idx > 0;
-            match &mut out.player {
+            out.configured_muted = out_cfg.renderer.muted || idx > 0;
+            let Some(player) = &mut out.player else { continue };
+            match player {
                 OutputPlayer::Scene(session) => {
                     let _ = session.apply_runtime_settings(RuntimeSettings {
                         fps: Some(fps),
                         speed: Some(out_cfg.renderer.speed),
                         volume: Some(out_cfg.renderer.volume),
-                        muted: Some(muted),
+                        muted: None,
                         fill_mode: Some(fill_mode_from_config(out_cfg.renderer.fill_mode)),
                     });
                     if let Some(json) = out_cfg.renderer.options_json.as_deref() {
@@ -701,7 +859,7 @@ impl<'a> MacosRunState<'a> {
                         we_macos_video_update(
                             *output_idx,
                             *volume,
-                            u8::from(muted),
+                            u8::from(out.applied_muted),
                             *speed,
                             *fill_mode,
                         );
@@ -710,7 +868,7 @@ impl<'a> MacosRunState<'a> {
                 OutputPlayer::Web { output_idx, volume } => {
                     *volume = out_cfg.renderer.volume;
                     unsafe {
-                        we_macos_web_set_audio(*output_idx, u8::from(muted), *volume);
+                        we_macos_web_set_audio(*output_idx, u8::from(out.applied_muted), *volume);
                     }
                     if let Some(props) =
                         build_web_initial_properties_json(None, out_cfg.renderer.options_json.as_deref())
@@ -754,62 +912,54 @@ impl<'a> MacosRunState<'a> {
                 }
                 ControlCommand::Pause => {
                     self.manual_paused = true;
-                    self.publish_status();
+                    for out in &mut self.outputs {
+                        if let Some(runtime) = &mut out.playlist {
+                            runtime.pause(Instant::now());
+                        }
+                    }
                 }
                 ControlCommand::Resume => {
                     self.manual_paused = false;
-                    self.publish_status();
-                }
-                ControlCommand::Mute => {
-                    self.manual_muted = true;
                     for out in &mut self.outputs {
-                        out.set_muted(true);
+                        if let Some(runtime) = &mut out.playlist {
+                            runtime.resume(Instant::now());
+                        }
                     }
                 }
-                ControlCommand::Unmute => {
-                    self.manual_muted = false;
-                    for (idx, out) in self.outputs.iter_mut().enumerate() {
-                        out.set_muted(idx > 0);
-                    }
-                }
+                ControlCommand::Mute | ControlCommand::Unmute => {}
                 ControlCommand::LiveUpdate => {
                     self.apply_live_update();
                 }
             }
         }
 
-        // If any output is a Web wallpaper and HostIntegrations audio is not enabled,
-        // start an on-demand CoreAudio Process Tap so Web visualizers work out of the box.
-        let has_web = self.outputs.iter().any(|o| o.wallpaper_type == WallpaperType::Web);
-        if has_web && !self.ctx.cfg.integrations.audio_spectrum && !self.web_audio_tap_attempted {
-            self.web_audio_tap_attempted = true;
-            match PulseAudioCapture::connect("@DEFAULT_MONITOR@", 48_000, 30, || false) {
-                Ok(Some(cap)) => {
-                    info!("started on-demand macOS CoreAudio Process Tap for Web wallpaper");
-                    self.web_audio_tap = Some(cap);
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    warn!(error = %err, "on-demand macOS audio tap unavailable for Web wallpaper");
+        if let Some(receiver) = self.ctx.output_playlist_rx {
+            while let Ok(request) = receiver.try_recv() {
+                let result = self.handle_playlist_request(&request).map_err(|error| error.to_string());
+                let reconfigure = matches!(&result, Ok(Some(_)));
+                let _ = request.reply.send(result);
+                if reconfigure {
+                    // IPC will persist the binding and send Reconfigure.
+                    return true;
                 }
             }
         }
-        let fallback_web_spectrum = self
-            .web_audio_tap
-            .as_mut()
-            .and_then(|cap| cap.poll_spectrum().ok().flatten());
+        self.advance_due_playlists(Instant::now());
 
         let global_sleep = state.screen_asleep != 0 || state.session_inactive != 0;
         let interactive = self.ctx.cfg.general.interactive;
         let mut status_dirty = false;
 
         for (idx, out) in self.outputs.iter_mut().enumerate() {
+            let snapshot = self.ctx.host_integrations.snapshot_for_output(&out.name);
+            if let Err(error) = out.set_policy_muted(snapshot.policy.mute) {
+                warn!(output = %out.name, %error, "failed to apply mute state");
+            }
             let occluded = !self.ignore_occlusion
                 && idx < 64
                 && ((state.occluded_mask & (1u64 << idx)) != 0);
             let should_pause = self.manual_paused || global_sleep || occluded;
             if should_pause != out.paused {
-                out.paused = should_pause;
                 status_dirty = true;
                 out.set_paused(should_pause);
                 if should_pause {
@@ -828,14 +978,11 @@ impl<'a> MacosRunState<'a> {
                 continue;
             }
 
-            let snapshot = self.ctx.host_integrations.snapshot_for_output(&out.name);
-            if snapshot.audio_generation != out.audio_generation {
+            if self.ctx.cfg.integrations.audio_spectrum
+                && snapshot.audio_generation != out.audio_generation
+            {
                 out.audio_generation = snapshot.audio_generation;
                 out.push_audio(&snapshot.audio);
-            } else if out.wallpaper_type == WallpaperType::Web {
-                if let Some(samples) = fallback_web_spectrum.as_ref() {
-                    out.push_audio(samples);
-                }
             }
 
             if interactive && out.logical_width > 0.0 && out.logical_height > 0.0 {
@@ -846,19 +993,19 @@ impl<'a> MacosRunState<'a> {
                     out.last_mouse_x = nx;
                     out.last_mouse_y = ny;
                     match &mut out.player {
-                        OutputPlayer::Scene(session) => {
+                        Some(OutputPlayer::Scene(session)) => {
                             let _ = session
                                 .session
                                 .send_input_event(InputEvent::PointerMove { x: nx, y: ny });
                         }
-                        OutputPlayer::Web { output_idx, .. } => unsafe {
+                        Some(OutputPlayer::Web { output_idx, .. }) => unsafe {
                             we_macos_web_pointer_move(*output_idx, nx as f64, ny as f64);
                         },
-                        OutputPlayer::Video { .. } => {}
+                        Some(OutputPlayer::Video { .. }) | None => {}
                     }
                 }
             }
-            if let OutputPlayer::Scene(session) = &mut out.player {
+            if let Some(OutputPlayer::Scene(session)) = &mut out.player {
                 if let Err(err) = session.tick() {
                     warn!(output = %out.name, error = %err, "renderer tick error");
                 }
@@ -871,8 +1018,7 @@ impl<'a> MacosRunState<'a> {
     }
 
     fn stop_all(&mut self) {
-        self.web_audio_tap = None;
-        for out in self.outputs.drain(..) {
+        for mut out in self.outputs.drain(..) {
             out.stop();
         }
     }

@@ -6,6 +6,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -54,64 +55,53 @@ typedef void (*WeMacosOnStartFn)(const WeMacosSurfaceInfo* surfaces,
 typedef int32_t (*WeMacosOnTickFn)(const WeMacosTickState* state, void* userdata);
 typedef void (*WeMacosOnStopFn)(void* userdata);
 
-static void fill_output_name(CGDirectDisplayID /*display_id*/,
-                             NSScreen* screen,
-                             uint32_t index,
+static bool fill_output_name(NSScreen* screen, CGDirectDisplayID* display_id,
                              char out_name[128]) {
-    std::string label;
-    if (screen != nil) {
-        if (@available(macOS 10.15, *)) {
-            NSString* localized = screen.localizedName;
-            if (localized != nil && localized.length > 0) {
-                label = [localized UTF8String];
-            }
-        }
+    NSNumber* number = screen.deviceDescription[@"NSScreenNumber"];
+    if (number == nil) return false;
+    *display_id = number.unsignedIntValue;
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(*display_id);
+    if (uuid == nullptr) return false;
+    NSString* uuidString = CFBridgingRelease(CFUUIDCreateString(kCFAllocatorDefault, uuid));
+    CFRelease(uuid);
+    if (uuidString == nil) return false;
+
+    // A single IPC token, with room reserved for the full unique display suffix.
+    NSString* label = [[screen.localizedName
+        componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        componentsJoinedByString:@"-"];
+    const char* labelBytes = label.UTF8String;
+    if (labelBytes == nullptr) return false;
+    size_t labelLength = std::min(std::strlen(labelBytes), size_t{90});
+    while ((static_cast<unsigned char>(labelBytes[labelLength]) & 0xC0) == 0x80) {
+        --labelLength;
     }
-    if (label.empty()) {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "Display-%u", index + 1);
-        label = buf;
-    }
-    std::snprintf(out_name, 128, "%s", label.c_str());
+    std::snprintf(out_name, 128, "%.*s-%s", static_cast<int>(labelLength), labelBytes,
+                  uuidString.UTF8String);
+    return true;
 }
 
 uint32_t we_macos_enumerate_outputs(WeMacosOutputInfo* out_buf, uint32_t capacity) {
     @autoreleasepool {
-        CGDirectDisplayID displays[32];
-        uint32_t display_count = 0;
-        if (CGGetActiveDisplayList(32, displays, &display_count) != kCGErrorSuccess) {
-            return 0;
-        }
-        NSArray<NSScreen*>* screens = [NSScreen screens];
         uint32_t written = 0;
-        for (uint32_t i = 0; i < display_count && written < capacity; ++i) {
-            CGDirectDisplayID did = displays[i];
-            CGRect bounds = CGDisplayBounds(did);
-            size_t pw = CGDisplayPixelsWide(did);
-            size_t ph = CGDisplayPixelsHigh(did);
-
-            NSScreen* matched = nil;
-            for (NSScreen* s in screens) {
-                NSNumber* num = s.deviceDescription[@"NSScreenNumber"];
-                if (num != nil && (CGDirectDisplayID)[num unsignedIntValue] == did) {
-                    matched = s;
-                    break;
-                }
-            }
-            double scale = matched != nil ? matched.backingScaleFactor : 1.0;
-            if (pw == 0) pw = (size_t)std::llround(bounds.size.width * scale);
-            if (ph == 0) ph = (size_t)std::llround(bounds.size.height * scale);
-
+        for (NSScreen* screen in [NSScreen screens]) {
+            if (written == capacity) break;
             WeMacosOutputInfo info {};
-            info.display_id = did;
-            info.pixel_width = (uint32_t)pw;
-            info.pixel_height = (uint32_t)ph;
+            if (!fill_output_name(screen, &info.display_id, info.name)) continue;
+            CGRect bounds = CGDisplayBounds(info.display_id);
+            info.pixel_width = (uint32_t)CGDisplayPixelsWide(info.display_id);
+            info.pixel_height = (uint32_t)CGDisplayPixelsHigh(info.display_id);
+            if (info.pixel_width == 0) {
+                info.pixel_width = (uint32_t)std::llround(bounds.size.width * screen.backingScaleFactor);
+            }
+            if (info.pixel_height == 0) {
+                info.pixel_height = (uint32_t)std::llround(bounds.size.height * screen.backingScaleFactor);
+            }
             info.logical_x = bounds.origin.x;
             info.logical_y = bounds.origin.y;
             info.logical_width = bounds.size.width;
             info.logical_height = bounds.size.height;
-            info.backing_scale = scale;
-            fill_output_name(did, matched, i, info.name);
+            info.backing_scale = screen.backingScaleFactor;
             out_buf[written++] = info;
         }
         return written;
@@ -384,8 +374,9 @@ static __weak WeLayerdMacosDelegate* g_active_delegate = nil;
     dids.reserve(screens.count);
 
     double scale = self.renderScale > 0.0 ? self.renderScale : 1.0;
-    uint32_t idx = 0;
     for (NSScreen* screen in screens) {
+        WeMacosSurfaceInfo info {};
+        if (!fill_output_name(screen, &info.display_id, info.name)) continue;
         NSRect frame = screen.frame;
         uint32_t renderW = (uint32_t)(std::llround(frame.size.width * scale) & ~1LL);
         uint32_t renderH = (uint32_t)(std::llround(frame.size.height * scale) & ~1LL);
@@ -424,12 +415,7 @@ static __weak WeLayerdMacosDelegate* g_active_delegate = nil;
         [self.windows addObject:win];
         [self.layers addObject:layer];
 
-        NSNumber* num = screen.deviceDescription[@"NSScreenNumber"];
-        CGDirectDisplayID did = num != nil ? (CGDirectDisplayID)[num unsignedIntValue] : idx;
-        dids.push_back(did);
-
-        WeMacosSurfaceInfo info {};
-        info.display_id = did;
+        dids.push_back(info.display_id);
         info.metal_layer = (__bridge void*)layer;
         info.render_width = renderW;
         info.render_height = renderH;
@@ -437,9 +423,7 @@ static __weak WeLayerdMacosDelegate* g_active_delegate = nil;
         info.logical_y = frame.origin.y;
         info.logical_width = frame.size.width;
         info.logical_height = frame.size.height;
-        fill_output_name(did, screen, idx, info.name);
         surfaces.push_back(info);
-        ++idx;
     }
     self.displayIds = std::move(dids);
 
