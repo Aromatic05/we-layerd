@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, Write};
 
-use we_core::steam::{discover_steam_api_library, WALLPAPER_ENGINE_APP_ID};
+use we_core::steam::{discover_steam_api_candidates, WALLPAPER_ENGINE_APP_ID};
 use we_workshop::{
     protocol::{WorkshopRequest, WorkshopResponse},
     steam_api::SteamUgcSession,
@@ -67,10 +67,14 @@ fn main() {
 }
 
 fn connect_session() -> Result<SteamUgcSession, (String, String)> {
-    let Some(lib_path) = discover_steam_api_library() else {
+    let candidates = discover_steam_api_candidates();
+    let Some(lib_path) = candidates
+        .into_iter()
+        .find(|path| SteamUgcSession::is_compatible_library(path))
+    else {
         return Err((
             "steam_library_not_found".into(),
-            "Could not find Steam's libsteam_api.so. Set WE_STEAM_API_PATH or install Steam."
+            "Could not find a compatible 64-bit libsteam_api.so (with SteamUGC ManualDispatch). Set WE_STEAM_API_PATH or install Steam."
                 .into(),
         ));
     };

@@ -214,6 +214,20 @@ pub struct SteamUgcSession {
 }
 
 impl SteamUgcSession {
+    pub fn is_compatible_library(library_path: &Path) -> bool {
+        let Ok(lib) = (unsafe { Library::new(library_path) }) else {
+            return false;
+        };
+        let has_init = unsafe { lib.get::<FnInitFlat>(b"SteamAPI_InitFlat\0") }.is_ok()
+            || unsafe { lib.get::<FnInitSafe>(b"SteamAPI_InitSafe\0") }.is_ok();
+        let has_md =
+            unsafe { lib.get::<FnManualDispatchInit>(b"SteamAPI_ManualDispatch_Init\0") }.is_ok();
+        let has_ugc = UGC_INTERFACE_SYMBOLS
+            .iter()
+            .any(|sym| unsafe { lib.get::<FnSteamUgcAccessor>(sym) }.is_ok());
+        has_init && has_md && has_ugc
+    }
+
     pub fn connect(library_path: &Path) -> Result<Self> {
         let lib = unsafe { Library::new(library_path) }
             .with_context(|| format!("failed to load {}", library_path.display()))?;
@@ -728,16 +742,17 @@ impl Drop for QueryHandleGuard {
     }
 }
 
+const UGC_INTERFACE_SYMBOLS: &[&[u8]] = &[
+    b"SteamAPI_SteamUGC_v021\0",
+    b"SteamAPI_SteamUGC_v020\0",
+    b"SteamAPI_SteamUGC_v018\0",
+    b"SteamAPI_SteamUGC_v017\0",
+    b"SteamAPI_SteamUGC_v016\0",
+    b"SteamAPI_SteamUGC_v015\0",
+];
+
 fn resolve_ugc_interface(lib: &Library) -> Result<*mut c_void> {
-    const VERSIONS: &[&[u8]] = &[
-        b"SteamAPI_SteamUGC_v021\0",
-        b"SteamAPI_SteamUGC_v020\0",
-        b"SteamAPI_SteamUGC_v018\0",
-        b"SteamAPI_SteamUGC_v017\0",
-        b"SteamAPI_SteamUGC_v016\0",
-        b"SteamAPI_SteamUGC_v015\0",
-    ];
-    for symbol in VERSIONS {
+    for symbol in UGC_INTERFACE_SYMBOLS {
         if let Ok(accessor) = unsafe { lib.get::<FnSteamUgcAccessor>(symbol) } {
             let ptr = unsafe { accessor() };
             if !ptr.is_null() {
