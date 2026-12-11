@@ -17,6 +17,7 @@ use crate::{
     config::Config,
     ipc::{ControlCommand, RuntimeLoopExit},
     runtime::{
+        playlist::{self, PlaylistSelection},
         renderer_session::RendererSession,
         status::{
             FrameStats, OptionsJsonDiagnostics, PresentationStatus, RuntimeDiagnostics,
@@ -152,20 +153,44 @@ fn effective_fps(cfg: &Config) -> i32 {
     capped as i32
 }
 
-fn resolve_source_for_output(cfg: &Config, output_name: &str) -> Result<String> {
+fn resolve_effective_config_for_output(cfg: &Config, output_name: &str) -> Result<(Config, String)> {
+    let mut effective = cfg.clone();
     if let Some(binding) = cfg.outputs.get(output_name) {
+        if let (Some(wallpaper_id), Some(source)) =
+            (binding.wallpaper_id.as_ref(), binding.source.as_ref())
+        {
+            let trimmed = source.trim();
+            if !trimmed.is_empty() {
+                playlist::apply_selection_to_config(
+                    &mut effective,
+                    &PlaylistSelection {
+                        index: 0,
+                        wallpaper_id: wallpaper_id.clone(),
+                        source: trimmed.to_string(),
+                    },
+                )?;
+                let resolved = expand_tilde(&effective.renderer.source)
+                    .to_string_lossy()
+                    .into_owned();
+                return Ok((effective, resolved));
+            }
+        }
         if let Some(source) = binding.source.as_deref() {
             let trimmed = source.trim();
             if !trimmed.is_empty() {
-                return Ok(expand_tilde(trimmed).to_string_lossy().into_owned());
+                let resolved = expand_tilde(trimmed).to_string_lossy().into_owned();
+                effective.renderer.source = resolved.clone();
+                return Ok((effective, resolved));
             }
         }
     }
-    let global = cfg.renderer.source.trim();
+    let global = effective.renderer.source.trim();
     if global.is_empty() {
         return Err(anyhow!("renderer.source is empty for output {output_name}"));
     }
-    Ok(expand_tilde(global).to_string_lossy().into_owned())
+    let resolved = expand_tilde(global).to_string_lossy().into_owned();
+    effective.renderer.source = resolved.clone();
+    Ok((effective, resolved))
 }
 
 fn ensure_moltenvk_icd_env() {
@@ -206,13 +231,14 @@ impl<'a> MacosRunState<'a> {
         let assets_uri = expand_tilde(&self.ctx.cfg.renderer.assets_path)
             .to_string_lossy()
             .into_owned();
-        let fps = effective_fps(self.ctx.cfg);
 
         for (idx, surf) in surfaces.iter().enumerate() {
             let name = unsafe { CStr::from_ptr(surf.name.as_ptr()) }
                 .to_string_lossy()
                 .into_owned();
-            let source_uri = resolve_source_for_output(self.ctx.cfg, &name)?;
+            let (out_cfg, source_uri) =
+                resolve_effective_config_for_output(self.ctx.cfg, &name)?;
+            let fps = effective_fps(&out_cfg);
             let mut session = RendererSession::create(&self.library_path, Some(&cache_path))
                 .with_context(|| format!("failed to create renderer session for {name}"))?;
             unsafe {
@@ -221,29 +247,28 @@ impl<'a> MacosRunState<'a> {
                     .with_context(|| format!("failed to bind CAMetalLayer for {name}"))?;
             }
 
-            let muted = self.ctx.cfg.renderer.muted || idx > 0;
+            let muted = out_cfg.renderer.muted || idx > 0;
             session.set_source(Source {
                 uri: source_uri.clone(),
                 assets_uri: assets_uri.clone(),
                 fps,
-                speed: self.ctx.cfg.renderer.speed,
-                volume: self.ctx.cfg.renderer.volume,
+                speed: out_cfg.renderer.speed,
+                volume: out_cfg.renderer.volume,
                 muted,
-                options_json: self.ctx.cfg.renderer.options_json.clone(),
+                options_json: out_cfg.renderer.options_json.clone(),
             })?;
 
-            let render_w = self.ctx.cfg.renderer.render_width.unwrap_or(surf.render_width).max(2);
-            let render_h =
-                self.ctx.cfg.renderer.render_height.unwrap_or(surf.render_height).max(2);
+            let render_w = out_cfg.renderer.render_width.unwrap_or(surf.render_width).max(2);
+            let render_h = out_cfg.renderer.render_height.unwrap_or(surf.render_height).max(2);
             session.configure(RenderConfig {
                 width: render_w,
                 height: render_h,
                 enable_valid_layer: false,
                 prefer_dmabuf: false,
                 allow_shm_fallback: false,
-                msaa_samples: self.ctx.cfg.renderer.msaa_samples.max(1),
-                fill_mode: fill_mode_from_config(self.ctx.cfg.renderer.fill_mode),
-                rotation_degrees: self.ctx.cfg.renderer.rotation_degrees,
+                msaa_samples: out_cfg.renderer.msaa_samples.max(1),
+                fill_mode: fill_mode_from_config(out_cfg.renderer.fill_mode),
+                rotation_degrees: out_cfg.renderer.rotation_degrees,
             })?;
             session.play()?;
 
@@ -315,17 +340,20 @@ impl<'a> MacosRunState<'a> {
         let Ok(desired) = self.ctx.desired_cfg.lock().map(|g| g.clone()) else {
             return;
         };
-        let fps = effective_fps(&desired);
         for (idx, out) in self.outputs.iter_mut().enumerate() {
-            let muted = desired.renderer.muted || self.manual_muted || idx > 0;
+            let out_cfg = resolve_effective_config_for_output(&desired, &out.name)
+                .map(|(cfg, _)| cfg)
+                .unwrap_or_else(|_| desired.clone());
+            let fps = effective_fps(&out_cfg);
+            let muted = out_cfg.renderer.muted || self.manual_muted || idx > 0;
             let _ = out.session.apply_runtime_settings(RuntimeSettings {
                 fps: Some(fps),
-                speed: Some(desired.renderer.speed),
-                volume: Some(desired.renderer.volume),
+                speed: Some(out_cfg.renderer.speed),
+                volume: Some(out_cfg.renderer.volume),
                 muted: Some(muted),
-                fill_mode: Some(fill_mode_from_config(desired.renderer.fill_mode)),
+                fill_mode: Some(fill_mode_from_config(out_cfg.renderer.fill_mode)),
             });
-            if let Some(json) = desired.renderer.options_json.as_deref() {
+            if let Some(json) = out_cfg.renderer.options_json.as_deref() {
                 let _ = out.session.set_user_properties_json(json);
             }
         }
