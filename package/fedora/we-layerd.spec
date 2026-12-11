@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           we-layerd
-Version:        0.2.13
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Native Wallpaper Engine wallpaper daemon for Wayland
 
@@ -141,6 +141,9 @@ readelf -d %{buildroot}%{_prefix}/lib/libwallpaper-engine-renderer.so \
 %license %{_licensedir}/%{name}/RENDERER-LICENSE
 
 %changelog
+* Sat Dec 12 2026 Aromatic05 <noreply@example.invalid> - 0.3.0-1
+- Prepare 0.3.0
+
 * Tue Dec 08 2026 Aromatic05 <noreply@example.invalid> - 0.2.13-1
 - Prepare 0.2.13
 
