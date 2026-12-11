@@ -1,8 +1,10 @@
 /target
+/.deps/
 package/source-out/
 package/fedora/out/
 package/ubuntu/out/
 package/appimage/out/
+package/macos/out/
 
 # Local machine notes
 LOCAL_NOTES.md
