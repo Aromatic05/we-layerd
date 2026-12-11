@@ -20,6 +20,7 @@ const STEAM_BASE_PATHS: &[&str] = &[
     ".steam/steam",
     ".var/app/com.valvesoftware.Steam/.local/share/Steam",
     "snap/steam/common/.local/share/Steam",
+    "Library/Application Support/Steam",
 ];
 
 pub const STEAM_API_ENV_VAR: &str = "WE_STEAM_API_PATH";

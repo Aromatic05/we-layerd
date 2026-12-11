@@ -1,5 +1,5 @@
 use std::{
-    ffi::CString,
+    ffi::{c_void, CString},
     os::fd::{FromRawFd, OwnedFd, RawFd},
     path::Path,
     sync::Arc,
@@ -254,6 +254,8 @@ pub enum Error {
     AudioSamplesUnavailable,
     #[error("audio-spectrum payload must contain 1..=4096 finite samples")]
     InvalidAudioSamples,
+    #[error("loaded renderer library does not expose macOS CAMetalLayer presentation")]
+    MetalLayerUnavailable,
 }
 
 impl RendererLibrary {
@@ -441,6 +443,17 @@ impl Session {
             return Err(Error::MediaUnavailable);
         };
         self.check_status(status, "we_session_set_media_state")
+    }
+
+    /// # Safety
+    ///
+    /// `ca_metal_layer` must be a valid `CAMetalLayer*` pointer (or null to detach) that remains
+    /// alive for the duration of direct surface rendering on this session.
+    pub unsafe fn set_metal_layer(&mut self, ca_metal_layer: *mut c_void) -> Result<(), Error> {
+        let Some(status) = self.library.session_set_metal_layer(self.raw, ca_metal_layer) else {
+            return Err(Error::MetalLayerUnavailable);
+        };
+        self.check_status(status, "we_session_set_metal_layer")
     }
 
     pub fn push_audio_samples(&mut self, samples: &[f32]) -> Result<(), Error> {
