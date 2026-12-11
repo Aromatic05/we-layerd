@@ -307,6 +307,7 @@ Requires **Apple Silicon** and **macOS 13.0 or later**.
    ```bash
    cmake -S third_party/wallpaper-engine-renderer -B target/macos-renderer-build \
      -DCMAKE_BUILD_TYPE=Release \
+     -DCMAKE_CXX_FLAGS="-D__EMULATE_UUID=1" \
      -DBUILD_TESTING=OFF \
      -DHANABI_BUILD_VENDORED_DXC=OFF
    cmake --build target/macos-renderer-build --target wallpaper-engine-renderer --parallel "$(sysctl -n hw.ncpu)"

@@ -307,6 +307,7 @@ AppImage 有意排除宿主机 glibc、动态加载器和 OpenGL/Vulkan/VA-API �
    ```bash
    cmake -S third_party/wallpaper-engine-renderer -B target/macos-renderer-build \
      -DCMAKE_BUILD_TYPE=Release \
+     -DCMAKE_CXX_FLAGS="-D__EMULATE_UUID=1" \
      -DBUILD_TESTING=OFF \
      -DHANABI_BUILD_VENDORED_DXC=OFF
    cmake --build target/macos-renderer-build --target wallpaper-engine-renderer --parallel "$(sysctl -n hw.ncpu)"

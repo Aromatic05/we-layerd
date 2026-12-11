@@ -735,6 +735,7 @@ jobs:
           cmake -S third_party/wallpaper-engine-renderer -B target/macos-renderer-build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_CXX_FLAGS="-D__EMULATE_UUID=1" \
             -DCMAKE_PREFIX_PATH="${vulkan_sdk}" \
             -DVulkan_ROOT="${vulkan_sdk}" \
             -DHANABI_DXC_ROOT="${vulkan_sdk}" \
