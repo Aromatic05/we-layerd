@@ -450,6 +450,7 @@ pub(crate) enum Text {
     WorkshopSortPopular,
     WorkshopSortRecent,
     WorkshopSortTopRated,
+    WorkshopSortSubscribed,
     WorkshopAgeEveryone,
     WorkshopAgeQuestionable,
     WorkshopAgeAll,

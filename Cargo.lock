@@ -5739,6 +5739,7 @@ dependencies = [
  "resvg 0.42.0",
  "rfd",
  "serde_json",
+ "tokio",
  "toml",
  "tray-icon",
  "we-core",

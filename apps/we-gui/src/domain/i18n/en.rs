@@ -260,6 +260,7 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::WorkshopSortPopular => "Most subscribed",
         Text::WorkshopSortRecent => "Most recent",
         Text::WorkshopSortTopRated => "Top rated",
+        Text::WorkshopSortSubscribed => "Subscribed",
         Text::WorkshopAgeEveryone => "Everyone",
         Text::WorkshopAgeQuestionable => "+Questionable",
         Text::WorkshopAgeAll => "All ages",

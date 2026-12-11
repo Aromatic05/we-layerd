@@ -159,7 +159,7 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                         if snap.state.installed && !snap.state.is_busy() {
                             app.workshop.active_downloads.remove(&id);
                             app.workshop.persist_cache();
-                            return scan_single_wallpaper(app, id);
+                            return scan_single_wallpaper(app, id, snap.install_folder);
                         }
                         app.workshop.active_downloads.insert(id);
                     } else {
@@ -214,12 +214,12 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             let Ok(states) = result else {
                 return Task::none();
             };
-            let mut finished_ids = Vec::new();
+            let mut finished = Vec::new();
             for snap in &states {
                 apply_snapshot_to_state(app, snap);
                 if snap.state.installed && !snap.state.is_busy() {
                     app.workshop.active_downloads.remove(&snap.id);
-                    finished_ids.push(snap.id);
+                    finished.push((snap.id, snap.install_folder.clone()));
                 } else if !snap.state.subscribed && !snap.state.is_busy() {
                     app.workshop.active_downloads.remove(&snap.id);
                 }
@@ -227,9 +227,9 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             if app.main_view != MainView::Workshop && app.workshop.active_downloads.is_empty() {
                 workshop_service::disconnect();
             }
-            let tasks: Vec<Task<Message>> = finished_ids
+            let tasks: Vec<Task<Message>> = finished
                 .into_iter()
-                .map(|id| scan_single_wallpaper(app, id))
+                .map(|(id, install_folder)| scan_single_wallpaper(app, id, install_folder))
                 .collect();
             Task::batch(tasks)
         }
@@ -256,7 +256,20 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                 select_wallpaper(app, index, false);
                 return Task::done(Message::PlayPressed);
             }
-            scan_single_wallpaper(app, id)
+            let install_folder = app
+                .workshop
+                .page_data
+                .as_ref()
+                .and_then(|page| page.items.iter().find(|it| it.id == id))
+                .and_then(|it| it.install_folder.clone())
+                .or_else(|| {
+                    app.workshop
+                        .cache
+                        .items
+                        .get(&id)
+                        .and_then(|it| it.install_folder.clone())
+                });
+            scan_single_wallpaper(app, id, install_folder)
         }
         WorkshopMessage::OpenInSteam(id) => {
             workshop_service::open_in_steam(id);
@@ -286,10 +299,10 @@ fn start_search(app: &mut App) -> Task<Message> {
     })
 }
 
-fn scan_single_wallpaper(app: &App, id: u64) -> Task<Message> {
+fn scan_single_wallpaper(app: &App, id: u64, install_folder: Option<String>) -> Task<Message> {
     let workshop_path = app.ui_settings.workshop_path.clone();
     Task::perform(
-        workshop_service::scan_single_entry(workshop_path, id),
+        workshop_service::scan_single_entry(install_folder, workshop_path, id),
         move |result| Message::Workshop(WorkshopMessage::SingleEntryScanned { id, result }),
     )
 }

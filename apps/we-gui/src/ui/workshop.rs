@@ -98,8 +98,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .wrap()
     .vertical_spacing(8);
 
-    let local_ids: HashSet<String> = app.entries.iter().map(|e| e.id.clone()).collect();
-    let cached_fallback = app.workshop.cached_items();
+    let local_ids: HashSet<&str> = app.entries.iter().map(|e| e.id.as_str()).collect();
     let body: Element<'_, Message> = if app.workshop.loading {
         container(
             text(language.text(Text::WorkshopLoading))
@@ -146,7 +145,8 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(16);
 
-        if !cached_fallback.is_empty() {
+        if !app.workshop.cache.items.is_empty() {
+            let cached_fallback = app.workshop.cached_items();
             col = col.push(
                 text(format!(
                     "{} ({})",
@@ -156,7 +156,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                 .size(14)
                 .color(colors().fg_dim),
             );
-            col = col.push(build_workshop_grid(app, &cached_fallback, &local_ids));
+            col = col.push(build_owned_workshop_grid(app, cached_fallback, local_ids));
         }
         col.into()
     } else if let Some(page) = &app.workshop.page_data {
@@ -194,7 +194,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .align_y(Vertical::Center);
 
             column![
-                build_workshop_grid(app, &page.items, &local_ids),
+                build_workshop_grid(app, &page.items, local_ids),
                 container(pager)
                     .width(Fill)
                     .align_x(Horizontal::Center)
@@ -229,25 +229,66 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
 fn build_workshop_grid<'a>(
     app: &'a App,
-    items: &[WorkshopItem],
-    local_ids: &HashSet<String>,
+    items: &'a [WorkshopItem],
+    local_ids: HashSet<&'a str>,
 ) -> Element<'a, Message> {
-    let items_owned: Vec<WorkshopItem> = items.to_vec();
-    let local_ids_owned = local_ids.clone();
     let language = app.language;
-    let preview_handles = app.workshop.preview_handles.clone();
-    let pending_actions = app.workshop.pending_actions.clone();
-    let votes = app.workshop.cache.votes.clone();
+    let preview_handles = &app.workshop.preview_handles;
+    let pending_actions = &app.workshop.pending_actions;
+    let votes = &app.workshop.cache.votes;
 
     responsive(move |size| {
         let cols = ((size.width + 12.0) / 260.0).floor().max(1.0) as usize;
         let mut grid_col = column![].spacing(12).width(Fill);
 
-        for chunk in items_owned.chunks(cols) {
+        for chunk in items.chunks(cols) {
             let mut row_el = Row::new().spacing(12).width(Fill);
             for item in chunk {
                 let is_local =
-                    item.state.installed || local_ids_owned.contains(&item.id.to_string());
+                    item.state.installed || local_ids.contains(item.id.to_string().as_str());
+                let preview = preview_handles.get(&item.id).cloned();
+                let busy = pending_actions.contains(&item.id);
+                let user_vote = item.user_vote.or_else(|| votes.get(&item.id).copied());
+                row_el = row_el.push(workshop_card(
+                    item,
+                    is_local,
+                    preview,
+                    busy,
+                    user_vote,
+                    language,
+                ));
+            }
+            for _ in chunk.len()..cols {
+                row_el = row_el.push(container(text("")).width(Fill));
+            }
+            grid_col = grid_col.push(row_el);
+        }
+
+        grid_col.into()
+    })
+    .height(Length::Shrink)
+    .into()
+}
+
+fn build_owned_workshop_grid<'a>(
+    app: &'a App,
+    items: Vec<WorkshopItem>,
+    local_ids: HashSet<&'a str>,
+) -> Element<'a, Message> {
+    let language = app.language;
+    let preview_handles = &app.workshop.preview_handles;
+    let pending_actions = &app.workshop.pending_actions;
+    let votes = &app.workshop.cache.votes;
+
+    responsive(move |size| {
+        let cols = ((size.width + 12.0) / 260.0).floor().max(1.0) as usize;
+        let mut grid_col = column![].spacing(12).width(Fill);
+
+        for chunk in items.chunks(cols) {
+            let mut row_el = Row::new().spacing(12).width(Fill);
+            for item in chunk {
+                let is_local =
+                    item.state.installed || local_ids.contains(item.id.to_string().as_str());
                 let preview = preview_handles.get(&item.id).cloned();
                 let busy = pending_actions.contains(&item.id);
                 let user_vote = item.user_vote.or_else(|| votes.get(&item.id).copied());
@@ -438,6 +479,11 @@ fn sort_chips(active: WorkshopSort, language: Language) -> Row<'static, Message>
             language.text(Text::WorkshopSortTopRated),
             active == WorkshopSort::TopRated,
             Message::Workshop(WorkshopMessage::SortSelected(WorkshopSort::TopRated)),
+        ),
+        chip_btn(
+            language.text(Text::WorkshopSortSubscribed),
+            active == WorkshopSort::Subscribed,
+            Message::Workshop(WorkshopMessage::SortSelected(WorkshopSort::Subscribed)),
         ),
     ]
     .spacing(6)

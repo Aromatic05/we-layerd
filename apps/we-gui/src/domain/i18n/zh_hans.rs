@@ -256,6 +256,7 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::WorkshopSortPopular => "最多订阅",
         Text::WorkshopSortRecent => "最新发布",
         Text::WorkshopSortTopRated => "评分最高",
+        Text::WorkshopSortSubscribed => "已订阅",
         Text::WorkshopAgeEveryone => "全年龄",
         Text::WorkshopAgeQuestionable => "含轻度",
         Text::WorkshopAgeAll => "全部评级",
