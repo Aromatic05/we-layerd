@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/macos
   pull_request:
 
 concurrency:
@@ -57,6 +58,27 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --locked
 
+  macos:
+    name: macOS (native build & test)
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build daemon and GUI
+        run: cargo build --locked -p we-layerd -p we-gui
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
   gnome-extension:
     name: GNOME Shell extension tests
     runs-on: ubuntu-latest
@@ -87,4 +109,5 @@ jobs:
           shellcheck -S error \
             package/common/*.sh \
             package/appimage/*.sh \
+            package/macos/*.sh \
             package/ubuntu/*.sh
