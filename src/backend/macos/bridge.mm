@@ -1,7 +1,10 @@
+#import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/QuartzCore.h>
+#import <WebKit/WebKit.h>
 
 #include <cmath>
 #include <cstdint>
@@ -129,9 +132,209 @@ uint32_t we_macos_enumerate_outputs(WeMacosOutputInfo* out_buf, uint32_t capacit
 }
 @end
 
+static AVLayerVideoGravity gravity_for_fill_mode(int32_t fill_mode) {
+    switch (fill_mode) {
+        case 0: return AVLayerVideoGravityResize;           // Stretch / Fill
+        case 1: return AVLayerVideoGravityResizeAspect;     // Fit
+        default: return AVLayerVideoGravityResizeAspectFill; // Cover / AspectCrop
+    }
+}
+
+@interface WeLayerdVideoSlot : NSObject
+@property (nonatomic, strong) AVQueuePlayer* player;
+@property (nonatomic, strong) AVPlayerLooper* looper;
+@property (nonatomic, strong) AVPlayerLayer* playerLayer;
+@property (nonatomic, assign) float speed;
+@property (nonatomic, assign) BOOL paused;
+@end
+
+@implementation WeLayerdVideoSlot
+- (void)teardown {
+    if (self.player) {
+        [self.player pause];
+        [self.player removeAllItems];
+    }
+    if (self.looper) {
+        [self.looper disableLooping];
+    }
+    if (self.playerLayer) {
+        [self.playerLayer removeFromSuperlayer];
+    }
+    self.looper = nil;
+    self.player = nil;
+    self.playerLayer = nil;
+}
+@end
+
+static NSString* const kWeWebBridgeInitScript = @R"JS(
+(function() {
+  if (window.__weweb_installed) return;
+  window.__weweb_installed = true;
+
+  var audioListeners = [];
+  window.wallpaperRegisterAudioListener = function(cb) {
+    if (typeof cb === 'function' && audioListeners.indexOf(cb) === -1) {
+      audioListeners.push(cb);
+    }
+  };
+  window.wallpaperRemoveAudioListener = function(cb) {
+    var idx = audioListeners.indexOf(cb);
+    if (idx !== -1) audioListeners.splice(idx, 1);
+  };
+  window.__weweb_pushAudio = function(samples) {
+    for (var i = 0; i < audioListeners.length; i++) {
+      try { audioListeners[i](samples); } catch (e) {}
+    }
+  };
+
+  var mediaBuckets = { status: [], properties: [], playback: [], thumbnail: [], timeline: [] };
+  var mediaLatest = {};
+  function regMedia(type, cb) {
+    if (typeof cb !== 'function') return;
+    mediaBuckets[type].push(cb);
+    if (mediaLatest[type] !== undefined) {
+      try { cb(mediaLatest[type]); } catch (e) {}
+    }
+  }
+  window.wallpaperRegisterMediaStatusListener = function(cb) { regMedia('status', cb); };
+  window.wallpaperRegisterMediaPropertiesListener = function(cb) { regMedia('properties', cb); };
+  window.wallpaperRegisterMediaPlaybackListener = function(cb) { regMedia('playback', cb); };
+  window.wallpaperRegisterMediaThumbnailListener = function(cb) { regMedia('thumbnail', cb); };
+  window.wallpaperRegisterMediaTimelineListener = function(cb) { regMedia('timeline', cb); };
+  window.__weweb_pushMedia = function(type, payload) {
+    if (!mediaBuckets[type]) return;
+    mediaLatest[type] = payload;
+    var list = mediaBuckets[type];
+    for (var i = 0; i < list.length; i++) {
+      try { list[i](payload); } catch (e) {}
+    }
+  };
+
+  var pendingUserProps = null;
+  var pendingGeneralProps = null;
+  var currentListener = window.wallpaperPropertyListener;
+  function flushListener(listener) {
+    if (typeof listener !== 'object' || listener === null) return;
+    if (pendingGeneralProps !== null && typeof listener.applyGeneralProperties === 'function') {
+      try { listener.applyGeneralProperties(pendingGeneralProps); } catch (e) {}
+    }
+    if (pendingUserProps !== null && typeof listener.applyUserProperties === 'function') {
+      try { listener.applyUserProperties(pendingUserProps); } catch (e) {}
+    }
+  }
+  try {
+    Object.defineProperty(window, 'wallpaperPropertyListener', {
+      configurable: true,
+      enumerable: true,
+      get: function() { return currentListener; },
+      set: function(val) {
+        currentListener = val;
+        flushListener(val);
+      }
+    });
+  } catch (e) {}
+
+  window.__weweb_applyUserProperties = function(props) {
+    pendingUserProps = props;
+    flushListener(window.wallpaperPropertyListener);
+  };
+  window.__weweb_applyGeneralProperties = function(props) {
+    pendingGeneralProps = props;
+    flushListener(window.wallpaperPropertyListener);
+  };
+  window.__weweb_setPaused = function(paused) {
+    var listener = window.wallpaperPropertyListener;
+    if (listener && typeof listener.setPaused === 'function') {
+      try { listener.setPaused(!!paused); } catch (e) {}
+    }
+    var media = document.querySelectorAll('video, audio');
+    for (var i = 0; i < media.length; i++) {
+      try {
+        if (paused) media[i].pause();
+        else if (media[i].autoplay) media[i].play().catch(function(){});
+      } catch (e) {}
+    }
+  };
+  window.__weweb_setAudio = function(muted, volume) {
+    var media = document.querySelectorAll('video, audio');
+    for (var i = 0; i < media.length; i++) {
+      try {
+        media[i].muted = !!muted;
+        media[i].volume = Math.max(0, Math.min(1, volume));
+      } catch (e) {}
+    }
+  };
+})();
+)JS";
+
+@interface WeLayerdWebSlot : NSObject <WKNavigationDelegate>
+@property (nonatomic, strong) WKWebView* webView;
+@property (nonatomic, weak) NSWindow* window;
+@property (nonatomic, strong) NSView* previousContentView;
+@property (nonatomic, copy) NSString* pendingPropsJson;
+@property (nonatomic, assign) BOOL muted;
+@property (nonatomic, assign) float volume;
+@property (nonatomic, assign) BOOL paused;
+@end
+
+@implementation WeLayerdWebSlot
+- (void)applyPendingState {
+    if (!self.webView) return;
+    if (self.pendingPropsJson.length > 0) {
+        NSString* js = [NSString stringWithFormat:
+            @"window.__weweb_applyUserProperties && window.__weweb_applyUserProperties(%@);",
+            self.pendingPropsJson];
+        [self.webView evaluateJavaScript:js completionHandler:nil];
+    }
+    NSString* audioJs = [NSString stringWithFormat:
+        @"window.__weweb_setAudio && window.__weweb_setAudio(%s, %.3f);",
+        self.muted ? "true" : "false",
+        self.volume];
+    [self.webView evaluateJavaScript:audioJs completionHandler:nil];
+    if (self.paused) {
+        [self.webView evaluateJavaScript:@"window.__weweb_setPaused && window.__weweb_setPaused(true);"
+                       completionHandler:nil];
+    }
+}
+
+- (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
+    [self applyPendingState];
+}
+
+- (void)webView:(WKWebView*)webView
+    didFailProvisionalNavigation:(WKNavigation*)navigation
+                       withError:(NSError*)error {
+    std::fprintf(stderr, "we_macos_web: didFailProvisionalNavigation: %s\n",
+                 error ? [[error localizedDescription] UTF8String] : "unknown");
+}
+
+- (void)webView:(WKWebView*)webView
+    didFailNavigation:(WKNavigation*)navigation
+            withError:(NSError*)error {
+    std::fprintf(stderr, "we_macos_web: didFailNavigation: %s\n",
+                 error ? [[error localizedDescription] UTF8String] : "unknown");
+}
+
+- (void)teardown {
+    if (self.webView) {
+        self.webView.navigationDelegate = nil;
+        [self.webView stopLoading];
+        if (self.window && self.previousContentView) {
+            [self.window setContentView:self.previousContentView];
+        } else {
+            [self.webView removeFromSuperview];
+        }
+    }
+    self.webView = nil;
+    self.previousContentView = nil;
+}
+@end
+
 @interface WeLayerdMacosDelegate : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSMutableArray<NSWindow*>* windows;
 @property (nonatomic, strong) NSMutableArray<CAMetalLayer*>* layers;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber*, WeLayerdVideoSlot*>* videoSlots;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber*, WeLayerdWebSlot*>* webSlots;
 @property (nonatomic, strong) NSTimer* timer;
 @property (nonatomic, assign) double renderScale;
 @property (nonatomic, assign) double tickIntervalSecs;
@@ -150,6 +353,7 @@ uint32_t we_macos_enumerate_outputs(WeMacosOutputInfo* out_buf, uint32_t capacit
 @end
 
 static BOOL g_app_did_finish_launching = NO;
+static __weak WeLayerdMacosDelegate* g_active_delegate = nil;
 
 @implementation WeLayerdMacosDelegate
 
@@ -162,8 +366,11 @@ static BOOL g_app_did_finish_launching = NO;
     if (self.started) return;
     self.started = YES;
     self.stopped = NO;
+    g_active_delegate = self;
     self.windows = [NSMutableArray array];
     self.layers = [NSMutableArray array];
+    self.videoSlots = [NSMutableDictionary dictionary];
+    self.webSlots = [NSMutableDictionary dictionary];
     self.screenAsleep = NO;
     self.sessionInactive = NO;
     self.screensChanged = NO;
@@ -212,9 +419,7 @@ static BOOL g_app_did_finish_launching = NO;
         layer.displaySyncEnabled = YES;
 
         [win setContentView:view];
-        [win orderBack:nil];
-        [win makeKeyAndOrderFront:nil];
-        [win orderBack:nil];
+        [win orderFrontRegardless];
 
         [self.windows addObject:win];
         [self.layers addObject:layer];
@@ -352,12 +557,23 @@ static BOOL g_app_did_finish_launching = NO;
         self.onStop(self.userdata);
         self.onStop = nullptr;
     }
+    for (WeLayerdVideoSlot* slot in self.videoSlots.allValues) {
+        [slot teardown];
+    }
+    [self.videoSlots removeAllObjects];
+    for (WeLayerdWebSlot* slot in self.webSlots.allValues) {
+        [slot teardown];
+    }
+    [self.webSlots removeAllObjects];
     for (NSWindow* win in self.windows) {
         [win orderOut:nil];
         [win close];
     }
     [self.windows removeAllObjects];
     [self.layers removeAllObjects];
+    if (g_active_delegate == self) {
+        g_active_delegate = nil;
+    }
     [NSApp stop:nil];
     // Post a dummy event so [NSApp run] wakes up immediately.
     NSEvent* dummy = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
@@ -403,3 +619,286 @@ extern "C" void we_macos_app_run(double render_scale,
         [app setDelegate:nil];
     }
 }
+
+extern "C" {
+
+uint32_t we_macos_window_id(uint32_t output_idx) {
+    WeLayerdMacosDelegate* d = g_active_delegate;
+    if (!d || output_idx >= d.windows.count) return 0;
+    NSWindow* win = d.windows[output_idx];
+    return (uint32_t)win.windowNumber;
+}
+
+int32_t we_macos_video_attach(uint32_t output_idx,
+                              const char* file_path,
+                              float volume,
+                              uint8_t muted,
+                              float speed,
+                              int32_t fill_mode) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d || output_idx >= d.windows.count || file_path == nullptr) return -1;
+        NSNumber* key = @(output_idx);
+        WeLayerdVideoSlot* prev = d.videoSlots[key];
+        if (prev) {
+            [prev teardown];
+            [d.videoSlots removeObjectForKey:key];
+        }
+        NSString* pathStr = [NSString stringWithUTF8String:file_path];
+        if (!pathStr || ![[NSFileManager defaultManager] fileExistsAtPath:pathStr]) {
+            return -2;
+        }
+        NSURL* url = [NSURL fileURLWithPath:pathStr];
+        AVPlayerItem* item = [AVPlayerItem playerItemWithURL:url];
+        if (!item) return -3;
+
+        AVQueuePlayer* player = [AVQueuePlayer queuePlayerWithItems:@[]];
+        AVPlayerLooper* looper = [AVPlayerLooper playerLooperWithPlayer:player templateItem:item];
+        player.actionAtItemEnd = AVPlayerActionAtItemEndNone;
+        player.volume = std::clamp(volume, 0.0f, 1.0f);
+        player.muted = (muted != 0);
+
+        NSWindow* win = d.windows[output_idx];
+        NSView* view = win.contentView;
+        AVPlayerLayer* playerLayer = [AVPlayerLayer playerLayerWithPlayer:player];
+        playerLayer.frame = view.bounds;
+        playerLayer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+        playerLayer.videoGravity = gravity_for_fill_mode(fill_mode);
+        playerLayer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+        [view.layer addSublayer:playerLayer];
+
+        float rate = speed > 0.01f ? speed : 1.0f;
+        [player play];
+        player.rate = rate;
+
+        WeLayerdVideoSlot* slot = [[WeLayerdVideoSlot alloc] init];
+        slot.player = player;
+        slot.looper = looper;
+        slot.playerLayer = playerLayer;
+        slot.speed = rate;
+        slot.paused = NO;
+        d.videoSlots[key] = slot;
+        return 0;
+    }
+}
+
+void we_macos_video_update(uint32_t output_idx,
+                           float volume,
+                           uint8_t muted,
+                           float speed,
+                           int32_t fill_mode) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d) return;
+        WeLayerdVideoSlot* slot = d.videoSlots[@(output_idx)];
+        if (!slot || !slot.player) return;
+        slot.player.volume = std::clamp(volume, 0.0f, 1.0f);
+        slot.player.muted = (muted != 0);
+        slot.speed = speed > 0.01f ? speed : 1.0f;
+        if (!slot.paused) {
+            slot.player.rate = slot.speed;
+        }
+        if (slot.playerLayer) {
+            slot.playerLayer.videoGravity = gravity_for_fill_mode(fill_mode);
+        }
+    }
+}
+
+void we_macos_video_set_paused(uint32_t output_idx, uint8_t paused) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d) return;
+        WeLayerdVideoSlot* slot = d.videoSlots[@(output_idx)];
+        if (!slot || !slot.player) return;
+        slot.paused = (paused != 0);
+        if (slot.paused) {
+            [slot.player pause];
+        } else {
+            [slot.player play];
+            slot.player.rate = slot.speed > 0.01f ? slot.speed : 1.0f;
+        }
+    }
+}
+
+void we_macos_video_detach(uint32_t output_idx) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d) return;
+        NSNumber* key = @(output_idx);
+        WeLayerdVideoSlot* slot = d.videoSlots[key];
+        if (slot) {
+            [slot teardown];
+            [d.videoSlots removeObjectForKey:key];
+        }
+    }
+}
+
+int32_t we_macos_web_attach(uint32_t output_idx,
+                            const char* html_path,
+                            const char* dir_path,
+                            const char* initial_props_json,
+                            uint8_t muted,
+                            float volume) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d || output_idx >= d.windows.count || html_path == nullptr || dir_path == nullptr) {
+            return -1;
+        }
+        NSNumber* key = @(output_idx);
+        WeLayerdWebSlot* prev = d.webSlots[key];
+        if (prev) {
+            [prev teardown];
+            [d.webSlots removeObjectForKey:key];
+        }
+        NSString* htmlStr = [NSString stringWithUTF8String:html_path];
+        NSString* dirStr = [NSString stringWithUTF8String:dir_path];
+        if (!htmlStr || !dirStr || ![[NSFileManager defaultManager] fileExistsAtPath:htmlStr]) {
+            return -2;
+        }
+
+        WKWebViewConfiguration* config = [[WKWebViewConfiguration alloc] init];
+        config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+        @try {
+            [config.preferences setValue:@YES forKey:@"allowFileAccessFromFileURLs"];
+            [config setValue:@YES forKey:@"allowUniversalAccessFromFileURLs"];
+        } @catch (NSException*) {}
+
+        WKUserContentController* ucc = [[WKUserContentController alloc] init];
+        WKUserScript* initScript = [[WKUserScript alloc]
+              initWithSource:kWeWebBridgeInitScript
+               injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+            forMainFrameOnly:NO];
+        [ucc addUserScript:initScript];
+        config.userContentController = ucc;
+
+        NSWindow* win = d.windows[output_idx];
+        NSView* prevView = win.contentView;
+        NSRect contentRect = prevView ? prevView.frame : NSMakeRect(0, 0, win.frame.size.width, win.frame.size.height);
+        WKWebView* webView = [[WKWebView alloc] initWithFrame:contentRect
+                                                configuration:config];
+        webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+
+        WeLayerdWebSlot* slot = [[WeLayerdWebSlot alloc] init];
+        slot.webView = webView;
+        slot.window = win;
+        slot.previousContentView = prevView;
+        slot.muted = (muted != 0);
+        slot.volume = std::clamp(volume, 0.0f, 1.0f);
+        slot.paused = NO;
+        if (initial_props_json != nullptr && initial_props_json[0] != '\0') {
+            slot.pendingPropsJson = [NSString stringWithUTF8String:initial_props_json];
+        }
+        webView.navigationDelegate = slot;
+        [win setContentView:webView];
+
+        NSURL* htmlURL = [NSURL fileURLWithPath:htmlStr];
+        NSURL* dirURL = [NSURL fileURLWithPath:dirStr isDirectory:YES];
+        [webView loadFileURL:htmlURL allowingReadAccessToURL:dirURL];
+
+        d.webSlots[key] = slot;
+        return 0;
+    }
+}
+
+void we_macos_web_push_audio(uint32_t output_idx, const float* samples, uint32_t count) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d || samples == nullptr || count == 0) return;
+        WeLayerdWebSlot* slot = d.webSlots[@(output_idx)];
+        if (!slot || !slot.webView || slot.paused) return;
+
+        std::string js;
+        js.reserve(count * 6 + 64);
+        js += "window.__weweb_pushAudio&&window.__weweb_pushAudio([";
+        char num[24];
+        for (uint32_t i = 0; i < count; ++i) {
+            if (i > 0) js.push_back(',');
+            float v = std::isfinite(samples[i]) ? std::clamp(samples[i], 0.0f, 1.0f) : 0.0f;
+            int len = std::snprintf(num, sizeof(num), "%.3f", v);
+            if (len > 0) js.append(num, static_cast<size_t>(len));
+        }
+        js += "]);";
+        NSString* nsJs = [[NSString alloc] initWithBytes:js.data()
+                                                  length:js.size()
+                                                encoding:NSUTF8StringEncoding];
+        if (nsJs) {
+            [slot.webView evaluateJavaScript:nsJs completionHandler:nil];
+        }
+    }
+}
+
+void we_macos_web_apply_properties(uint32_t output_idx, const char* props_json) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d || props_json == nullptr || props_json[0] == '\0') return;
+        WeLayerdWebSlot* slot = d.webSlots[@(output_idx)];
+        if (!slot || !slot.webView) return;
+        NSString* json = [NSString stringWithUTF8String:props_json];
+        if (!json) return;
+        slot.pendingPropsJson = json;
+        NSString* js = [NSString stringWithFormat:
+            @"window.__weweb_applyUserProperties && window.__weweb_applyUserProperties(%@);",
+            json];
+        [slot.webView evaluateJavaScript:js completionHandler:nil];
+    }
+}
+
+void we_macos_web_set_paused(uint32_t output_idx, uint8_t paused) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d) return;
+        WeLayerdWebSlot* slot = d.webSlots[@(output_idx)];
+        if (!slot || !slot.webView) return;
+        slot.paused = (paused != 0);
+        NSString* js = [NSString stringWithFormat:
+            @"window.__weweb_setPaused && window.__weweb_setPaused(%s);",
+            slot.paused ? "true" : "false"];
+        [slot.webView evaluateJavaScript:js completionHandler:nil];
+    }
+}
+
+void we_macos_web_set_audio(uint32_t output_idx, uint8_t muted, float volume) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d) return;
+        WeLayerdWebSlot* slot = d.webSlots[@(output_idx)];
+        if (!slot || !slot.webView) return;
+        slot.muted = (muted != 0);
+        slot.volume = std::clamp(volume, 0.0f, 1.0f);
+        NSString* js = [NSString stringWithFormat:
+            @"window.__weweb_setAudio && window.__weweb_setAudio(%s, %.3f);",
+            slot.muted ? "true" : "false",
+            slot.volume];
+        [slot.webView evaluateJavaScript:js completionHandler:nil];
+    }
+}
+
+void we_macos_web_pointer_move(uint32_t output_idx, double x_norm, double y_norm) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d) return;
+        WeLayerdWebSlot* slot = d.webSlots[@(output_idx)];
+        if (!slot || !slot.webView || slot.paused) return;
+        NSString* js = [NSString stringWithFormat:
+            @"(function(){var x=window.innerWidth*%.4f,y=window.innerHeight*%.4f;"
+             "var el=document.elementFromPoint(x,y)||document;"
+             "el.dispatchEvent(new MouseEvent('mousemove',{clientX:x,clientY:y,bubbles:true}));})();",
+            x_norm, y_norm];
+        [slot.webView evaluateJavaScript:js completionHandler:nil];
+    }
+}
+
+void we_macos_web_detach(uint32_t output_idx) {
+    @autoreleasepool {
+        WeLayerdMacosDelegate* d = g_active_delegate;
+        if (!d) return;
+        NSNumber* key = @(output_idx);
+        WeLayerdWebSlot* slot = d.webSlots[key];
+        if (slot) {
+            [slot teardown];
+            [d.webSlots removeObjectForKey:key];
+        }
+    }
+}
+
+} // extern "C"
