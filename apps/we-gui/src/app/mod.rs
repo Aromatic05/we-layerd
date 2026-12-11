@@ -530,6 +530,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn runtime_restart_preserves_systemd_ownership() {
         let _lock = ENV_LOCK.lock().expect("environment lock");
