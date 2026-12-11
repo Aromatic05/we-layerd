@@ -1,10 +1,15 @@
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::{
-    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
 use anyhow::{Context, Result};
+#[cfg(not(target_os = "linux"))]
+use anyhow::Result;
+#[cfg(target_os = "linux")]
 use libpulse_binding::{
     context::{Context as PulseContext, FlagSet as ContextFlagSet, State as ContextState},
     def::BufferAttr,
@@ -132,6 +137,7 @@ fn append_recent_silence(retained: &mut Vec<f32>, incoming_samples: usize, max_s
     retained.resize(retained.len() + incoming_samples, 0.0);
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) struct PulseAudioCapture {
     // Keep the dependency objects in destruction order: stream -> context -> mainloop.
     stream: Stream,
@@ -142,6 +148,7 @@ pub(crate) struct PulseAudioCapture {
     samples: Vec<f32>,
 }
 
+#[cfg(target_os = "linux")]
 impl PulseAudioCapture {
     pub(crate) fn connect(
         source: &str,
@@ -265,6 +272,7 @@ impl PulseAudioCapture {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for PulseAudioCapture {
     fn drop(&mut self) {
         let _ = self.stream.disconnect();
@@ -272,6 +280,7 @@ impl Drop for PulseAudioCapture {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn drive_pulse_until(
     mainloop: &mut Mainloop,
     timeout: Duration,
@@ -297,6 +306,25 @@ fn drive_pulse_until(
             anyhow::bail!("timed out while connecting PulseAudio capture");
         }
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct PulseAudioCapture;
+
+#[cfg(not(target_os = "linux"))]
+impl PulseAudioCapture {
+    pub(crate) fn connect(
+        _source: &str,
+        _sample_rate: u32,
+        _update_hz: u32,
+        _cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<Self>> {
+        anyhow::bail!("PulseAudio loopback capture is only supported on Linux")
+    }
+
+    pub(crate) fn poll_spectrum(&mut self) -> Result<Option<Arc<[f32]>>> {
+        Ok(None)
     }
 }
 

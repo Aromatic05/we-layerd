@@ -5751,6 +5751,7 @@ name = "we-layerd"
 version = "0.2.13"
 dependencies = [
  "anyhow",
+ "cc",
  "clap",
  "ctrlc",
  "image",

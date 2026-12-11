@@ -6,6 +6,26 @@ use std::{
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+
+    #[cfg(target_os = "macos")]
+    {
+        println!("cargo:rerun-if-changed=src/backend/macos/bridge.mm");
+        cc::Build::new()
+            .cpp(true)
+            .file("src/backend/macos/bridge.mm")
+            .flag("-std=c++17")
+            .flag("-fobjc-arc")
+            .compile("we_macos_bridge");
+        println!("cargo:rustc-link-lib=framework=Cocoa");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        let install_prefix = configured_install_prefix();
+        println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
+        return;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
     println!("cargo:rerun-if-changed=.gitmodules");
     println!("cargo:rerun-if-env-changed=CEF_ROOT");
     println!("cargo:rerun-if-env-changed=CMAKE_BUILD_PARALLEL_LEVEL");
@@ -99,6 +119,7 @@ fn main() {
     println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
     persist_install_prefix(&workspace_root, &install_prefix)
         .expect("failed to persist configured install prefix");
+    }
 }
 
 fn validate_renderer_install(install_root: &Path) {

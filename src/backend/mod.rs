@@ -1,18 +1,29 @@
+#[cfg(target_os = "linux")]
 pub(crate) mod gnome;
+#[cfg(target_os = "linux")]
 pub(crate) mod layer_shell;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 pub(crate) mod traits;
+#[cfg(target_os = "linux")]
 pub(crate) mod wayland_common;
 
 use crate::backend::traits::{BackendKind, WallpaperBackend};
 
 pub(crate) fn create_backend(kind: BackendKind) -> Box<dyn WallpaperBackend> {
     match kind {
+        #[cfg(target_os = "linux")]
         BackendKind::LayerShell => Box::new(layer_shell::backend::LayerShellBackend),
+        #[cfg(target_os = "linux")]
         BackendKind::Gnome => Box::new(gnome::backend::GnomeBackend),
+        #[cfg(target_os = "macos")]
+        BackendKind::Macos => Box::new(macos::backend::MacosBackend),
+        #[cfg(target_os = "macos")]
+        BackendKind::LayerShell | BackendKind::Gnome => Box::new(macos::backend::MacosBackend),
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::{
         fs,

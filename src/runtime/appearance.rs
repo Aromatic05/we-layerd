@@ -2,6 +2,7 @@ use we_core::config::SceneAppearance;
 
 /// Queries the desktop color scheme from `org.freedesktop.portal.Settings`
 /// (`org.freedesktop.appearance` / `color-scheme`: 1 = dark, 2 = light, 0 = unknown).
+#[cfg(target_os = "linux")]
 pub(crate) fn detect_desktop_appearance() -> Option<SceneAppearance> {
     let connection = zbus::blocking::Connection::session().ok()?;
     let proxy = zbus::blocking::Proxy::new(
@@ -17,6 +18,27 @@ pub(crate) fn detect_desktop_appearance() -> Option<SceneAppearance> {
     decode_portal_color_scheme(scheme)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn detect_desktop_appearance() -> Option<SceneAppearance> {
+    let output = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .output()
+        .ok()?;
+    if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if stdout.trim().eq_ignore_ascii_case("Dark") {
+            return Some(SceneAppearance::Dark);
+        }
+    }
+    Some(SceneAppearance::Light)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn detect_desktop_appearance() -> Option<SceneAppearance> {
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn extract_u32(value: &zbus::zvariant::Value<'_>) -> Option<u32> {
     match value {
         zbus::zvariant::Value::U32(v) => Some(*v),

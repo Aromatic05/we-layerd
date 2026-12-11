@@ -3,14 +3,14 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     os::fd::AsRawFd,
-    os::unix::net::{SocketAddr, UnixListener, UnixStream},
+    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::mpsc::Sender,
     thread,
 };
 
 #[cfg(target_os = "linux")]
-use std::os::linux::net::SocketAddrExt;
+use std::os::{linux::net::SocketAddrExt, unix::net::SocketAddr};
 
 use anyhow::{anyhow, Context, Result};
 use we_core::config::OutputBinding;

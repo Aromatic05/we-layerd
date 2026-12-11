@@ -41,6 +41,12 @@ impl RendererSession {
         self.session.set_dmabuf_formats(formats).context("failed to set renderer DMA-BUF formats")
     }
 
+    pub(crate) unsafe fn set_metal_layer(&mut self, ca_metal_layer: *mut c_void) -> Result<()> {
+        self.session
+            .set_metal_layer(ca_metal_layer)
+            .context("failed to bind CAMetalLayer to renderer session")
+    }
+
     pub(crate) fn configure(&mut self, config: RenderConfig) -> Result<()> {
         match self.session.configure(config) {
             Ok(()) => Ok(()),
@@ -145,3 +151,4 @@ impl RendererSession {
             .context("failed to apply live wallpaper user properties")
     }
 }
+use std::ffi::c_void;

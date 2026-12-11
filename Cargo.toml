@@ -21,7 +21,6 @@ clap = { version = "4.5", features = ["derive"] }
 ctrlc = "3.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 libc = "0.2"
-libpulse-binding = "2.30"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
@@ -29,11 +28,17 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 we-core = { path = "crates/we-core" }
 we-renderer = { path = "crates/we-renderer" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libpulse-binding = "2.30"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 zbus = "5.16"
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1.2"
 
 [profile.release]
 strip = "symbols"

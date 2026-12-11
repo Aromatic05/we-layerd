@@ -15,6 +15,8 @@ use crate::{
 pub enum BackendKind {
     LayerShell,
     Gnome,
+    #[cfg(target_os = "macos")]
+    Macos,
 }
 
 impl BackendKind {
@@ -22,13 +24,19 @@ impl BackendKind {
         match self {
             Self::LayerShell => "layer_shell",
             Self::Gnome => "gnome",
+            #[cfg(target_os = "macos")]
+            Self::Macos => "macos",
         }
     }
 
     /// Both backends run one isolated renderer worker per named output: layer-shell
     /// surfaces directly, GNOME through per-output windows pinned by the extension.
     pub fn supports_multi_output(self) -> bool {
-        matches!(self, Self::LayerShell | Self::Gnome)
+        match self {
+            Self::LayerShell | Self::Gnome => true,
+            #[cfg(target_os = "macos")]
+            Self::Macos => true,
+        }
     }
 }
 

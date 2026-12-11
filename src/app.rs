@@ -23,9 +23,7 @@ use we_renderer::RendererLibrary;
 use crate::{
     backend::{
         self,
-        layer_shell::state::LayerShellState,
         traits::{BackendContext, BackendKind},
-        wayland_common::{connection, outputs, registry},
     },
     config::Config,
     hooks::{self, WallpaperAppliedContext, WallpaperAppliedTrigger},
@@ -41,6 +39,13 @@ use crate::{
         status::RuntimeStatusSnapshot,
     },
 };
+#[cfg(target_os = "linux")]
+use crate::backend::{
+    layer_shell::state::LayerShellState,
+    wayland_common::{connection, outputs, registry},
+};
+#[cfg(target_os = "macos")]
+use crate::backend::macos::outputs;
 
 pub fn run(config_path: Option<&Path>) -> Result<()> {
     let mut cfg = Config::load(config_path)?;
@@ -918,6 +923,13 @@ fn resolve_backend_for_session(
     configured: we_core::config::Backend,
     gnome_session: bool,
 ) -> BackendKind {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (configured, gnome_session);
+        return BackendKind::Macos;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     use we_core::config::Backend;
     match configured {
         Backend::Auto => {
@@ -929,6 +941,7 @@ fn resolve_backend_for_session(
         }
         Backend::LayerShell => BackendKind::LayerShell,
         Backend::Gnome => BackendKind::Gnome,
+    }
     }
 }
 
@@ -1184,6 +1197,7 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
         None => lines.push("WARN config = using built-in defaults".to_string()),
     }
 
+    #[cfg(target_os = "linux")]
     match connection::connect_to_env() {
         Ok(conn) => {
             lines.push("OK wayland_display = connected".to_string());
@@ -1208,6 +1222,20 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
             }
         }
         Err(err) => lines.push(format!("ERR wayland_display = {err}")),
+    }
+
+    #[cfg(target_os = "macos")]
+    match backend::macos::outputs::list_output_geometry() {
+        Ok(outputs) if !outputs.is_empty() => {
+            let desc = outputs
+                .iter()
+                .map(|o| format!("{} ({}x{})", o.name, o.width, o.height))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("OK macos_displays = {desc}"));
+        }
+        Ok(_) => lines.push("ERR macos_displays = no active displays detected".to_string()),
+        Err(err) => lines.push(format!("ERR macos_displays = {err}")),
     }
 
     match resolve_renderer_library(&cfg.renderer.library_path) {
@@ -1300,6 +1328,7 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
     }
 
     if backend == BackendKind::Gnome {
+        #[cfg(target_os = "linux")]
         match backend::gnome::dbus::ping_extension(&cfg.gnome.extension_dbus_name) {
             Ok(version) => lines.push(format!("OK gnome_extension = {version}")),
             Err(error) => lines.push(format!("ERR gnome_extension = {error}")),
@@ -1331,6 +1360,7 @@ fn load_doctor_config(config_path: Option<&Path>) -> Result<(Config, Option<Path
     Ok((Config::default(), None))
 }
 
+#[cfg(target_os = "linux")]
 fn push_global_check(
     lines: &mut Vec<String>,
     globals: &[wayland_client::globals::Global],

@@ -1,12 +1,18 @@
+#[cfg(target_os = "linux")]
 use std::{collections::HashMap, time::Duration};
 
+#[cfg(target_os = "linux")]
 use anyhow::{Context, Result};
+#[cfg(not(target_os = "linux"))]
+use anyhow::Result;
 use we_renderer::{MediaPlaybackState as RendererMediaPlaybackState, MediaState};
+#[cfg(target_os = "linux")]
 use zbus::{
     blocking::{connection::Builder as ConnectionBuilder, Connection, Proxy},
     zvariant::OwnedValue,
 };
 
+#[cfg(target_os = "linux")]
 const MPRIS_METHOD_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,6 +68,7 @@ impl MediaBridgeState {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn session_connection() -> Result<Connection> {
     ConnectionBuilder::session()
         .context("failed to resolve the session D-Bus for MPRIS")?
@@ -70,6 +77,7 @@ pub(crate) fn session_connection() -> Result<Connection> {
         .context("failed to connect to the session D-Bus for MPRIS")
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn read_mpris_candidates_until(
     connection: &Connection,
     mut cancelled: impl FnMut() -> bool,
@@ -126,6 +134,22 @@ pub(crate) fn read_mpris_candidates_until(
     Ok(Some(candidates))
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct Connection;
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn session_connection() -> Result<Connection> {
+    anyhow::bail!("MPRIS media integration is only supported on Linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn read_mpris_candidates_until(
+    _connection: &Connection,
+    _cancelled: impl FnMut() -> bool,
+) -> Result<Option<Vec<MediaCandidate>>> {
+    Ok(Some(Vec::new()))
+}
+
 pub(crate) fn to_renderer_state(candidate: Option<&MediaCandidate>) -> MediaState {
     let Some(candidate) = candidate else {
         return MediaState::default();
@@ -146,6 +170,7 @@ pub(crate) fn to_renderer_state(candidate: Option<&MediaCandidate>) -> MediaStat
     }
 }
 
+#[cfg(target_os = "linux")]
 fn metadata_string(metadata: &HashMap<String, OwnedValue>, key: &str) -> String {
     metadata
         .get(key)
@@ -154,6 +179,7 @@ fn metadata_string(metadata: &HashMap<String, OwnedValue>, key: &str) -> String 
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "linux")]
 fn metadata_strings(metadata: &HashMap<String, OwnedValue>, key: &str) -> Vec<String> {
     metadata
         .get(key)

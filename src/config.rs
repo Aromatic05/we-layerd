@@ -12,6 +12,7 @@ use we_core::{
     wallpaper::settings::{WallpaperFillMode, WallpaperSettings},
 };
 
+#[cfg(target_os = "linux")]
 use crate::backend::gnome::protocol;
 pub use we_core::config::Backend as ConfigBackend;
 
@@ -146,7 +147,14 @@ fn default_renderer_library_path() -> String {
 }
 
 fn default_gnome_extension_dbus_name() -> String {
+#[cfg(target_os = "linux")]
+{
     protocol::BUS_NAME.to_string()
+}
+#[cfg(not(target_os = "linux"))]
+{
+    "io.github.weLayerd.Gnome".to_string()
+}
 }
 
 fn default_renderer_cache_path() -> String {
