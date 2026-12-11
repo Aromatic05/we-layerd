@@ -145,11 +145,23 @@ uint32_t we_macos_enumerate_outputs(WeMacosOutputInfo* out_buf, uint32_t capacit
 @property (nonatomic, assign) uint32_t tickCounter;
 @property (nonatomic, assign) uint64_t cachedOccludedMask;
 @property (nonatomic, assign) std::vector<CGDirectDisplayID> displayIds;
+@property (nonatomic, assign) BOOL started;
+@property (nonatomic, assign) BOOL stopped;
 @end
+
+static BOOL g_app_did_finish_launching = NO;
 
 @implementation WeLayerdMacosDelegate
 
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    g_app_did_finish_launching = YES;
+    [self startSession];
+}
+
+- (void)startSession {
+    if (self.started) return;
+    self.started = YES;
+    self.stopped = NO;
     self.windows = [NSMutableArray array];
     self.layers = [NSMutableArray array];
     self.screenAsleep = NO;
@@ -179,6 +191,7 @@ uint32_t we_macos_enumerate_outputs(WeMacosOutputInfo* out_buf, uint32_t capacit
                         backing:NSBackingStoreBuffered
                           defer:NO
                          screen:screen];
+        [win setReleasedWhenClosed:NO];
         [win setLevel:(CGWindowLevelForKey(kCGDesktopWindowLevelKey) + 1)];
         [win setCollectionBehavior:
             NSWindowCollectionBehaviorCanJoinAllSpaces |
@@ -306,6 +319,7 @@ uint32_t we_macos_enumerate_outputs(WeMacosOutputInfo* out_buf, uint32_t capacit
 }
 
 - (void)onTimerTick:(NSTimer*)timer {
+    if (self.stopped) return;
     if ((self.tickCounter++ % 15) == 0) {
         self.cachedOccludedMask = [self computeOccludedMask];
     }
@@ -328,6 +342,8 @@ uint32_t we_macos_enumerate_outputs(WeMacosOutputInfo* out_buf, uint32_t capacit
 }
 
 - (void)shutdown {
+    if (self.stopped) return;
+    self.stopped = YES;
     [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self.timer invalidate];
@@ -379,7 +395,11 @@ extern "C" void we_macos_app_run(double render_scale,
         delegate.onStop = on_stop;
         delegate.userdata = userdata;
         [app setDelegate:delegate];
+        if (g_app_did_finish_launching) {
+            [delegate startSession];
+        }
         [app run];
+        [delegate shutdown];
         [app setDelegate:nil];
     }
 }
