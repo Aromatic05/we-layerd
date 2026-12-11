@@ -1415,10 +1415,12 @@ mod tests {
 
     use super::{
         desktop_is_gnome, handle_runtime_control_command, persist_output_binding_change,
-        request_runtime_shutdown, resolve_backend_for_session, resolve_renderer_assets_path,
+        request_runtime_shutdown, resolve_backend_for_session,
         schedule_config_reconfigure_guarded, schedule_scene_settings_reload,
         update_playlist_active_config, RuntimePhase, RuntimeState,
     };
+    #[cfg(target_os = "linux")]
+    use super::resolve_renderer_assets_path;
     use crate::{
         config::Config,
         ipc::{ControlCommand, RuntimeLoopExit},
@@ -1436,10 +1438,20 @@ mod tests {
         assert!(desktop_is_gnome(["gnome-classic".to_string()]));
         assert!(!desktop_is_gnome(["KDE".to_string()]));
         assert!(!desktop_is_gnome(["notgnome".to_string()]));
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::Macos);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
         assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Gnome);
         assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::LayerShell);
         assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Gnome);
         assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::LayerShell);
+        }
     }
 
     fn temp_config_path(label: &str) -> std::path::PathBuf {
@@ -1699,6 +1711,7 @@ user_properties = { enabled = false }
         assert_eq!(cfg.to_toml_pretty().unwrap(), before);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn runtime_resolves_assets_before_output_workers_clone_config() {
         let mut cfg = Config::default();
