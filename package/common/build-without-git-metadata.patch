@@ -1,8 +1,8 @@
 --- a/build.rs
 +++ b/build.rs
-@@ -153,6 +153,16 @@
- }
-
+@@ -184,6 +184,16 @@
+ 
+ #[cfg(not(target_os = "macos"))]
  fn ensure_recursive_submodules(upstream_root: &Path) {
 +    let required_files = [
 +        upstream_root.join("third_party/Eigen/CMakeLists.txt"),
@@ -17,7 +17,7 @@
      run(
          Command::new("git")
              .arg("-C")
-@@ -163,6 +173,12 @@
+@@ -194,6 +204,12 @@
              .arg("--recursive"),
          "initialize wallpaper-engine-renderer recursive submodules",
      );
@@ -28,5 +28,5 @@
 +        }
 +    }
  }
-
- fn ensure_cmake_cache_value(cache_path: &Path, key: &str, expected: &str) -> std::io::Result<()> {
+ 
+ #[cfg(not(target_os = "macos"))]
