@@ -1,5 +1,5 @@
 use std::sync::Arc;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
     thread,
     time::{Duration, Instant},
@@ -93,6 +93,7 @@ pub(crate) fn spectrum_from_interleaved_pcm(samples: &[f32], sample_rate: u32) -
     StereoSpectrum { left, right }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn append_recent_pcm_bytes(retained: &mut Vec<f32>, bytes: &[u8], max_samples: usize) {
     if max_samples == 0 {
         retained.clear();
@@ -309,10 +310,174 @@ fn drive_pulse_until(
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod macos_tap {
+    use std::ffi::{c_char, c_void, CStr};
+
+    extern "C" {
+        pub(super) fn we_macos_audio_tap_create() -> *mut c_void;
+        pub(super) fn we_macos_audio_tap_poll_state(
+            tap: *mut c_void,
+            out_sample_rate: *mut u32,
+            err_buf: *mut c_char,
+            err_buf_len: usize,
+        ) -> i32;
+        pub(super) fn we_macos_audio_tap_drain_pcm(
+            tap: *mut c_void,
+            out_interleaved_stereo: *mut f32,
+            max_floats: usize,
+            out_sample_rate: *mut u32,
+        ) -> usize;
+        pub(super) fn we_macos_audio_tap_destroy(tap: *mut c_void);
+    }
+
+    pub(super) fn err_buf_to_string(buf: &[c_char]) -> String {
+        unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn append_recent_pcm_floats(retained: &mut Vec<f32>, incoming: &[f32], max_samples: usize) {
+    if max_samples == 0 {
+        retained.clear();
+        return;
+    }
+    if incoming.len() >= max_samples {
+        retained.clear();
+        retained.extend_from_slice(&incoming[incoming.len() - max_samples..]);
+        return;
+    }
+    let overflow = retained.len().saturating_add(incoming.len()).saturating_sub(max_samples);
+    if overflow > 0 {
+        retained.drain(..overflow.min(retained.len()));
+    }
+    retained.extend_from_slice(incoming);
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct PulseAudioCapture {
+    tap: *mut std::ffi::c_void,
+    sample_rate: u32,
+    window_samples: usize,
+    update_interval: Duration,
+    last_emit: Instant,
+    samples: Vec<f32>,
+    drain_buf: Vec<f32>,
+}
+
+#[cfg(target_os = "macos")]
+unsafe impl Send for PulseAudioCapture {}
+
+#[cfg(target_os = "macos")]
+impl PulseAudioCapture {
+    pub(crate) fn connect(
+        _source: &str,
+        sample_rate: u32,
+        update_hz: u32,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<Self>> {
+        let tap = unsafe { macos_tap::we_macos_audio_tap_create() };
+        if tap.is_null() {
+            anyhow::bail!("failed to allocate macOS CoreAudio Process Tap");
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut detected_sr = sample_rate.max(8_000);
+        let mut err_buf = [0 as std::ffi::c_char; 512];
+        loop {
+            if cancelled() {
+                unsafe { macos_tap::we_macos_audio_tap_destroy(tap) };
+                return Ok(None);
+            }
+            let st = unsafe {
+                macos_tap::we_macos_audio_tap_poll_state(
+                    tap,
+                    &mut detected_sr,
+                    err_buf.as_mut_ptr(),
+                    err_buf.len(),
+                )
+            };
+            if st > 0 {
+                break;
+            }
+            if st < 0 {
+                unsafe { macos_tap::we_macos_audio_tap_destroy(tap) };
+                let msg = macos_tap::err_buf_to_string(&err_buf);
+                anyhow::bail!("macOS CoreAudio Process Tap failed: {msg}");
+            }
+            if Instant::now() >= deadline {
+                unsafe { macos_tap::we_macos_audio_tap_destroy(tap) };
+                anyhow::bail!(
+                    "timed out waiting for macOS CoreAudio Process Tap (check System Audio Recording permission)"
+                );
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let sr = if detected_sr >= 8_000 { detected_sr } else { 48_000 };
+        let hz = update_hz.clamp(1, 120);
+        let update_interval = Duration::from_secs_f64(1.0 / hz as f64);
+        let window_samples = 4096 * 2;
+        Ok(Some(Self {
+            tap,
+            sample_rate: sr,
+            window_samples,
+            update_interval,
+            last_emit: Instant::now() - update_interval,
+            samples: vec![0.0; window_samples],
+            drain_buf: vec![0.0; 16_384],
+        }))
+    }
+
+    pub(crate) fn poll_spectrum(&mut self) -> Result<Option<Arc<[f32]>>> {
+        let mut sr = self.sample_rate;
+        let n = unsafe {
+            macos_tap::we_macos_audio_tap_drain_pcm(
+                self.tap,
+                self.drain_buf.as_mut_ptr(),
+                self.drain_buf.len(),
+                &mut sr,
+            )
+        };
+        if sr >= 8_000 {
+            self.sample_rate = sr;
+        }
+        if n >= 2 {
+            append_recent_pcm_floats(&mut self.samples, &self.drain_buf[..n], self.window_samples);
+        }
+
+        let now = Instant::now();
+        if now.duration_since(self.last_emit) < self.update_interval {
+            return Ok(None);
+        }
+        if n == 0 {
+            let silence_frames = ((self.sample_rate as f64) * self.update_interval.as_secs_f64())
+                .round() as usize;
+            append_recent_silence(
+                &mut self.samples,
+                silence_frames.saturating_mul(2),
+                self.window_samples,
+            );
+        }
+        self.last_emit = now;
+        let spectrum = spectrum_from_interleaved_pcm(&self.samples, self.sample_rate);
+        Ok(Some(spectrum.flattened()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PulseAudioCapture {
+    fn drop(&mut self) {
+        if !self.tap.is_null() {
+            unsafe { macos_tap::we_macos_audio_tap_destroy(self.tap) };
+            self.tap = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) struct PulseAudioCapture;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl PulseAudioCapture {
     pub(crate) fn connect(
         _source: &str,

@@ -8,15 +8,22 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         println!("cargo:rerun-if-changed=src/backend/macos/bridge.mm");
+        println!("cargo:rerun-if-changed=src/backend/macos/audio_macos.mm");
         cc::Build::new()
             .cpp(true)
             .file("src/backend/macos/bridge.mm")
+            .file("src/backend/macos/audio_macos.mm")
             .flag("-std=c++17")
             .flag("-fobjc-arc")
             .compile("we_macos_bridge");
         println!("cargo:rustc-link-lib=framework=Cocoa");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=CoreAudio");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
+        println!("cargo:rustc-link-lib=framework=CoreMedia");
+        println!("cargo:rustc-link-lib=framework=WebKit");
         let install_prefix = configured_install_prefix();
         println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
         return;
