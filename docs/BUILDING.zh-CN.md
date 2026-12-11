@@ -306,7 +306,9 @@ AppImage 有意排除宿主机 glibc、动态加载器和 OpenGL/Vulkan/VA-API �
 2. 配置并编译渲染器到 `target/macos-renderer-build`：
    ```bash
    cmake -S third_party/wallpaper-engine-renderer -B target/macos-renderer-build \
-     -DCMAKE_BUILD_TYPE=Release
+     -DCMAKE_BUILD_TYPE=Release \
+     -DBUILD_TESTING=OFF \
+     -DHANABI_BUILD_VENDORED_DXC=OFF
    cmake --build target/macos-renderer-build --target wallpaper-engine-renderer --parallel "$(sysctl -n hw.ncpu)"
    ```
 3. 编译 `we-layerd` 与 `we-gui`，并打包独立 **WE Layerd.app**（加 `--dmg` 同时生成 `.dmg`）：

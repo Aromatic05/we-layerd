@@ -306,7 +306,9 @@ Requires **Apple Silicon** and **macOS 13.0 or later**.
 2. Configure and build the native renderer into `target/macos-renderer-build`:
    ```bash
    cmake -S third_party/wallpaper-engine-renderer -B target/macos-renderer-build \
-     -DCMAKE_BUILD_TYPE=Release
+     -DCMAKE_BUILD_TYPE=Release \
+     -DBUILD_TESTING=OFF \
+     -DHANABI_BUILD_VENDORED_DXC=OFF
    cmake --build target/macos-renderer-build --target wallpaper-engine-renderer --parallel "$(sysctl -n hw.ncpu)"
    ```
 3. Build `we-layerd` and `we-gui`, and bundle a self-contained **WE Layerd.app** (and optional `.dmg`):
