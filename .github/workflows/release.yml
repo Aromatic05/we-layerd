@@ -657,6 +657,100 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
+  macos:
+    name: Build and package macOS (Apple Silicon DMG)
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CARGO_BUILD_JOBS: "4"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      MAKEFLAGS: ""
+      RUSTC_WRAPPER: ""
+      CMAKE_C_COMPILER_LAUNCHER: ""
+      CMAKE_CXX_COMPILER_LAUNCHER: ""
+      SCCACHE_GHA_ENABLED: "false"
+      VULKAN_SDK_VERSION: "1.4.304.0"
+    steps:
+      - name: Check out source and submodules
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install Homebrew dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install cmake pkg-config lz4
+
+      - name: Restore macOS Vulkan SDK cache
+        uses: actions/cache@v5
+        with:
+          path: .deps/vulkan-sdk
+          key: macos-vulkan-sdk-v1-${{ runner.arch }}-${{ env.VULKAN_SDK_VERSION }}
+
+      - name: Install macOS Vulkan SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f "${PWD}/.deps/vulkan-sdk/macOS/lib/libdxcompiler.dylib" ]]; then
+            curl -fsSL \
+              "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/mac/vulkansdk-macos-${VULKAN_SDK_VERSION}.zip" \
+              -o /tmp/vulkan-sdk.zip
+            rm -rf /tmp/vulkan-sdk-installer
+            unzip -q /tmp/vulkan-sdk.zip -d /tmp/vulkan-sdk-installer
+            installer_bin="$(find /tmp/vulkan-sdk-installer -maxdepth 4 -path '*/Contents/MacOS/*' -type f -perm +111 | head -n 1)"
+            test -n "${installer_bin}"
+            "${installer_bin}" \
+              --root "${PWD}/.deps/vulkan-sdk" \
+              --accept-licenses \
+              --default-answer \
+              --confirm-command \
+              install
+            rm -rf /tmp/vulkan-sdk.zip /tmp/vulkan-sdk-installer
+          fi
+          ls -la "${PWD}/.deps/vulkan-sdk/macOS/lib"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Configure and build native renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          vulkan_sdk="${PWD}/.deps/vulkan-sdk/macOS"
+          cmake -S third_party/wallpaper-engine-renderer -B target/macos-renderer-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_PREFIX_PATH="${vulkan_sdk}" \
+            -DVulkan_ROOT="${vulkan_sdk}" \
+            -DHANABI_DXC_ROOT="${vulkan_sdk}" \
+            -DHANABI_BUILD_VENDORED_DXC=OFF \
+            -DBUILD_WEWEB=OFF \
+            -DBUILD_WEVIDEO=OFF
+          cmake --build target/macos-renderer-build \
+            --target wallpaper-engine-renderer \
+            --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Build and bundle macOS .app and .dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          package/macos/build.sh --release --dmg
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: we-layerd-${{ needs.validate.outputs.version }}-macos-arm64
+          path: package/macos/out/we-layerd-*-macos-*.dmg
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     if: needs.validate.outputs.is_release == 'true'
@@ -666,6 +760,7 @@ jobs:
       - ubuntu2404
       - appimage
       - fedora
+      - macos
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -701,6 +796,12 @@ jobs:
           name: we-layerd-${{ needs.validate.outputs.version }}-fedora45-x86_64
           path: downloaded-artifacts/fedora45
 
+      - name: Download macOS DMG package
+        uses: actions/download-artifact@v7
+        with:
+          name: we-layerd-${{ needs.validate.outputs.version }}-macos-arm64
+          path: downloaded-artifacts/macos
+
       - name: Collect release assets
         shell: bash
         run: |
@@ -719,6 +820,7 @@ jobs:
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.x86_64.rpm' -print -quit)"
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.src.rpm' -print -quit)"
+          test -n "$(find release-assets -maxdepth 1 -type f -name '*.dmg' -print -quit)"
           sha256sum release-assets/* > release-assets/SHA256SUMS
 
       - name: Create or update GitHub Release
