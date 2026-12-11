@@ -23,7 +23,7 @@ use crate::{
             rename_playlist, set_default_duration_ms, set_entry_duration_ms, set_mode,
         },
         runtime_status::{NoticeLevel, RuntimeStatus},
-        ui_state::{AnimatedPreview, Sidebar},
+        ui_state::{AnimatedPreview, MainView, Sidebar},
     },
     platform::tray,
     services::{autostart, config, preferences, runtime, wallpaper as wallpaper_service},
@@ -105,11 +105,14 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             refresh_visible_gif_previews(app)
         }
         Message::Detail(message) => super::detail_update::update(app, message),
+        Message::Workshop(message) => super::workshop_update::update(app, message),
         Message::FocusSearch => {
             let id = if app.sidebar == Some(Sidebar::Detail)
                 && app.detail_tab == wallpaper_detail::DetailTab::UserProperties
             {
                 "detail.properties.search"
+            } else if app.main_view == MainView::Workshop {
+                "workshop.search"
             } else {
                 "library.search"
             };
@@ -1065,6 +1068,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::WindowClosed(id) => {
             if app.main_window_id == Some(id) {
                 app.main_window_id = None;
+                super::workshop_update::disconnect_helper_now();
             }
             Task::none()
         }
@@ -1106,7 +1110,10 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::ExitRequested => exit_application(app),
+        Message::ExitRequested => {
+            super::workshop_update::disconnect_helper_now();
+            exit_application(app)
+        }
         Message::TrayAction(action) => match action {
             tray::TrayAction::ShowWindow => {
                 if let Some(id) = app.main_window_id {
@@ -1236,7 +1243,7 @@ fn finish_library_scan(
     }
 }
 
-fn refresh_filtered_entries(app: &mut App) {
+pub(super) fn refresh_filtered_entries(app: &mut App) {
     let query = app.search_query.to_lowercase();
     let type_filter = app.type_filter;
     app.filtered_entry_indices.clear();
@@ -1371,7 +1378,7 @@ fn persist_gui_preferences(app: &App) -> Task<Message> {
     })
 }
 
-fn select_wallpaper(app: &mut App, index: usize, show_details: bool) -> bool {
+pub(super) fn select_wallpaper(app: &mut App, index: usize, show_details: bool) -> bool {
     let Some(entry) = app.entries.get(index).cloned() else {
         return false;
     };

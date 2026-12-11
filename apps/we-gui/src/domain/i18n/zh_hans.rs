@@ -249,5 +249,33 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::TrayResume => "继续",
         Text::TrayMuteWallpapers => "静音壁纸",
         Text::TrayQuit => "退出",
+        Text::Workshop => "创意工坊",
+        Text::WorkshopSubtitle => "浏览、订阅并直接应用 Steam 创意工坊壁纸",
+        Text::SearchWorkshop => "搜索 Steam 创意工坊（按回车搜索）…",
+        Text::WorkshopSortTrend => "热门趋势",
+        Text::WorkshopSortPopular => "最多订阅",
+        Text::WorkshopSortRecent => "最新发布",
+        Text::WorkshopSortTopRated => "评分最高",
+        Text::WorkshopAgeEveryone => "全年龄",
+        Text::WorkshopAgeQuestionable => "含轻度",
+        Text::WorkshopAgeAll => "全部评级",
+        Text::WorkshopSubscribe => "订阅",
+        Text::WorkshopUnsubscribe => "退订",
+        Text::WorkshopSubscribed => "已订阅",
+        Text::WorkshopDownloading => "下载中",
+        Text::WorkshopPending => "排队中",
+        Text::WorkshopApply => "应用",
+        Text::WorkshopOpenInSteam => "Steam",
+        Text::WorkshopRetry => "重试连接",
+        Text::WorkshopLoading => "正在加载 Steam 创意工坊…",
+        Text::WorkshopEmpty => "没有匹配的创意工坊壁纸。",
+        Text::WorkshopSteamRequired => {
+            "需要本机运行 Steam（且拥有 Wallpaper Engine / 431960）才能浏览和订阅；离线时将显示本地缓存。"
+        }
+        Text::WorkshopCachedFallback => "本地缓存条目",
+        Text::WorkshopPrevPage => "上一页",
+        Text::WorkshopNextPage => "下一页",
+        Text::WorkshopBackToLibrary => "本地库",
+        Text::WorkshopDownloadedNotice => "创意工坊壁纸已下载并自动加入本地库。",
     }
 }

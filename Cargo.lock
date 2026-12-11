@@ -5742,6 +5742,7 @@ dependencies = [
  "toml",
  "tray-icon",
  "we-core",
+ "we-workshop",
 ]
 
 [[package]]

@@ -9,3 +9,4 @@ pub mod runtime_status;
 pub mod scene_editor;
 pub mod settings;
 pub mod ui_state;
+pub mod workshop;

@@ -7,6 +7,7 @@ mod state;
 mod subscription;
 mod update;
 mod view;
+mod workshop_update;
 pub(crate) use state::{App, Message};
 pub fn run(open_window: bool) -> iced::Result {
     signal::install().expect("install GUI shutdown signal handler");
@@ -50,7 +51,8 @@ mod tests {
             playlist_editor::LegacyShuffleMigration,
             runtime_status::RuntimeStatus,
             settings::{ScaleModeOption, UiSettings},
-            ui_state::Pane,
+            ui_state::{MainView, Pane},
+            workshop::WorkshopState,
         },
         ui::sidebar::detail::DetailTab,
     };
@@ -118,7 +120,7 @@ mod tests {
     }
 
 
-    fn aspect_test_app(entries: Vec<WallpaperEntry>) -> App {
+    pub(super) fn aspect_test_app(entries: Vec<WallpaperEntry>) -> App {
         let temp = std::env::temp_dir().join(format!("we-gui-aspect-app-{}", std::process::id()));
         let preferences_path = temp.join("gui.toml");
         let mut app = App {
@@ -197,6 +199,8 @@ mod tests {
             playlist_migration_completed: true,
             live_update_in_flight: false,
             live_update_dirty: false,
+            main_view: MainView::Library,
+            workshop: WorkshopState::default(),
         };
         app.entries = entries;
         app
@@ -375,6 +379,8 @@ mod tests {
             playlist_migration_completed: true,
             live_update_in_flight: false,
             live_update_dirty: false,
+            main_view: MainView::Library,
+            workshop: WorkshopState::default(),
         };
 
         let _task =
@@ -504,6 +510,8 @@ mod tests {
             playlist_migration_completed: true,
             live_update_in_flight: false,
             live_update_dirty: false,
+            main_view: MainView::Library,
+            workshop: WorkshopState::default(),
         };
         drop(app);
 
@@ -845,6 +853,8 @@ mod tests {
             playlist_migration_completed: true,
             live_update_in_flight: false,
             live_update_dirty: false,
+            main_view: MainView::Library,
+            workshop: WorkshopState::default(),
         }
     }
 

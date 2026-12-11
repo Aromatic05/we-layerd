@@ -9,7 +9,7 @@ use crate::{
     domain::{
         i18n::Text,
         runtime_status::{NoticeLevel, RuntimeStatus},
-        ui_state::{Pane, Sidebar},
+        ui_state::{MainView, Pane, Sidebar},
     },
     ui::sidebar::{detail, playlist, profile, scenes, settings},
 };
@@ -17,11 +17,15 @@ use crate::{
 use super::{App, Message};
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
-    let library = crate::ui::library::view(app);
+    let primary_view = || match app.main_view {
+        MainView::Library => crate::ui::library::view(app),
+        MainView::Workshop => crate::ui::workshop::view(app),
+    };
+    let library = primary_view();
     let content = if let Some(sidebar) = app.sidebar {
         pane_grid(&app.panes, |_pane, pane, _| {
             let content: Element<'_, Message> = match pane {
-                Pane::Library => crate::ui::library::view(app),
+                Pane::Library => primary_view(),
                 Pane::Sidebar => sidebar_view(app, sidebar),
             };
             pane_grid::Content::new(content)

@@ -1,6 +1,6 @@
 use iced::{window, Subscription};
 
-use crate::domain::library_grid::gif_tick_needed;
+use crate::domain::{library_grid::gif_tick_needed, workshop::WorkshopMessage};
 
 use super::{App, Message};
 
@@ -33,6 +33,12 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
     if gif_tick_needed(app.animated_previews.len()) {
         subscriptions.push(
             iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::GifTick),
+        );
+    }
+    if !app.workshop.active_downloads.is_empty() {
+        subscriptions.push(
+            iced::time::every(std::time::Duration::from_millis(1500))
+                .map(|_| Message::Workshop(WorkshopMessage::PollDownloads)),
         );
     }
     Subscription::batch(subscriptions)
