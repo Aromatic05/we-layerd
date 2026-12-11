@@ -2,9 +2,7 @@
 
 [简体中文](./docs/README.zh-CN.md)
 
-A native Wallpaper Engine runtime for Wayland. `we-layerd` renders **scene**, **video**, and **web** wallpapers without Wine, while `we-gui` provides the desktop interface for browsing, configuring, and controlling them.
-
-It supports compositors implementing the layer-shell protocol, including niri, Hyprland, and KDE Plasma, as well as GNOME through the bundled Shell extension.
+A native Wallpaper Engine runtime and desktop GUI for **Linux (Wayland & GNOME)** and **macOS (Apple Silicon)**. `we-layerd` runs **Scene**, **Video**, and **Web** wallpapers natively without Wine, while `we-gui` lets you browse Steam Workshop, customize wallpaper properties, and manage multi-monitor setups.
 
 ## Screenshots
 
@@ -23,88 +21,79 @@ It supports compositors implementing the layer-shell protocol, including niri, H
   </tr>
 </table>
 
-## Features
+## Supported Platforms & Installation
 
-### Wallpaper compatibility
+| Platform | Desktop / Backend | Recommended Installation |
+| --- | --- | --- |
+| **Arch Linux** | Wayland (`wlr-layer-shell`) / GNOME | Build & install with in-repo [`PKGBUILD`](./docs/BUILDING.md#arch-linux-recommended-pkgbuild) (`makepkg -si`) |
+| **Fedora 44 / 45** | Wayland / GNOME | Download `.rpm` from [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) or [build locally](./docs/BUILDING.md#fedora-44-and-fedora-45) |
+| **Ubuntu 24.04 / 26.04 LTS** | Wayland / GNOME | Download `.deb` from [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) or [build locally](./docs/BUILDING.md#ubuntu-2404-and-2604-lts) |
+| **Nix / NixOS** | Wayland / GNOME | Repository flake (`nix build` / `nixosModules.default`) — see [NixOS guide](./docs/BUILDING.md#nix--nixos) |
+| **Other Linux (x86_64)** | Wayland / GNOME | Portable [AppImage](https://github.com/Aromatic05/we-layerd/releases) (`--install-gnome-extension` for GNOME) |
+| **macOS (Apple Silicon, 13.0+)** | Native macOS (Metal/MoltenVK, AVFoundation, WKWebView) | Build self-contained `.app` / `.dmg` — see [macOS guide](./docs/BUILDING.md#macos-apple-silicon) |
 
-- Runs Wallpaper Engine **scene**, **video**, and **web** wallpapers through a native Linux renderer.
-- Tracks detailed Wallpaper Engine feature, compositor, and GPU support in the [Compatibility Matrix](./docs/COMPATIBILITY.md).
-- Automatically discovers common Steam and Wallpaper Engine Workshop locations.
-- Scans subscribed Workshop items and displays their titles, types, and static or animated previews.
-- Provides title search and type filters for large wallpaper libraries.
-- Reads wallpaper-defined user properties and exposes supported toggles, sliders, choices, colors, text fields, files, and directories in the GUI.
-- Stores settings per wallpaper, so switching back restores its playback, presentation, and user-property values.
+> **GNOME users:** Enable the bundled `we-layerd@aromatic` GNOME Shell extension (supports GNOME 45–51) and log out/in after installation.
 
-### Playback and presentation
+## Quick Start
 
-- Applies and switches wallpapers directly from `we-gui` without manually restarting the runtime.
-- Provides play, pause, resume, stop, and tray controls.
-- Supports named daemon-managed playlists with ordered, repeat, shuffle, manual, and per-entry timing controls.
-- Assigns different wallpapers or playlists to named Wayland outputs from the GUI.
-- Exposes MPRIS playback metadata to compatible scene wallpapers and an opt-in 64-bin stereo
-  desktop-audio spectrum to scene/web wallpapers.
-- Supports per-output focused/maximized/fullscreen application rules that can mute or pause the
-  wallpaper without overriding a user's manual pause state.
-- Provides an Automation editor for ordered time/day/power/monitor-driven output profiles,
-  battery-aware frame pacing, live status, and safe offline scenario previews.
-- Configures frame rate, playback speed, audio volume, and mute state per wallpaper.
-- Can follow the output resolution or use a fixed rendering resolution.
-- Supports cover, fit, stretch, and center scaling modes, plus 0°, 90°, 180°, and 270° rotation.
-- Forwards pointer movement, clicks, and scrolling to interactive wallpapers.
-- Includes an optional compatibility setting for looping visible scene audio authored as a one-shot sound.
+1. **Install `we-layerd`** using one of the packages above (or follow [Building and Installation](./docs/BUILDING.md)).
+2. **Launch the GUI:**
+   ```bash
+   we-gui
+   ```
+   On macOS, open **WE Layerd.app**.
+3. **Pick and apply a wallpaper:**
+   - `we-gui` automatically detects local Steam / Wallpaper Engine Workshop libraries.
+   - Or open the built-in **Workshop** tab (Linux with Steam running) to search, subscribe, and download wallpapers directly.
+   - Click any wallpaper to customize its properties and apply it immediately—no manual daemon restart required.
 
-### Wayland-native rendering
+> Most users never need to edit config files by hand; `we-gui` manages `~/.config/we-layerd/config.toml` automatically.
 
-- Presents wallpapers as desktop surfaces through layer-shell rather than ordinary application windows.
-- Runs each named layer-shell output in an isolated surface/renderer worker so one output can be reconfigured or fail without tearing down the others.
-- Reconciles output hotplug by stable `wl_output.name` identity.
-- Uses DMA-BUF presentation for a zero-copy path when the renderer and compositor share compatible formats and modifiers.
-- Falls back to shared-memory presentation when DMA-BUF is unavailable or unsuitable, including common hybrid-GPU configurations.
-- Handles output size, integer and fractional scaling, viewport cropping, and dynamic renderer resizing.
-- Uses Wayland frame callbacks and bounded in-flight buffers to avoid uncontrolled frame production.
-- Supports GNOME through the bundled extension while keeping rendering in the native runtime.
+## Key Features
 
-### Desktop integration
+### Wallpaper Engine Compatibility & Workshop
+- **Native Scene, Video, and Web wallpapers** — no Wine or X11 window capture.
+- **Built-in Steam Workshop browser** — browse, search, subscribe, and download Workshop items directly inside `we-gui` (via `we-workshop-helper` and Steam).
+- **Per-wallpaper customization** — exposes wallpaper-defined toggles, sliders, choices, colors, text, files, and directories with visible-property search, and remembers settings per wallpaper.
+- **Large library friendly** — fast title search, type filters, and animated GIF previews.
+- See the [Compatibility Matrix](./docs/COMPATIBILITY.md) for detailed Wallpaper Engine feature, compositor, GPU, and macOS coverage.
 
-- Provides an adaptive wallpaper grid with animated GIF previews.
-- Follows the desktop light or dark appearance.
-- Switches immediately between English and Simplified Chinese.
-- Exposes runtime state and renderer settings from the GUI.
-- Keeps playback accessible from a system tray menu after the main window is closed.
+### Multi-Monitor, Playback & Transitions
+- **Per-output wallpapers & playlists** — assign different wallpapers or daemon-managed playlists (`sequential`, `repeat`, `shuffle`, `manual`) to each monitor, with cursor persistence across restarts.
+- **Multi-monitor presentation modes** — choose **Independent**, **Clone** (mirrored), or **Span** (stretched across displays) on layer-shell compositors.
+- **Smooth transitions** — optional fade transition when switching wallpapers.
+- **Full playback control** — per-wallpaper FPS, global FPS cap, playback speed, volume, mute, scaling (`cover` / `fit` / `stretch` / `center`), rotation (`0°`–`270°`), and interactive mouse input.
 
-## Start
+### Smart Automation, Rules & Integrations
+- **Window & per-app rules** — automatically pause or mute per display when windows are focused, maximized, or fullscreen, with per-application overrides (`[[rules.apps]]`) to exempt terminals or force-pause heavy apps.
+- **Adaptive power & session pause** — cap FPS or pause/mute on battery or low battery, and pause automatically when the screen locks or goes idle.
+- **Smart Scenes** — switch saved multi-monitor **Profiles** automatically by clock time, **sunrise/sunset** (solar coordinates), weekday, power source, **light/dark system appearance**, or connected monitors, with an offline scenario tester in `we-gui`.
+- **Media & audio spectrum** — forwards MPRIS track metadata (Linux) and optional 64-bin stereo desktop audio spectrum (PipeWire/PulseAudio on Linux, CoreAudio Process Tap on macOS) to compatible wallpapers.
+- **Wallpaper & profile hooks** — run custom commands on wallpaper or profile switches, with built-in dominant color palette extraction (`WE_LAYERD_BG_COLOR`, `WE_LAYERD_ACCENT_COLOR`, `WE_LAYERD_PALETTE`) for desktop theme sync.
 
-After installing the project, launch the graphical interface:
-
-```bash
-we-gui
-```
-
-The GUI detects common Steam paths, opens the Workshop library, saves wallpaper settings, and starts or switches the runtime when a wallpaper is applied.
+### Desktop Experience & Diagnostics
+- **System tray & autostart** — keeps wallpapers running in the background after closing the GUI, with one-click login autostart (`systemd --user` on Linux, `LaunchAgents` on macOS).
+- **Built-in Diagnostics panel** — inspect live daemon status, backend/renderer capabilities, and `we-layerd doctor` output directly in `we-gui`.
+- **Bilingual UI** — instant switching between English and Simplified Chinese, following system light/dark appearance.
 
 ## Requirements
 
-- Linux with a Wayland session.
-- A compositor with layer-shell support, or GNOME with the bundled extension enabled.
-- A local Wallpaper Engine installation and downloaded Workshop wallpapers.
-- Linux x86_64 for the current CEF-based web wallpaper helper.
-
-## License
-
-The we-layerd project code is licensed under the GNU General Public License,
-version 2 or (at your option) any later version (`GPL-2.0-or-later`). See
-[LICENSE](./LICENSE).
-
-The [wallpaper-engine-renderer](./third_party/wallpaper-engine-renderer/LICENSE)
-submodule and other third-party components retain their respective upstream
-licenses. The project's license does not replace those terms.
+- **Linux:** Wayland session with a `wlr-layer-shell` compositor (niri, Hyprland, KDE Plasma, Sway, etc.) or GNOME 45–51 with the bundled extension; x86_64 for the CEF web wallpaper helper.
+- **macOS:** Apple Silicon running macOS 13.0 or later. (Enabling desktop audio spectrum prompts for system audio capture permission.)
+- **Wallpapers:** A local Wallpaper Engine installation (`assets/` directory) and Workshop wallpapers (downloaded via Steam or the built-in Workshop browser).
 
 ## Documentation
 
-- [Compatibility matrix](./docs/COMPATIBILITY.md)
-- [Building and installation](./docs/BUILDING.md)
-- [Manual configuration](./docs/CONFIGURATION.md)
-- [Daemon, IPC, and command-line controls](./docs/ADVANCED.md)
-- [Architecture](./docs/ARCHITECTURE.md)
-- [Troubleshooting](./docs/TROUBLESHOOTING.md)
-- [Chinese documentation](./docs/README.zh-CN.md)
+- [Building and Installation](./docs/BUILDING.md) — Arch `PKGBUILD`, Fedora RPM, Ubuntu DEB, NixOS, AppImage, macOS `.app`/`.dmg`, and source builds
+- [Compatibility Matrix](./docs/COMPATIBILITY.md) — Wallpaper Engine features, Wayland compositors, GPUs, and macOS support
+- [Configuration Guide](./docs/CONFIGURATION.md) — ready-to-use recipes and full `config.toml` reference
+- [CLI, Daemon & Autostart](./docs/ADVANCED.md) — IPC commands, playlists, profiles, systemd, and macOS LaunchAgents
+- [Troubleshooting](./docs/TROUBLESHOOTING.md) — symptom-based fixes and built-in diagnostics
+- [Architecture](./docs/ARCHITECTURE.md) — workspace crates, backends, and runtime overview
+- [中文文档](./docs/README.zh-CN.md)
+
+## License
+
+The `we-layerd` project code is licensed under the GNU General Public License, version 2 or (at your option) any later version (`GPL-2.0-or-later`). See [LICENSE](./LICENSE).
+
+The [wallpaper-engine-renderer](./third_party/wallpaper-engine-renderer/LICENSE) submodule and other third-party components retain their respective upstream licenses.

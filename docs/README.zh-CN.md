@@ -2,9 +2,7 @@
 
 [English](../README.md)
 
-`we-layerd` 是面向 Wayland 的原生 Wallpaper Engine 运行时，支持 **场景（Scene）**、**视频（Video）** 和 **网页（Web）** 三类壁纸，不需要通过 Wine 运行 Wallpaper Engine。`we-gui` 提供壁纸浏览、设置与播放控制界面。
-
-项目支持实现 layer-shell 协议的合成器，包括 niri、Hyprland 和 KDE Plasma；GNOME 则通过随项目提供的 Shell 扩展接入。
+面向 **Linux（Wayland 与 GNOME）** 及 **macOS（Apple Silicon）** 的原生 Wallpaper Engine 运行时与桌面图形界面。`we-layerd` 无需 Wine 即可原生运行 **场景（Scene）**、**视频（Video）** 和 **网页（Web）** 壁纸，`we-gui` 提供创意工坊浏览下载、壁纸属性自定义和多屏管理界面。
 
 ## 截图
 
@@ -23,88 +21,79 @@
   </tr>
 </table>
 
-## 功能
+## 支持平台与安装方式
 
-### 壁纸兼容性
+| 平台 | 桌面环境 / 后端 | 推荐安装方式 |
+| --- | --- | --- |
+| **Arch Linux** | Wayland（`wlr-layer-shell`）/ GNOME | 使用仓库内置 [`PKGBUILD`](./BUILDING.zh-CN.md#arch-linux推荐-pkgbuild)（`makepkg -si`）构建并安装 |
+| **Fedora 44 / 45** | Wayland / GNOME | 从 [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) 下载 `.rpm` 或[本地构建](./BUILDING.zh-CN.md#fedora-44-与-45) |
+| **Ubuntu 24.04 / 26.04 LTS** | Wayland / GNOME | 从 [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) 下载 `.deb` 或[本地构建](./BUILDING.zh-CN.md#ubuntu-2404-与-2604-lts) |
+| **Nix / NixOS** | Wayland / GNOME | 使用仓库 Flake（`nix build` / `nixosModules.default`），见[NixOS 说明](./BUILDING.zh-CN.md#nix--nixos) |
+| **其他 Linux（x86_64）** | Wayland / GNOME | 下载便携版 [AppImage](https://github.com/Aromatic05/we-layerd/releases)（GNOME 用户可执行 `--install-gnome-extension`） |
+| **macOS（Apple Silicon，13.0+）** | 原生 macOS（Metal/MoltenVK、AVFoundation、WKWebView） | 构建独立 `.app` / `.dmg`，见 [macOS 构建指南](./BUILDING.zh-CN.md#macosapple-silicon) |
 
-- 通过原生 Linux 渲染器运行 Wallpaper Engine 的场景、视频和网页壁纸。
-- 详细的 Wallpaper Engine 特性、合成器与 GPU 支持情况见[兼容性矩阵](./COMPATIBILITY.zh-CN.md)。
-- 自动探测常见的 Steam、Wallpaper Engine 与创意工坊目录。
-- 扫描已订阅的创意工坊项目，显示标题、壁纸类型以及静态或动态预览。
-- 提供标题搜索和类型筛选，便于管理较大的壁纸库。
-- 读取壁纸声明的用户属性，并在 GUI 中提供受支持的开关、滑块、选项、颜色、文本、文件和目录控件。
-- 按壁纸保存播放、画面和用户属性设置，切换回来时可以恢复原有配置。
+> **GNOME 用户提示：** 安装后请在扩展管理器中启用随包提供的 `we-layerd@aromatic` 扩展（支持 GNOME 45–51），并重新登录会话。
 
-### 播放与画面控制
+## 快速上手
 
-- 直接在 `we-gui` 中应用和切换壁纸，不需要手动重启运行时。
-- 提供播放、暂停、恢复、停止和托盘控制。
-- 支持由守护进程管理的命名播放列表，可配置顺序、循环、随机、手动模式以及单条目播放时长。
-- 可以在 GUI 中把不同壁纸或播放列表绑定到不同的 Wayland 输出。
-- 可为每张壁纸分别设置帧率、播放速度、音量和静音状态。
-- 渲染分辨率可以跟随输出，也可以使用固定分辨率。
-- 支持覆盖、适应、拉伸、居中四种缩放方式，以及 0°、90°、180°、270° 旋转。
-- 将鼠标移动、点击和滚轮输入转发给交互式壁纸。
-- 可选地让原本以单次模式播放的可见场景音频循环播放，用于兼容部分壁纸。
+1. **安装 `we-layerd`**：使用上表对应平台的安装包，或按[构建与安装指南](./BUILDING.zh-CN.md)自行构建。
+2. **启动图形界面**：
+   ```bash
+   we-gui
+   ```
+   macOS 用户直接打开 **WE Layerd.app**。
+3. **选择并应用壁纸**：
+   - `we-gui` 会自动探测本地 Steam / Wallpaper Engine 创意工坊目录。
+   - 也可以在内置的 **创意工坊（Workshop）** 标签页中直接搜索、订阅并下载壁纸（Linux 需运行 Steam）。
+   - 点击壁纸即可调整自定义属性并实时生效，无需手动重启后台守护进程。
 
-### Wayland 原生呈现
+> 普通用户无需手动编辑配置文件，`we-gui` 会自动维护 `~/.config/we-layerd/config.toml`。
 
-- 通过 layer-shell 把壁纸作为桌面表面呈现，而不是普通应用窗口。
-- 每个命名 layer-shell 输出使用独立的 surface/renderer worker，一块屏幕重配置或失败不会拖垮其它屏幕。
-- 使用稳定的 `wl_output.name` 标识处理显示器热插拔。
-- 当渲染器与合成器具有兼容的格式和 modifier 时，使用 DMA-BUF 实现零拷贝呈现。
-- DMA-BUF 不可用或不适合时自动回退到共享内存路径，包括常见的混合显卡环境。
-- 处理输出尺寸、整数与分数缩放、视口裁剪以及渲染器动态调整大小。
+## 核心功能
 
-### 媒体、音频与应用规则
+### 壁纸兼容性与创意工坊
+- **原生运行 Scene、Video、Web 三类壁纸**，不依赖 Wine 或 X11 窗口捕获。
+- **内置 Steam 创意工坊浏览与下载**：在 `we-gui` 内直接搜索、订阅、退订并下载创意工坊壁纸（通过 `we-workshop-helper` 对接本地 Steam）。
+- **按壁纸保存自定义属性**：自动解析壁纸声明的开关、滑块、下拉选项、颜色、文本、文件和目录控件，支持可见属性搜索，切换壁纸时自动恢复独立配置。
+- **适配大型壁纸库**：支持标题搜索、类型筛选与动态 GIF 预览。
+- 完整的 Wallpaper Engine 特性、合成器、GPU 与 macOS 兼容情况见[兼容性矩阵](./COMPATIBILITY.zh-CN.md)。
 
-- 可将当前 MPRIS 播放状态、曲名、艺术家、专辑等元数据提供给兼容的场景壁纸。
-- 可选采集 PipeWire/PulseAudio monitor，将桌面音频转换为固定 64 档双声道频谱并提供给场景/Web 壁纸。
-- 可针对每个输出配置“窗口获得焦点 / 最大化 / 全屏”规则，动作支持保持运行、静音或暂停。
-- 全屏规则按输出判断：输出存在全屏窗口且没有获得激活状态的非全屏窗口时生效；这样可保留其它输出上的失焦全屏窗口，同时处理 niri 在同一输出切换焦点后残留的 fullscreen 状态。
-- 规则导致的暂停与用户手动暂停彼此独立；规则解除不会错误恢复用户手动暂停的壁纸。
-- 合成器不支持 foreign-toplevel 协议、MPRIS/Pulse 不可用或旧渲染器缺少对应 ABI 时，只在运行状态中报告能力不可用，不会让壁纸运行时退出。
-- 使用 Wayland frame callback 和有限的在途缓冲区，避免无节制地产生帧。
-- GNOME 通过随包扩展完成桌面集成，实际壁纸渲染仍由原生运行时负责。
+### 多屏显示、播放控制与过渡动画
+- **按显示器独立配置壁纸与播放列表**：每块屏幕可绑定不同壁纸或守护进程托管的播放列表（顺序、循环、随机、手动），重启后自动恢复播放进度。
+- **多屏呈现模式**：在 layer-shell 合成器上支持 **独立（Independent）**、**克隆（Clone）** 与 **跨屏（Span）** 模式。
+- **平滑过渡**：切换壁纸时支持可选的淡入淡出（Fade）动画。
+- **精细画面与音频控制**：支持单壁纸帧率、全局帧率上限、播放速度、音量、静音、缩放模式（覆盖/适应/拉伸/居中）、画面旋转（0°–270°）以及交互式鼠标事件转发。
 
-### 桌面集成
+### 智能自动化、应用规则与桌面联动
+- **窗口与按应用规则**：窗口获得焦点、最大化或全屏时按屏幕自动静音或暂停；支持按应用覆写（`[[rules.apps]]`），可为透明终端放行或为重负载应用强制暂停。
+- **电源与会话自适应**：使用电池或低电量时自动降帧、静音或暂停；锁屏或系统空闲时自动暂停。
+- **智能场景（Smart Scenes）**：按时间段、**日出/日落（经纬度计算）**、星期、电源状态、**系统亮暗外观**及已连接显示器自动切换多屏方案，并在 `we-gui` 内提供离线模拟测试。
+- **媒体与音频频谱**：向兼容壁纸提供 MPRIS 播放元数据（Linux）以及可选的 64 档双声道桌面音频频谱（Linux 使用 PipeWire/PulseAudio，macOS 使用 CoreAudio Process Tap）。
+- **主题取色与外部 Hook**：壁纸或方案切换时可触发自定义脚本，支持自动提取主色调（`WE_LAYERD_BG_COLOR`、`WE_LAYERD_ACCENT_COLOR`、`WE_LAYERD_PALETTE`）联动桌面主题。
 
-- 提供自适应壁纸网格和 GIF 动态预览。
-- 跟随桌面的亮色或暗色外观。
-- 英语与简体中文可以即时切换。
-- 在 GUI 中显示运行状态和渲染设置。
-- 主窗口关闭后，仍可通过系统托盘控制播放。
-
-## 启动
-
-安装后只需启动图形界面：
-
-```bash
-we-gui
-```
-
-GUI 会探测常见 Steam 路径、打开创意工坊壁纸库、保存壁纸设置，并在应用壁纸时启动或切换运行时。
+### 桌面体验与内置诊断
+- **系统托盘与开机自启**：关闭 GUI 窗口后壁纸继续在后台运行，支持一键开关开机自启（Linux 使用 `systemd --user`，macOS 使用 `LaunchAgents`）。
+- **内置诊断面板（Diagnostics）**：在 `we-gui` 中直接查看守护进程实时状态、后端能力与 `we-layerd doctor` 自检结果。
+- **中英双语界面**：支持简体中文与英文即时切换，自动跟随系统亮色/暗色外观。
 
 ## 运行要求
 
-- Linux Wayland 会话。
-- 支持 layer-shell 的合成器，或者启用了随包扩展的 GNOME。
-- 本地安装 Wallpaper Engine，并已下载创意工坊壁纸。
-- 当前基于 CEF 的网页壁纸 helper 仅支持 Linux x86_64。
+- **Linux**：Wayland 会话，使用支持 `wlr-layer-shell` 的合成器（niri、Hyprland、KDE Plasma、Sway 等）或启用随包扩展的 GNOME 45–51；网页壁纸 CEF helper 当前仅支持 x86_64。
+- **macOS**：Apple Silicon 芯片，macOS 13.0 及以上（开启桌面音频频谱时会申请系统音频采集权限）。
+- **壁纸资源**：本地需有 Wallpaper Engine 资源目录（`assets/`）及创意工坊壁纸（可通过 Steam 或内置创意工坊页面下载）。
+
+## 文档导航
+
+- [构建与安装](./BUILDING.zh-CN.md) — Arch `PKGBUILD`、Fedora RPM、Ubuntu DEB、NixOS、AppImage、macOS `.app`/`.dmg` 与源码构建
+- [兼容性矩阵](./COMPATIBILITY.zh-CN.md) — Wallpaper Engine 特性、Wayland 合成器、GPU 与 macOS 支持情况
+- [配置指南](./CONFIGURATION.zh-CN.md) — 常见场景配方与完整 `config.toml` 说明
+- [命令行、守护进程与自启动](./ADVANCED.zh-CN.md) — IPC 控制、播放列表、配置方案、systemd 与 macOS LaunchAgents
+- [故障排查](./TROUBLESHOOTING.zh-CN.md) — 按现象定位问题与内置诊断用法
+- [架构说明](./ARCHITECTURE.md) — 工作区模块、多后端与运行时架构（英文）
+- [English Documentation](../README.md)
 
 ## 许可证
 
-we-layerd 项目代码采用 GNU 通用公共许可证第 2 版或（由使用者选择）任何后续版本
-（`GPL-2.0-or-later`），完整条款见 [LICENSE](../LICENSE)。
+`we-layerd` 项目代码采用 GNU 通用公共许可证第 2 版或（由使用者选择）任何后续版本（`GPL-2.0-or-later`），详见 [LICENSE](../LICENSE)。
 
-[wallpaper-engine-renderer](../third_party/wallpaper-engine-renderer/LICENSE)
-子模块及其他第三方组件仍适用其各自的上游许可证，不因主项目的授权而改变。
-
-## 其他文档
-
-- [兼容性矩阵](./COMPATIBILITY.zh-CN.md)
-- [构建与安装](./BUILDING.zh-CN.md)
-- [手动配置](./CONFIGURATION.zh-CN.md)
-- [守护进程、IPC 与命令行控制](./ADVANCED.zh-CN.md)
-- [架构说明](./ARCHITECTURE.md)
-- [故障排查](./TROUBLESHOOTING.zh-CN.md)
+[wallpaper-engine-renderer](../third_party/wallpaper-engine-renderer/LICENSE) 子模块及其他第三方组件仍保留其各自的上游许可证。
