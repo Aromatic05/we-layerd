@@ -21,6 +21,7 @@ if [[ -n "${prebuilt_root}" ]]; then
   prebuilt_files=(
     "${prebuilt_root}/bin/we-layerd"
     "${prebuilt_root}/bin/we-gui"
+    "${prebuilt_root}/bin/we-workshop-helper"
     "${prebuilt_root}/lib/libwallpaper-engine-renderer.so"
     "${prebuilt_root}/lib/we-cef-helper"
   )
@@ -35,6 +36,7 @@ if [[ -n "${prebuilt_root}" ]]; then
   chmod 0755 \
     "${prebuilt_root}/bin/we-layerd" \
     "${prebuilt_root}/bin/we-gui" \
+    "${prebuilt_root}/bin/we-workshop-helper" \
     "${prebuilt_root}/lib/we-cef-helper"
 fi
 

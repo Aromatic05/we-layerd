@@ -68,6 +68,10 @@ fn install(args: PrefixArgs) {
         &install_root.join("bin/we-gui"),
     );
     install_artifact(
+        &workspace_root.join("target/release/we-workshop-helper"),
+        &install_root.join("bin/we-workshop-helper"),
+    );
+    install_artifact(
         &stage_root.join("lib/libwallpaper-engine-renderer.so"),
         &install_root.join("lib/libwallpaper-engine-renderer.so"),
     );
@@ -106,6 +110,7 @@ fn uninstall_targets(install_root: &Path) -> Vec<PathBuf> {
     vec![
         install_root.join("bin/we-layerd"),
         install_root.join("bin/we-gui"),
+        install_root.join("bin/we-workshop-helper"),
         install_root.join("lib/libwallpaper-engine-renderer.so"),
         install_root.join("lib/we-cef-helper"),
         install_root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
@@ -114,10 +119,10 @@ fn uninstall_targets(install_root: &Path) -> Vec<PathBuf> {
 
 fn remove_installation(install_root: &Path) {
     let targets = uninstall_targets(install_root);
-    for target in &targets[..4] {
+    for target in &targets[..5] {
         remove_file_if_present(target);
     }
-    remove_tree_if_present(&targets[4]);
+    remove_tree_if_present(&targets[5]);
 }
 
 fn remove_file_if_present(path: &Path) {
@@ -175,6 +180,8 @@ fn configure_release_build<'a>(
         .arg("we-layerd")
         .arg("-p")
         .arg("we-gui")
+        .arg("-p")
+        .arg("we-workshop")
         .current_dir(workspace_root);
     let effective_prefix = prefix
         .map(Path::to_path_buf)
@@ -328,6 +335,7 @@ mod tests {
             vec![
                 root.join("bin/we-layerd"),
                 root.join("bin/we-gui"),
+                root.join("bin/we-workshop-helper"),
                 root.join("lib/libwallpaper-engine-renderer.so"),
                 root.join("lib/we-cef-helper"),
                 root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
@@ -338,7 +346,7 @@ mod tests {
     #[test]
     fn uninstall_is_idempotent_and_preserves_unrelated_files() {
         let root = temporary_directory("uninstall");
-        for target in uninstall_targets(&root).into_iter().take(4) {
+        for target in uninstall_targets(&root).into_iter().take(5) {
             fs::create_dir_all(target.parent().expect("target must have a parent"))
                 .expect("failed to create target parent");
             fs::write(&target, b"installed").expect("failed to create installed file");

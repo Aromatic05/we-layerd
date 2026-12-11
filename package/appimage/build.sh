@@ -60,6 +60,7 @@ if [[ -n "${prebuilt_root}" ]]; then
   for artifact in \
     "${prebuilt_root}/bin/we-layerd" \
     "${prebuilt_root}/bin/we-gui" \
+    "${prebuilt_root}/bin/we-workshop-helper" \
     "${prebuilt_root}/lib/libwallpaper-engine-renderer.so" \
     "${prebuilt_root}/lib/we-cef-helper"; do
     if [[ ! -f "${artifact}" ]]; then
@@ -72,7 +73,7 @@ if [[ -n "${prebuilt_root}" ]]; then
 else
   (
     cd "${source_dir}"
-    cargo build --frozen --offline --release -p we-layerd -p we-gui
+    cargo build --frozen --offline --release -p we-layerd -p we-gui -p we-workshop
   )
   binary_root="${source_dir}/target/release"
   native_root="${source_dir}/target/we-renderer-upstream/install/lib"
@@ -80,6 +81,7 @@ fi
 
 install -Dm0755 "${binary_root}/we-layerd" "${appdir}/usr/bin/we-layerd"
 install -Dm0755 "${binary_root}/we-gui" "${appdir}/usr/bin/we-gui"
+install -Dm0755 "${binary_root}/we-workshop-helper" "${appdir}/usr/bin/we-workshop-helper"
 install -Dm0755 "$(command -v xdotool)" "${appdir}/usr/bin/xdotool"
 install -Dm0755 \
   "${native_root}/libwallpaper-engine-renderer.so" \
