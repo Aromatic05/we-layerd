@@ -1,11 +1,25 @@
 # Compatibility Matrix
 
-This document tracks **we-layerd** and its bundled **wallpaper-engine-renderer** compatibility against the official **Wallpaper Engine** feature specification ([docs.wallpaperengine.io](https://docs.wallpaperengine.io/)), alongside Linux Wayland compositor and GPU delivery paths.
+This document tracks **we-layerd** and its bundled **wallpaper-engine-renderer** compatibility against the official **Wallpaper Engine** feature specification ([docs.wallpaperengine.io](https://docs.wallpaperengine.io/)), alongside Linux Wayland, GNOME, GPU, and macOS (Apple Silicon) platform support.
 
 **Legend:**
 - **Supported** — Implemented and verified against Workshop wallpapers or test suites.
 - **Partial** — Core path works, with specific limitations noted.
 - **Not yet** — Parsed as metadata/placeholder or not implemented yet.
+
+## Table of Contents
+
+- [1. Scene — Layers & Assets](#1-scene--layers--assets)
+- [2. Scene — Effects & Shaders](#2-scene--effects--shaders)
+- [3. Scene — Particle Systems](#3-scene--particle-systems)
+- [4. Scene — 3D Models, Bones & Puppet Warp](#4-scene--3d-models-bones--puppet-warp)
+- [5. Scene — Lighting, Camera & Post-Processing](#5-scene--lighting-camera--post-processing)
+- [6. Scene — SceneScript (JavaScript Engine)](#6-scene--scenescript-javascript-engine)
+- [7. Scene — Audio, Spectrum & Media Integration](#7-scene--audio-spectrum--media-integration)
+- [8. Video Wallpapers](#8-video-wallpapers)
+- [9. Web Wallpapers (Official Web APIs & CEF / WKWebView)](#9-web-wallpapers-official-web-apis--cef--wkwebview)
+- [10. Linux Wayland Compositor & GPU Matrix](#10-linux-wayland-compositor--gpu-matrix)
+- [11. macOS (Apple Silicon) Platform Support](#11-macos-apple-silicon-platform-support)
 
 ---
 
@@ -131,11 +145,11 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | Shared-memory (SHM) fallback | Supported | Automatic fallback when `allow_shm_fallback = true` or forced via `prefer_dmabuf = false`. |
 | Playback controls | Supported | Live volume, mute, playback speed, pause/resume, and seamless looping. |
 
-## 9. Web Wallpapers (Official Web APIs & CEF)
+## 9. Web Wallpapers (Official Web APIs & CEF / WKWebView)
 
 | Feature / API | Status | Notes |
 | --- | --- | --- |
-| Off-screen DMA-BUF rendering | Supported | Linux `x86_64` CEF OSR (`OnAcceleratedPaint`) imported into Vulkan/Wayland. |
+| Off-screen / native web rendering | Supported | Linux `x86_64` uses CEF OSR (`OnAcceleratedPaint` DMA-BUF); macOS Apple Silicon uses native `WKWebView`. |
 | `wallpaperPropertyListener.applyUserProperties` | Supported | Includes `Object.defineProperty` trap to replay properties on late listener assignment. |
 | `wallpaperPropertyListener.applyGeneralProperties` | Supported | Forwards general properties (e.g. `fps`) through the property bridge. |
 | `wallpaperPropertyListener.setPaused` | Supported | Hooked to runtime pause/resume state and forwarded through the property bridge. |
@@ -145,7 +159,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | `userDirectoryFilesAddedOrChanged` / `Removed` | Supported | Property bridge queues/replays directory file callbacks and enumerates `type: "directory"` user properties on load. |
 | `wallpaperRegisterMediaTimelineListener` | Partial | Listener API is registered; timeline position/duration bridging from MPRIS is not wired yet. |
 | `wallpaperPluginListener` (RGB hardware / iCUE / Chroma) | Not yet | Not planned for Linux desktop runtime. |
-| Automatic CPU `OnPaint` fallback | Not yet | `shared-texture-enabled` is currently always on; automatic software fallback on GPUs lacking DRM modifiers is not wired yet. |
+| Automatic CPU `OnPaint` / SHM fallback (Linux CEF) | Supported | Automatically restarts CEF in CPU `OnPaint` / SHM mode when the consumer lacks DRM modifier support, accelerated frames time out, or DMA-BUF publish fails repeatedly. |
 | WebGL `mediump`/`lowp` → `highp` promotion & CEF 156+ AMD DCC guard | Supported | Promotes narrow 16-bit `mediump`/`lowp` shaders to `highp` and appends `AMD_DEBUG=nodcc` for CEF >= 156 GPU subprocesses. |
 
 ---
@@ -168,4 +182,21 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | **AMD (`radeonsi` / RADV)** | Vulkan DMA-BUF zero-copy | VA-API DMA-BUF zero-copy (auto `VAMemory` export on GStreamer `< 1.24.3`) | CEF DMA-BUF shared texture |
 | **Intel (`iHD` / ANV)** | Vulkan DMA-BUF zero-copy (direct VA DMA-BUF for video textures) | VA-API DMA-BUF zero-copy | CEF DMA-BUF shared texture |
 | **NVIDIA (proprietary)** | Vulkan DMA-BUF (or SHM fallback on hybrid/modifier mismatch); CUDA NV12 for scene video textures | SHM fallback (or VA-API if `nvidia-vaapi-driver` exposes compatible RGB DMA-BUF) | CEF DMA-BUF (may require SHM/software path depending on driver/EGL setup) |
-| Automatic CPU `OnPaint` / SHM fallback | Supported | Automatically restarts CEF in CPU `OnPaint` / SHM mode when the consumer lacks DRM modifier support, accelerated frames time out, or DMA-BUF publish fails repeatedly. |
+
+---
+
+## 11. macOS (Apple Silicon) Platform Support
+
+Requires **Apple Silicon** and **macOS 13.0 or later**.
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| **Scene wallpapers** | Supported | Native renderer via Vulkan / MoltenVK on Metal, with CoreText text rendering and AVFoundation video textures. |
+| **Video wallpapers** | Supported | Native `AVFoundation` playback attached to desktop-level windows. |
+| **Web wallpapers** | Supported | Native `WKWebView` with wallpaper property and audio spectrum bridging. |
+| **Multi-display & per-display playlists** | Supported | Per-display wallpapers, playlists, and user properties across connected macOS displays. |
+| **Wallpaper audio playback** | Supported | Native CoreAudio playback honoring volume and mute controls. |
+| **Desktop audio spectrum (64-bin)** | Supported | Native **CoreAudio Process Tap** capture (requires system audio capture permission on first enable). |
+| **Login autostart** | Supported | Native `~/Library/LaunchAgents` integration (`io.github.aromatic05.we-layerd` / `io.github.aromatic05.we-gui`) controlled from `we-gui`. |
+| **Self-contained packaging** | Supported | `package/macos/build.sh --release --dmg` builds a zero-external-dependency `WE Layerd.app` / `.dmg`. |
+| **Steam Workshop in-GUI browser** | Not yet | Built-in `we-workshop-helper` currently targets Linux (`libsteam_api.so`); on macOS, point `we-gui` at a local Workshop directory. |

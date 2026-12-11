@@ -1,11 +1,25 @@
 # 兼容性矩阵
 
-本文档对照 **Wallpaper Engine 官方设计文档**（[docs.wallpaperengine.io](https://docs.wallpaperengine.io/)），记录 **we-layerd** 及其内置渲染器 **wallpaper-engine-renderer** 对原版特性的支持现状，以及 Linux Wayland 合成器与 GPU 渲染路径的兼容情况。
+本文档对照 **Wallpaper Engine 官方设计文档**（[docs.wallpaperengine.io](https://docs.wallpaperengine.io/)），记录 **we-layerd** 及其内置渲染器 **wallpaper-engine-renderer** 对原版特性的支持现状，以及 Linux Wayland、GNOME、GPU 与 macOS（Apple Silicon）平台的兼容情况。
 
 **状态说明：**
 - **已支持（Supported）**：已实现并通过创意工坊壁纸或自动化测试验证。
 - **部分支持（Partial）**：核心路径可用，但存在明确的功能限制或边界问题。
 - **尚未支持（Not yet）**：仅做了字段/占位解析，或尚未实现。
+
+## 目录
+
+- [1. Scene — 图层与资源](#1-scene--图层与资源)
+- [2. Scene — 特效与着色器](#2-scene--特效与着色器)
+- [3. Scene — 粒子系统](#3-scene--粒子系统)
+- [4. Scene — 3D 模型、骨骼与 Puppet 变形](#4-scene--3d-模型骨骼与-puppet-变形)
+- [5. Scene — 光照、相机与后处理](#5-scene--光照相机与后处理)
+- [6. Scene — SceneScript（JavaScript 脚本引擎）](#6-scene--scenescriptjavascript-脚本引擎)
+- [7. Scene — 音频、频谱与媒体集成](#7-scene--音频频谱与媒体集成)
+- [8. Video 视频壁纸](#8-video-视频壁纸)
+- [9. Web 网页壁纸（对照官方 Web API 与 CEF / WKWebView）](#9-web-网页壁纸对照官方-web-api-与-cef--wkwebview)
+- [10. Linux Wayland 合成器与 GPU 支持矩阵](#10-linux-wayland-合成器与-gpu-支持矩阵)
+- [11. macOS（Apple Silicon）平台支持](#11-macosapple-silicon平台支持)
 
 ---
 
@@ -131,11 +145,11 @@
 | 共享内存（SHM）回退 | 已支持 | `allow_shm_fallback = true` 时自动回退，或通过 `prefer_dmabuf = false` 手动指定。 |
 | 播放控制 | 已支持 | 实时音量、静音、倍速、暂停/恢复与无缝循环。 |
 
-## 9. Web 网页壁纸（对照官方 Web API 与 CEF）
+## 9. Web 网页壁纸（对照官方 Web API 与 CEF / WKWebView）
 
 | 特性 / API | 状态 | 说明 |
 | --- | --- | --- |
-| 离屏 DMA-BUF 渲染 | 已支持 | Linux `x86_64` CEF OSR（`OnAcceleratedPaint`）零拷贝导入 Vulkan/Wayland。 |
+| 离屏 / 原生网页渲染 | 已支持 | Linux `x86_64` 使用 CEF OSR（`OnAcceleratedPaint` DMA-BUF）；macOS Apple Silicon 使用原生 `WKWebView`。 |
 | `wallpaperPropertyListener.applyUserProperties` | 已支持 | 通过 `Object.defineProperty` 处理页面延迟挂载监听器时的属性补发。 |
 | `wallpaperPropertyListener.applyGeneralProperties` | 已支持 | 通过属性桥接转发通用设置（如 `fps`）。 |
 | `wallpaperPropertyListener.setPaused` | 已支持 | 已接入运行时暂停/恢复状态，并通过属性桥接分发。 |
@@ -145,7 +159,7 @@
 | `userDirectoryFilesAddedOrChanged` / `Removed` | 已支持 | 属性桥接支持延迟注册补发，并在加载时自动扫描 `type: "directory"` 用户属性目录。 |
 | `wallpaperRegisterMediaTimelineListener` | 部分支持 | 已注册监听器 API，MPRIS 播放进度/总时长桥接尚未接入。 |
 | `wallpaperPluginListener`（RGB 硬件 / iCUE / Chroma） | 尚未支持 | 暂未计划在 Linux 桌面运行时中支持。 |
-| 无 DRM modifier 时的自动 CPU `OnPaint` 回退 | 尚未支持 | 目前默认启用 `shared-texture-enabled`，尚未接入自动软件渲染降级。 |
+| CPU `OnPaint` / SHM 自动回退（Linux CEF） | 已支持 | 当消费端不支持对应 DRM modifier、加速帧超时或 DMA-BUF 发布连续失败时，自动切换为 CPU `OnPaint` / SHM 输出。 |
 | WebGL `mediump`/`lowp` → `highp` 精度提升与 CEF 156+ AMD DCC 保护 | 已支持 | 仅在驱动 `MEDIUM_FLOAT` 精度窄于 `HIGH_FLOAT` 时提升精度，并在 CEF ≥ 156 时自动附加 `AMD_DEBUG=nodcc`。 |
 
 ---
@@ -168,4 +182,21 @@
 | **AMD（`radeonsi` / RADV）** | Vulkan DMA-BUF 零拷贝 | VA-API DMA-BUF 零拷贝（GStreamer `< 1.24.3` 自动走 `VAMemory` 导出） | CEF DMA-BUF 共享纹理 |
 | **Intel（`iHD` / ANV）** | Vulkan DMA-BUF 零拷贝（场景视频纹理支持直出 VA DMA-BUF） | VA-API DMA-BUF 零拷贝 | CEF DMA-BUF 共享纹理 |
 | **NVIDIA（闭源驱动）** | Vulkan DMA-BUF（混合显卡或 modifier 不匹配时自动回退 SHM）；场景视频纹理支持 CUDA NV12 | SHM 回退（若 `nvidia-vaapi-driver` 提供兼容 RGB DMA-BUF 亦可走 VA-API） | CEF DMA-BUF（视驱动与 EGL 环境可能需要软件路径） |
-| CPU `OnPaint` / SHM 自动回退 | 已支持 | 当消费端不支持对应 DRM modifier、加速帧超时或 DMA-BUF 发布连续失败时，自动切换为 CPU `OnPaint` / SHM 输出。 |
+
+---
+
+## 11. macOS（Apple Silicon）平台支持
+
+需要 **Apple Silicon 芯片**与 **macOS 13.0 及以上系统**。
+
+| 领域 | 状态 | 说明 |
+| --- | --- | --- |
+| **场景（Scene）壁纸** | 已支持 | 通过 Vulkan / MoltenVK 在 Metal 上原生渲染，集成 CoreText 文字排版与 AVFoundation 视频纹理。 |
+| **视频（Video）壁纸** | 已支持 | 原生 `AVFoundation` 播放并挂载到桌面层窗口。 |
+| **网页（Web）壁纸** | 已支持 | 原生 `WKWebView` 呈现，支持属性与音频频谱桥接。 |
+| **多显示器与独立播放列表** | 已支持 | 支持按显示器分别配置壁纸、播放列表与用户属性。 |
+| **壁纸音频播放** | 已支持 | 原生 CoreAudio 播放，遵循音量与静音设置。 |
+| **桌面音频频谱（64 档）** | 已支持 | 原生 **CoreAudio Process Tap** 采集（首次开启时会申请系统音频采集权限）。 |
+| **开机自启动** | 已支持 | 原生 `~/Library/LaunchAgents` 集成（`io.github.aromatic05.we-layerd` / `io.github.aromatic05.we-gui`），可在 `we-gui` 内一键开关。 |
+| **独立应用打包** | 已支持 | `package/macos/build.sh --release --dmg` 生成零外部依赖的 `WE Layerd.app` 与 `.dmg`。 |
+| **内置 Steam 创意工坊浏览器** | 尚未支持 | `we-workshop-helper` 当前面向 Linux（`libsteam_api.so`）；macOS 上请在 `we-gui` 中指向本地创意工坊目录。 |
