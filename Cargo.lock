@@ -5788,6 +5788,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "we-workshop"
+version = "0.2.12"
+dependencies = [
+ "anyhow",
+ "libloading 0.8.9",
+ "serde",
+ "serde_json",
+ "we-core",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.103"
 source = "registry+https://github.com/rust-lang/crates.io-index"
