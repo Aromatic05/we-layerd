@@ -1054,15 +1054,20 @@ async fn run_assets_sync(
 
     let downloader = DepotDownloader::new().map_err(|err| anyhow!("{err}"))?;
     let mut matched: Option<(Vec<u8>, [u8; 32], usize)> = None;
+    let mut depot_errors: Vec<String> = Vec::new();
 
     for depot in depots {
         if cancel.is_cancelled() {
             bail!("Cancelled");
         }
-        let Ok(key) = fetch_depot_key(&conn, WALLPAPER_ENGINE_APP_ID, depot.depot_id).await else {
-            continue;
+        let key = match fetch_depot_key(&conn, WALLPAPER_ENGINE_APP_ID, depot.depot_id).await {
+            Ok(k) => k,
+            Err(err) => {
+                depot_errors.push(format!("depot {}: key failed: {err}", depot.depot_id));
+                continue;
+            }
         };
-        let Ok(req_code) = fetch_manifest_request_code(
+        let req_code = match fetch_manifest_request_code(
             &conn,
             WALLPAPER_ENGINE_APP_ID,
             depot.depot_id,
@@ -1070,25 +1075,48 @@ async fn run_assets_sync(
             Some("public"),
         )
         .await
-        else {
-            continue;
-        };
-        let Ok(raw_manifest) =
-            fetch_raw_manifest_from_cdn(&http, &downloader, depot.depot_id, depot.manifest_gid, req_code)
-                .await
-        else {
-            continue;
-        };
-        if let Ok(Some((filtered, file_count))) =
-            filter_manifest_by_prefix(&raw_manifest, &key, "assets/")
         {
-            matched = Some((filtered, key, file_count));
-            break;
+            Ok(c) => c,
+            Err(err) => {
+                depot_errors.push(format!("depot {}: manifest code failed: {err}", depot.depot_id));
+                continue;
+            }
+        };
+        let raw_manifest = match fetch_raw_manifest_from_cdn(
+            &http,
+            &downloader,
+            depot.depot_id,
+            depot.manifest_gid,
+            req_code,
+        )
+        .await
+        {
+            Ok(m) => m,
+            Err(err) => {
+                depot_errors.push(format!("depot {}: cdn manifest failed: {err}", depot.depot_id));
+                continue;
+            }
+        };
+        match filter_manifest_by_prefix(&raw_manifest, &key, "assets/") {
+            Ok(Some((filtered, file_count))) => {
+                matched = Some((filtered, key, file_count));
+                break;
+            }
+            Ok(None) => {
+                depot_errors.push(format!("depot {}: no assets/ entries", depot.depot_id));
+            }
+            Err(err) => {
+                depot_errors.push(format!("depot {}: manifest filter failed: {err}", depot.depot_id));
+            }
         }
     }
 
-    let (filtered_manifest, depot_key, file_count) = matched
-        .ok_or_else(|| anyhow!("Could not locate assets/ in Wallpaper Engine depots"))?;
+    let (filtered_manifest, depot_key, file_count) = matched.ok_or_else(|| {
+        anyhow!(
+            "Could not locate assets/ in Wallpaper Engine depots ({})",
+            depot_errors.join("; ")
+        )
+    })?;
 
     if let Ok(mut st) = state.lock() {
         st.stage = format!("Downloading assets/ ({file_count} files)...");

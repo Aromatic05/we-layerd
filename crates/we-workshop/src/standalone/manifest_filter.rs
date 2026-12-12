@@ -60,7 +60,7 @@ pub fn filter_manifest_by_prefix(
         if norm.to_ascii_lowercase().starts_with(&prefix_norm) {
             mapping.filename = Some(norm);
             if let Some(link) = mapping.linktarget.as_deref() {
-                if encrypted {
+                if encrypted && !link.is_empty() {
                     mapping.linktarget = Some(decrypt_manifest_filename(link, depot_key)?);
                 }
             }
@@ -145,8 +145,12 @@ fn read_u32(data: &[u8], cursor: &mut usize) -> Result<u32> {
 }
 
 fn decrypt_manifest_filename(encoded: &str, key: &[u8; 32]) -> Result<String> {
+    let cleaned: String = encoded
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     let blob = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
+        .decode(cleaned.as_bytes())
         .context("invalid base64 in encrypted manifest filename")?;
     if blob.len() < 32 {
         bail!("encrypted manifest filename too short");
@@ -165,7 +169,7 @@ fn decrypt_manifest_filename(encoded: &str, key: &[u8; 32]) -> Result<String> {
         Some(pos) => &plain[..pos],
         None => plain,
     };
-    String::from_utf8(trimmed.to_vec()).context("decrypted manifest filename is not valid UTF-8")
+    Ok(String::from_utf8_lossy(trimmed).into_owned())
 }
 
 #[cfg(test)]
@@ -193,10 +197,14 @@ mod tests {
     #[test]
     fn filters_encrypted_manifest_to_assets_prefix_only() {
         let key = [0x42u8; 32];
+        let wrapped_name = encrypt_name(r"assets\shaders\common.frag", &key);
+        let mid = wrapped_name.len() / 2;
+        let wrapped_name = format!("{}\r\n{}", &wrapped_name[..mid], &wrapped_name[mid..]);
         let payload = ContentManifestPayload {
             mappings: vec![
                 FileMapping {
-                    filename: Some(encrypt_name(r"assets\shaders\common.frag", &key)),
+                    filename: Some(wrapped_name),
+                    linktarget: Some(String::new()),
                     ..Default::default()
                 },
                 FileMapping {
