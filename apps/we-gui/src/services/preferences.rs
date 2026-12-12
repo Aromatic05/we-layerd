@@ -49,6 +49,7 @@ pub(crate) fn path() -> Option<PathBuf> {
         .map(|home| home.join(".config/we-layerd/gui.toml"))
 }
 
+#[cfg(test)]
 pub(crate) fn load(path: &Path) -> GuiPreferences {
     load_with_default_language(path, Language::default())
 }
