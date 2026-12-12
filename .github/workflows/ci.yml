@@ -58,6 +58,14 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --locked
 
+      - name: Check Arch package version against the release version
+        run: |
+          source package/archlinux/PKGBUILD
+          srcdir="$(mktemp -d)"
+          ln -s "$GITHUB_WORKSPACE" "$srcdir/we-layerd"
+          expected="${pkgver}.r$(git rev-list --count HEAD).g$(git rev-parse --short HEAD)"
+          test "$(pkgver)" = "$expected"
+
   macos:
     name: macOS (native build & test)
     runs-on: macos-15
