@@ -26,7 +26,43 @@ const STEAM_BASE_PATHS: &[&str] = &[
 pub const STEAM_API_ENV_VAR: &str = "WE_STEAM_API_PATH";
 pub const WALLPAPER_ENGINE_APP_ID: u32 = 431960;
 
+pub fn managed_data_dir() -> Option<PathBuf> {
+    let home = env::var_os("HOME")?;
+    let xdg = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    Some(managed_data_dir_in(Path::new(&home), xdg.as_deref()))
+}
+
+pub fn managed_data_dir_in(home: &Path, xdg_data_home: Option<&Path>) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = xdg_data_home;
+        home.join("Library/Application Support/we-layerd")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(xdg) = xdg_data_home.filter(|p| !p.as_os_str().is_empty()) {
+            xdg.join("we-layerd")
+        } else {
+            home.join(".local/share/we-layerd")
+        }
+    }
+}
+
+pub fn managed_wallpaper_engine_dir() -> Option<PathBuf> {
+    managed_data_dir().map(|dir| dir.join("wallpaper_engine"))
+}
+
+pub fn managed_workshop_root() -> Option<PathBuf> {
+    managed_data_dir()
+        .map(|dir| dir.join("workshop/content").join(WALLPAPER_ENGINE_APP_ID.to_string()))
+}
+
 pub fn discover_wallpaper_engine_path() -> Option<PathBuf> {
+    if let Some(managed) = managed_wallpaper_engine_dir() {
+        if managed.join("assets").is_dir() {
+            return Some(managed);
+        }
+    }
     for root in steam_common_roots() {
         let candidate = root.join("wallpaper_engine");
         if candidate.join("assets").is_dir() {
@@ -37,6 +73,11 @@ pub fn discover_wallpaper_engine_path() -> Option<PathBuf> {
 }
 
 pub fn discover_workshop_wallpaper_root() -> Option<PathBuf> {
+    if let Some(managed) = managed_workshop_root() {
+        if managed.is_dir() {
+            return Some(managed);
+        }
+    }
     for root in steam_workshop_roots() {
         let candidate = root.join(WALLPAPER_ENGINE_APP_ID.to_string());
         if candidate.is_dir() {
@@ -44,6 +85,23 @@ pub fn discover_workshop_wallpaper_root() -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn discover_all_workshop_wallpaper_roots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(managed) = managed_workshop_root() {
+        if managed.is_dir() && seen.insert(managed.clone()) {
+            out.push(managed);
+        }
+    }
+    for root in steam_workshop_roots() {
+        let candidate = root.join(WALLPAPER_ENGINE_APP_ID.to_string());
+        if candidate.is_dir() && seen.insert(candidate.clone()) {
+            out.push(candidate);
+        }
+    }
+    out
 }
 
 pub fn discover_steam_api_library() -> Option<PathBuf> {
@@ -215,8 +273,8 @@ mod tests {
     };
 
     use super::{
-        discover_steam_api_library_in, steam_library_roots_in, workshop_item_steam_url,
-        workshop_item_web_url,
+        discover_steam_api_library_in, managed_data_dir_in, steam_library_roots_in,
+        workshop_item_steam_url, workshop_item_web_url,
     };
 
     #[test]
@@ -291,5 +349,26 @@ mod tests {
             workshop_item_web_url(123456),
             "https://steamcommunity.com/sharedfiles/filedetails/?id=123456"
         );
+    }
+
+    #[test]
+    fn computes_managed_data_dir() {
+        let home = std::path::Path::new("/tmp/test-home");
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            managed_data_dir_in(home, None),
+            home.join("Library/Application Support/we-layerd")
+        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                managed_data_dir_in(home, None),
+                home.join(".local/share/we-layerd")
+            );
+            assert_eq!(
+                managed_data_dir_in(home, Some(std::path::Path::new("/tmp/xdg-data"))),
+                std::path::PathBuf::from("/tmp/xdg-data/we-layerd")
+            );
+        }
     }
 }
