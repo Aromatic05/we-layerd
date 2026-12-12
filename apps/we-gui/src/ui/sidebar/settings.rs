@@ -283,15 +283,22 @@ pub fn build_settings_overlay<'a>(
         } else {
             let mut steam_row = row![].spacing(10).align_y(iced::alignment::Vertical::Center);
             match &workshop.auth_state {
-                AuthState::LoggedIn { account_name, .. } => {
+                AuthState::LoggedIn { account_name, owns_wallpaper_engine } => {
                     steam_row = steam_row.push(
                         text(format!("Steam: {account_name}"))
                             .size(13)
-                            .color(colors().accent),
+                            .color(if *owns_wallpaper_engine {
+                                colors().accent
+                            } else {
+                                colors().warning
+                            }),
                     );
                     steam_row = steam_row.push(
                         button(text(language.text(Text::SteamSignOut)).size(12))
-                            .on_press(Message::Workshop(WorkshopMessage::LogoutPressed))
+                            .on_press_maybe(
+                                (!workshop.auth_busy)
+                                    .then_some(Message::Workshop(WorkshopMessage::LogoutPressed)),
+                            )
                             .padding([6, 12])
                             .style(outlined_button_style),
                     );
@@ -299,7 +306,10 @@ pub fn build_settings_overlay<'a>(
                 _ => {
                     steam_row = steam_row.push(
                         button(text(language.text(Text::SteamSignIn)).size(12))
-                            .on_press(Message::Workshop(WorkshopMessage::OpenAuthModal))
+                            .on_press_maybe(
+                                (!workshop.auth_busy)
+                                    .then_some(Message::Workshop(WorkshopMessage::OpenAuthModal)),
+                            )
                             .padding([6, 12])
                             .style(outlined_button_style),
                     );

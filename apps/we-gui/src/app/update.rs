@@ -326,8 +326,8 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AssetsPathPicked(path) => {
             if let Some(path) = path {
-                if path.join("assets").is_dir() {
-                    app.ui_settings.assets_path = path.display().to_string();
+                if let Some(root) = normalize_wallpaper_engine_root(&path) {
+                    app.ui_settings.assets_path = root.display().to_string();
                     super::settings::sync(app);
                     if let Some(id) = app.workshop.apply_after_assets.take() {
                         if app.workshop.dialog == Some(WorkshopDialog::Assets) {
@@ -1091,7 +1091,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::WindowClosed(id) => {
             if app.main_window_id == Some(id) {
                 app.main_window_id = None;
-                super::workshop_update::disconnect_helper_now();
+                super::workshop_update::maybe_disconnect_helper(app);
             }
             Task::none()
         }
@@ -2009,19 +2009,46 @@ enum PlaybackStart {
 }
 
 fn apply_selected(app: &mut App) -> Task<Message> {
-    let assets = app.ui_settings.assets_path.trim();
+    let assets = app.ui_settings.assets_path.trim().to_string();
     if app.entries.iter().any(|entry| {
         Some(&entry.id) == app.selected_id.as_ref() && entry.ty == we_core::wallpaper::WallpaperType::Scene
-    }) && (assets.is_empty() || !Path::new(assets).join("assets").is_dir()) {
-        app.workshop.apply_after_assets = app.selected_id.clone();
-        app.workshop.dialog = Some(if app.workshop.assets_sync.running || app.workshop.assets_busy {
-            WorkshopDialog::Downloads
+    }) {
+        if let Some(root) = (!assets.is_empty())
+            .then(|| normalize_wallpaper_engine_root(Path::new(&assets)))
+            .flatten()
+        {
+            let normalized = root.display().to_string();
+            if normalized != app.ui_settings.assets_path {
+                app.ui_settings.assets_path = normalized;
+                super::settings::sync(app);
+            }
         } else {
-            WorkshopDialog::Assets
-        });
-        return super::workshop_update::update(app, WorkshopMessage::RefreshStatus);
+            app.workshop.apply_after_assets = app.selected_id.clone();
+            app.workshop.dialog = Some(if app.workshop.assets_sync.running || app.workshop.assets_busy {
+                WorkshopDialog::Downloads
+            } else {
+                WorkshopDialog::Assets
+            });
+            return super::workshop_update::update(app, WorkshopMessage::RefreshStatus);
+        }
     }
     play_selected(app, PlaybackStart::SwitchOrStart)
+}
+
+/// Accepts either the Wallpaper Engine installation directory (containing `assets/`)
+/// or a direct `.../assets` directory, normalizing both to the installation root.
+fn normalize_wallpaper_engine_root(path: &Path) -> Option<std::path::PathBuf> {
+    if path.join("assets").is_dir() {
+        return Some(path.to_path_buf());
+    }
+    if path.file_name().and_then(|name| name.to_str()) == Some("assets") && path.is_dir() {
+        if let Some(parent) = path.parent() {
+            if parent.join("assets").is_dir() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    None
 }
 
 fn play_selected(app: &mut App, start: PlaybackStart) -> Task<Message> {

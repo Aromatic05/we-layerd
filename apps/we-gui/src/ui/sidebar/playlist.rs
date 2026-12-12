@@ -32,6 +32,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .on_input(Message::PlaylistNewNameChanged)
             .on_submit(Message::PlaylistCreate)
             .padding([10, 10])
+            .style(super::detail::md_text_input_style)
             .width(Fill),
         button(text(language.text(Text::CreatePlaylist)))
             .on_press(Message::PlaylistCreate)
@@ -120,6 +121,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                                         })
                                         .on_submit(Message::PlaylistEntryDurationApply(index))
                                         .padding([8, 8])
+                                        .style(super::detail::md_text_input_style)
                                         .width(Fill),
                                     button(text(language.text(Text::Apply)).size(12))
                                         .on_press(Message::PlaylistEntryDurationApply(index))
@@ -181,6 +183,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         .style(move |_theme, status| playlist_button_style(active, status)),
                 );
             }
+            let output_targets = output_targets.wrap().vertical_spacing(6);
 
             column![
                 active_status,
@@ -190,13 +193,14 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         .on_input(Message::PlaylistNameChanged)
                         .on_submit(Message::PlaylistRename)
                         .padding([10, 10])
+                        .style(super::detail::md_text_input_style)
                         .width(Fill),
                     button(text(language.text(Text::RenamePlaylist)))
                         .on_press(Message::PlaylistRename)
                         .style(super::detail::outlined_button_style),
                     button(text(language.text(Text::DeletePlaylist)))
                         .on_press(Message::PlaylistDelete)
-                        .style(super::detail::outlined_button_style),
+                        .style(button::danger),
                 ]
                 .spacing(6),
                 text(language.text(Text::PlaylistMode)).size(13),
@@ -261,8 +265,9 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(3)
             .width(Fill),
-            button(text("×"))
+            button(text("×").size(16))
                 .on_press(Message::PlaylistsPressed)
+                .padding([4, 10])
                 .style(super::detail::outlined_button_style),
         ]
         .align_y(iced::Alignment::Center),

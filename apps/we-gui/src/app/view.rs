@@ -21,7 +21,6 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         MainView::Library => crate::ui::library::view(app),
         MainView::Workshop => crate::ui::workshop::view(app),
     };
-    let library = primary_view();
     let content = if let Some(sidebar) = app.sidebar {
         pane_grid(&app.panes, |_pane, pane, _| {
             let content: Element<'_, Message> = match pane {
@@ -34,7 +33,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         .spacing(1)
         .into()
     } else {
-        library
+        primary_view()
     };
 
     let content: Element<'_, Message> = match &app.aspect_confirm {

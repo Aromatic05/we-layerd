@@ -353,6 +353,7 @@ fn workshop_card(
     if ws.can_delete(id) {
         secondary = secondary.push(button(text(language.text(Text::DeleteLocal)).size(11))
             .on_press(Message::Workshop(WorkshopMessage::ConfirmDelete(id)))
+            .padding([5, 8])
             .style(outlined_button_style));
     }
 

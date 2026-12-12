@@ -279,7 +279,14 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                 if let Some(err) = &snap.error {
                     app.workshop.active_downloads.remove(&snap.id);
                     app.workshop.download_errors.insert(snap.id, err.clone());
-                    app.set_notice(NoticeLevel::Error, format!("{}: {err}", snap.id));
+                    let label = app
+                        .workshop
+                        .cache
+                        .items
+                        .get(&snap.id)
+                        .map(|item| item.title.clone())
+                        .unwrap_or_else(|| snap.id.to_string());
+                    app.set_notice(NoticeLevel::Error, format!("{label}: {err}"));
                 } else if snap.state.installed && !snap.state.is_busy() {
                     app.workshop.active_downloads.remove(&snap.id);
                     finished.push((snap.id, snap.install_folder.clone()));
@@ -654,7 +661,7 @@ pub(crate) fn disconnect_helper_now() {
     workshop_service::disconnect();
 }
 
-fn maybe_disconnect_helper(app: &App) {
+pub(crate) fn maybe_disconnect_helper(app: &App) {
     if app.workshop.active_downloads.is_empty()
         && app.workshop.pending_actions.is_empty()
         && !app.workshop.assets_sync.running && !app.workshop.assets_busy
