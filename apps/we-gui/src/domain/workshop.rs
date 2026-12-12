@@ -19,10 +19,19 @@ pub(crate) enum ItemAction {
     Unsubscribe,
     Download,
     Cancel,
+    DeleteLocal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkshopDialog {
+    Downloads,
+    Assets,
+    Delete(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingSteamAction {
+    BrowseSubscribed,
     SyncAssets,
     Item(u64, ItemAction),
     VoteItem { id: u64, vote_up: bool },
@@ -32,6 +41,9 @@ pub(crate) enum PendingSteamAction {
 pub(crate) enum WorkshopMessage {
     Open,
     Close,
+    ShowDownloads,
+    DismissDialog,
+    ConfirmDelete(u64),
     SearchTextChanged(String),
     SubmitSearch,
     SortSelected(WorkshopSort),
@@ -73,7 +85,7 @@ pub(crate) enum WorkshopMessage {
     ApplyDownloaded(u64),
     OpenInSteam(u64),
     RefreshStatus,
-    StatusLoaded(Result<HelperStatus, String>),
+    StatusLoaded(u64, Result<HelperStatus, String>),
     OpenAuthModal,
     CloseAuthModal,
     ToggleAuthMode,
@@ -84,7 +96,7 @@ pub(crate) enum WorkshopMessage {
     SubmitCredentials,
     SubmitGuardCode,
     PollAuth,
-    AuthUpdated(Result<AuthState, String>),
+    AuthUpdated(u64, Result<AuthState, String>),
     LogoutPressed,
     StartAssetsSync,
     CancelAssetsSync,
@@ -105,6 +117,14 @@ pub(crate) struct WorkshopState {
     pub preview_failed: HashSet<u64>,
     pub pending_actions: HashSet<u64>,
     pub active_downloads: HashSet<u64>,
+    pub download_errors: HashMap<u64, String>,
+    pub completed_downloads: HashSet<u64>,
+    pub dialog: Option<WorkshopDialog>,
+    pub apply_after_scan: Option<u64>,
+    pub apply_after_assets: Option<String>,
+    pub assets_busy: bool,
+    pub auth_generation: u64,
+    pub auth_polling: bool,
     pub backend_mode: BackendMode,
     pub auth_state: AuthState,
     pub auth_modal_open: bool,
@@ -138,6 +158,14 @@ impl Default for WorkshopState {
             preview_failed: HashSet::new(),
             pending_actions: HashSet::new(),
             active_downloads: HashSet::new(),
+            download_errors: HashMap::new(),
+            completed_downloads: HashSet::new(),
+            dialog: None,
+            apply_after_scan: None,
+            apply_after_assets: None,
+            assets_busy: false,
+            auth_generation: 0,
+            auth_polling: false,
             backend_mode: BackendMode::Standalone,
             auth_state: AuthState::LoggedOut,
             auth_modal_open: false,
@@ -156,6 +184,16 @@ impl Default for WorkshopState {
 }
 
 impl WorkshopState {
+    pub fn can_delete(&self, id: u64) -> bool {
+        let Some(item) = self.cache.items.get(&id) else { return false };
+        self.backend_mode == BackendMode::Standalone && item.state.installed
+            && !item.state.is_busy() && !self.pending_actions.contains(&id)
+            && we_core::steam::managed_workshop_root().is_some_and(|root| {
+                item.install_folder.as_deref().map(std::path::Path::new)
+                    == Some(root.join(id.to_string()).as_path())
+            })
+    }
+
     pub fn persist_cache(&self) {
         if let Some(path) = self.cache_path.as_deref() {
             let _ = self.cache.save(path);

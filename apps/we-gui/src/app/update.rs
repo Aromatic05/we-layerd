@@ -24,6 +24,7 @@ use crate::{
         },
         runtime_status::{NoticeLevel, RuntimeStatus},
         ui_state::{AnimatedPreview, MainView, Sidebar},
+        workshop::{WorkshopDialog, WorkshopMessage},
     },
     platform::tray,
     services::{autostart, config, preferences, runtime, wallpaper as wallpaper_service},
@@ -107,6 +108,9 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::Detail(message) => super::detail_update::update(app, message),
         Message::Workshop(message) => super::workshop_update::update(app, message),
         Message::FocusSearch => {
+            if app.workshop.auth_modal_open || app.workshop.dialog.is_some() || app.aspect_confirm.is_some() {
+                return Task::none();
+            }
             let id = if app.sidebar == Some(Sidebar::Detail)
                 && app.detail_tab == wallpaper_detail::DetailTab::UserProperties
             {
@@ -119,22 +123,26 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             iced::widget::operation::focus(id)
         }
         Message::PlayPressed => {
+            app.workshop.apply_after_scan = None;
+            app.workshop.apply_after_assets = None;
             let warnings = aspect_mismatch_warnings(app);
             if !warnings.is_empty() {
                 app.aspect_confirm = Some(warnings);
                 return Task::none();
             }
-            play_selected(app, PlaybackStart::SwitchOrStart)
+            apply_selected(app)
         }
         Message::AspectConfirmApply => {
             app.aspect_confirm = None;
-            play_selected(app, PlaybackStart::SwitchOrStart)
+            apply_selected(app)
         }
         Message::AspectConfirmCancel => {
             app.aspect_confirm = None;
             Task::none()
         }
         Message::StopPressed => {
+            app.workshop.apply_after_assets = None;
+            app.workshop.apply_after_scan = None;
             if app.runtime_shutdown {
                 app.clear_playback_state();
                 app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StoppedDaemon);
@@ -321,7 +329,17 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                 if path.join("assets").is_dir() {
                     app.ui_settings.assets_path = path.display().to_string();
                     super::settings::sync(app);
+                    if let Some(id) = app.workshop.apply_after_assets.take() {
+                        if app.workshop.dialog == Some(WorkshopDialog::Assets) {
+                            app.workshop.dialog = None;
+                        }
+                        if app.selected_id.as_ref() == Some(&id) && app.entries.iter().any(|e| e.id == id) {
+                            return play_selected(app, PlaybackStart::SwitchOrStart);
+                        }
+                    }
                 } else {
+                    app.workshop.dialog = None;
+                    app.workshop.apply_after_assets = None;
                     app.set_status_notice(
                         NoticeLevel::Error,
                         RuntimeStatus::InvalidWallpaperEngineDirectory,
@@ -1038,12 +1056,12 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::EscapePressed => {
-            if app.aspect_confirm.is_some() {
+            if app.workshop.auth_modal_open {
+                return super::workshop_update::update(app, WorkshopMessage::CloseAuthModal);
+            } else if app.workshop.dialog.is_some() {
+                return super::workshop_update::update(app, WorkshopMessage::DismissDialog);
+            } else if app.aspect_confirm.is_some() {
                 app.aspect_confirm = None;
-            } else if app.workshop.auth_modal_open {
-                return Task::done(Message::Workshop(
-                    crate::domain::workshop::WorkshopMessage::CloseAuthModal,
-                ));
             } else if app.sidebar.is_some() {
                 app.sidebar = None;
                 app.show_settings = false;
@@ -1389,8 +1407,10 @@ pub(super) fn select_wallpaper(app: &mut App, index: usize, show_details: bool) 
     };
 
     if app.selected_id.as_deref() != Some(entry.id.as_str()) {
+        app.workshop.apply_after_assets = None;
         app.property_filter = Default::default();
     }
+    app.workshop.apply_after_scan = None;
     app.selected_id = Some(entry.id.clone());
     app.selected_schema = UserPropertySchema::from_project_file(&entry.project_json)
         .unwrap_or(UserPropertySchema { entries: Vec::new() });
@@ -1986,6 +2006,22 @@ fn playlist_runtime_action(app: &mut App, action: &str) -> Task<Message> {
 enum PlaybackStart {
     SwitchOrStart,
     Restart,
+}
+
+fn apply_selected(app: &mut App) -> Task<Message> {
+    let assets = app.ui_settings.assets_path.trim();
+    if app.entries.iter().any(|entry| {
+        Some(&entry.id) == app.selected_id.as_ref() && entry.ty == we_core::wallpaper::WallpaperType::Scene
+    }) && (assets.is_empty() || !Path::new(assets).join("assets").is_dir()) {
+        app.workshop.apply_after_assets = app.selected_id.clone();
+        app.workshop.dialog = Some(if app.workshop.assets_sync.running || app.workshop.assets_busy {
+            WorkshopDialog::Downloads
+        } else {
+            WorkshopDialog::Assets
+        });
+        return super::workshop_update::update(app, WorkshopMessage::RefreshStatus);
+    }
+    play_selected(app, PlaybackStart::SwitchOrStart)
 }
 
 fn play_selected(app: &mut App, start: PlaybackStart) -> Task<Message> {
