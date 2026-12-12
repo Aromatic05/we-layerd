@@ -131,10 +131,13 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     })
     .height(Length::Shrink);
     container(
-        column![
-            toolbar,
-            search,
-            scrollable(grid)
+        {
+            let mut col = column![toolbar, search].spacing(16);
+            if let Some(card) = crate::ui::steam_auth::assets_onboarding_card(app) {
+                col = col.push(card);
+            }
+            col.push(
+                scrollable(grid)
                 .id("library.scroll")
                 .on_scroll(|viewport| {
                     let bounds = viewport.bounds();
@@ -146,8 +149,8 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                 })
                 .width(Fill)
                 .height(Fill),
-        ]
-        .spacing(16),
+            )
+        },
     )
     .padding(24)
     .width(Fill)

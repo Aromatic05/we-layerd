@@ -1,12 +1,13 @@
 use iced::Task;
-use we_workshop::protocol::{ItemStateSnapshot, WorkshopPage};
+use std::path::PathBuf;
+use we_workshop::protocol::{AuthState, ItemStateSnapshot, WorkshopPage};
 
 use crate::{
     domain::{
         i18n::Text,
         runtime_status::NoticeLevel,
         ui_state::MainView,
-        workshop::WorkshopMessage,
+        workshop::{PendingSteamAction, WorkshopMessage},
     },
     services::workshop as workshop_service,
 };
@@ -27,10 +28,13 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                 return Task::none();
             }
             app.main_view = MainView::Workshop;
+            let status_task = Task::perform(workshop_service::status(), |result| {
+                Message::Workshop(WorkshopMessage::StatusLoaded(result))
+            });
             if app.workshop.page_data.is_none() && !app.workshop.loading {
-                return start_search(app);
+                return Task::batch([status_task, start_search(app)]);
             }
-            Task::none()
+            status_task
         }
         WorkshopMessage::Close => {
             app.main_view = MainView::Library;
@@ -170,6 +174,13 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                     Task::none()
                 }
                 Err(err) => {
+                    if err.starts_with("auth_required:") {
+                        if subscribed {
+                            app.workshop.pending_after_auth =
+                                Some(PendingSteamAction::SubscribeItem(id));
+                        }
+                        return open_auth_modal(app);
+                    }
                     app.set_notice(NoticeLevel::Error, err);
                     Task::none()
                 }
@@ -196,6 +207,11 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                     app.workshop.persist_cache();
                 }
                 Err(err) => {
+                    if err.starts_with("auth_required:") {
+                        app.workshop.pending_after_auth =
+                            Some(PendingSteamAction::VoteItem { id, vote_up: true });
+                        return open_auth_modal(app);
+                    }
                     app.set_notice(NoticeLevel::Error, err);
                 }
             }
@@ -275,7 +291,237 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             workshop_service::open_in_steam(id);
             Task::none()
         }
+        WorkshopMessage::CancelDownloadPressed(id) => {
+            app.workshop.active_downloads.remove(&id);
+            Task::perform(workshop_service::cancel_download(id), move |result| {
+                Message::Workshop(WorkshopMessage::ActionCompleted {
+                    id,
+                    subscribed: false,
+                    result,
+                })
+            })
+        }
+        WorkshopMessage::RefreshStatus => {
+            Task::perform(workshop_service::status(), |result| {
+                Message::Workshop(WorkshopMessage::StatusLoaded(result))
+            })
+        }
+        WorkshopMessage::StatusLoaded(result) => {
+            let Ok(status) = result else {
+                return Task::none();
+            };
+            let was_syncing = app.workshop.assets_sync.running;
+            app.workshop.steam_connected = status.steam_connected;
+            app.workshop.backend_mode = status.backend_mode;
+            app.workshop.auth_state = status.auth_state;
+            app.workshop.assets_sync = status.assets_sync;
+            if was_syncing && !app.workshop.assets_sync.running {
+                if let Some(err) = &app.workshop.assets_sync.error {
+                    app.set_notice(NoticeLevel::Error, err.clone());
+                } else if status.assets_ready {
+                    app.set_notice(
+                        NoticeLevel::Info,
+                        app.language.text(Text::AssetsSyncComplete),
+                    );
+                    if let Some(path) = status.assets_path {
+                        return Task::done(Message::AssetsPathPicked(Some(PathBuf::from(path))));
+                    }
+                }
+            }
+            Task::none()
+        }
+        WorkshopMessage::OpenAuthModal => open_auth_modal(app),
+        WorkshopMessage::CloseAuthModal => {
+            app.workshop.auth_modal_open = false;
+            app.workshop.auth_busy = false;
+            app.workshop.auth_error = None;
+            app.workshop.auth_password.clear();
+            app.workshop.auth_guard_code.clear();
+            app.workshop.pending_after_auth = None;
+            Task::perform(workshop_service::auth_cancel(), |result| {
+                Message::Workshop(WorkshopMessage::AuthUpdated(result))
+            })
+        }
+        WorkshopMessage::ToggleAuthMode => {
+            app.workshop.auth_use_credentials = !app.workshop.auth_use_credentials;
+            app.workshop.auth_error = None;
+            if !app.workshop.auth_use_credentials {
+                app.workshop.auth_busy = true;
+                return Task::perform(workshop_service::auth_start_qr(), |result| {
+                    Message::Workshop(WorkshopMessage::AuthUpdated(result))
+                });
+            }
+            Task::perform(workshop_service::auth_cancel(), |result| {
+                Message::Workshop(WorkshopMessage::AuthUpdated(result))
+            })
+        }
+        WorkshopMessage::RefreshQr => {
+            app.workshop.auth_busy = true;
+            app.workshop.auth_error = None;
+            Task::perform(workshop_service::auth_start_qr(), |result| {
+                Message::Workshop(WorkshopMessage::AuthUpdated(result))
+            })
+        }
+        WorkshopMessage::AuthUsernameChanged(val) => {
+            app.workshop.auth_username = val;
+            Task::none()
+        }
+        WorkshopMessage::AuthPasswordChanged(val) => {
+            app.workshop.auth_password = val;
+            Task::none()
+        }
+        WorkshopMessage::AuthGuardCodeChanged(val) => {
+            app.workshop.auth_guard_code = val;
+            Task::none()
+        }
+        WorkshopMessage::SubmitCredentials => {
+            let username = app.workshop.auth_username.trim().to_string();
+            let password = app.workshop.auth_password.clone();
+            if username.is_empty() || password.is_empty() {
+                return Task::none();
+            }
+            app.workshop.auth_busy = true;
+            app.workshop.auth_error = None;
+            Task::perform(
+                workshop_service::auth_start_credentials(username, password),
+                |result| Message::Workshop(WorkshopMessage::AuthUpdated(result)),
+            )
+        }
+        WorkshopMessage::SubmitGuardCode => {
+            let code = app.workshop.auth_guard_code.trim().to_string();
+            if code.is_empty() {
+                return Task::none();
+            }
+            app.workshop.auth_busy = true;
+            app.workshop.auth_error = None;
+            app.workshop.auth_guard_code.clear();
+            Task::perform(workshop_service::auth_submit_guard_code(code), |result| {
+                Message::Workshop(WorkshopMessage::AuthUpdated(result))
+            })
+        }
+        WorkshopMessage::PollAuth => {
+            if !app.workshop.auth_modal_open {
+                return Task::none();
+            }
+            Task::perform(workshop_service::auth_poll(), |result| {
+                Message::Workshop(WorkshopMessage::AuthUpdated(result))
+            })
+        }
+        WorkshopMessage::AuthUpdated(result) => {
+            app.workshop.auth_busy = false;
+            match result {
+                Ok(state) => {
+                    app.workshop.auth_error = None;
+                    if let AuthState::PendingQr { challenge_url, .. } = &state {
+                        if app.workshop.qr_url.as_deref() != Some(challenge_url.as_str()) {
+                            app.workshop.qr_url = Some(challenge_url.clone());
+                            app.workshop.qr_handle =
+                                workshop_service::render_qr_handle(challenge_url);
+                        }
+                    }
+                    let logged_in = matches!(&state, AuthState::LoggedIn { .. });
+                    let owns_we = matches!(
+                        &state,
+                        AuthState::LoggedIn {
+                            owns_wallpaper_engine: true,
+                            ..
+                        }
+                    );
+                    app.workshop.auth_state = state;
+                    if logged_in {
+                        app.workshop.auth_modal_open = false;
+                        app.workshop.auth_password.clear();
+                        app.workshop.auth_guard_code.clear();
+                        app.workshop.qr_handle = None;
+                        app.workshop.qr_url = None;
+                        if !owns_we {
+                            app.workshop.pending_after_auth = None;
+                            app.set_notice(
+                                NoticeLevel::Warning,
+                                app.language.text(Text::SteamAuthNoLicense),
+                            );
+                            return Task::none();
+                        }
+                        if let Some(pending) = app.workshop.pending_after_auth.take() {
+                            return match pending {
+                                PendingSteamAction::SyncAssets => {
+                                    Task::done(Message::Workshop(WorkshopMessage::StartAssetsSync))
+                                }
+                                PendingSteamAction::SubscribeItem(id) => Task::done(
+                                    Message::Workshop(WorkshopMessage::SubscribePressed(id)),
+                                ),
+                                PendingSteamAction::VoteItem { id, vote_up } => Task::done(
+                                    Message::Workshop(WorkshopMessage::VotePressed { id, vote_up }),
+                                ),
+                            };
+                        }
+                    }
+                }
+                Err(err) => {
+                    app.workshop.auth_error = Some(err);
+                }
+            }
+            Task::none()
+        }
+        WorkshopMessage::LogoutPressed => {
+            app.workshop.pending_after_auth = None;
+            Task::perform(workshop_service::auth_logout(), |result| {
+                Message::Workshop(WorkshopMessage::AuthUpdated(result))
+            })
+        }
+        WorkshopMessage::StartAssetsSync => {
+            if !matches!(app.workshop.auth_state, AuthState::LoggedIn { .. }) {
+                app.workshop.pending_after_auth = Some(PendingSteamAction::SyncAssets);
+                return open_auth_modal(app);
+            }
+            if matches!(
+                app.workshop.auth_state,
+                AuthState::LoggedIn {
+                    owns_wallpaper_engine: false,
+                    ..
+                }
+            ) {
+                app.set_notice(
+                    NoticeLevel::Warning,
+                    app.language.text(Text::SteamAuthNoLicense),
+                );
+                return Task::none();
+            }
+            Task::perform(workshop_service::sync_assets(None), |result| {
+                Message::Workshop(WorkshopMessage::AssetsSyncUpdated(result))
+            })
+        }
+        WorkshopMessage::CancelAssetsSync => {
+            Task::perform(workshop_service::cancel_assets_sync(), |result| {
+                Message::Workshop(WorkshopMessage::AssetsSyncUpdated(result))
+            })
+        }
+        WorkshopMessage::AssetsSyncUpdated(result) => {
+            match result {
+                Ok(state) => {
+                    app.workshop.assets_sync = state;
+                }
+                Err(err) => {
+                    if err.starts_with("auth_required:") {
+                        app.workshop.pending_after_auth = Some(PendingSteamAction::SyncAssets);
+                        return open_auth_modal(app);
+                    }
+                    app.set_notice(NoticeLevel::Error, err);
+                }
+            }
+            Task::none()
+        }
     }
+}
+
+fn open_auth_modal(app: &mut App) -> Task<Message> {
+    app.workshop.auth_modal_open = true;
+    app.workshop.auth_use_credentials = false;
+    app.workshop.auth_error = None;
+    app.workshop.auth_busy = true;
+    Task::perform(workshop_service::auth_start_qr(), |result| {
+        Message::Workshop(WorkshopMessage::AuthUpdated(result))
+    })
 }
 
 pub(crate) fn disconnect_helper_now() {
@@ -283,7 +529,10 @@ pub(crate) fn disconnect_helper_now() {
 }
 
 fn maybe_disconnect_helper(app: &App) {
-    if app.workshop.active_downloads.is_empty() {
+    if app.workshop.active_downloads.is_empty()
+        && !app.workshop.assets_sync.running
+        && !app.workshop.auth_modal_open
+    {
         workshop_service::disconnect();
     }
 }

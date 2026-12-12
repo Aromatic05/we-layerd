@@ -42,6 +42,12 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         None => content,
     };
 
+    let content: Element<'_, Message> = if app.workshop.auth_modal_open {
+        stack![content, crate::ui::steam_auth::steam_auth_modal(app)].into()
+    } else {
+        content
+    };
+
     let mut banners = column![].spacing(6);
     let mut has_banner = false;
     if !app.layerd_available {
@@ -128,6 +134,8 @@ fn sidebar_view(app: &App, sidebar: Sidebar) -> Element<'_, Message> {
             app.gui_autostart_enabled,
             app.gui_autostart_pending,
             app.gui_autostart_error.as_deref(),
+            &app.workshop.auth_state,
+            app.workshop.assets_sync.running,
         ),
         Sidebar::Playlist => playlist::view(app),
         Sidebar::Profile => profile::view(app),

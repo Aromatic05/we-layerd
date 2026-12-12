@@ -98,6 +98,16 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .wrap()
     .vertical_spacing(8);
 
+    let filter_bar: Element<'_, Message> =
+        if let Some(account_pill) = crate::ui::steam_auth::steam_account_pill(app) {
+            row![container(filter_bar).width(Fill), account_pill]
+                .spacing(12)
+                .align_y(Vertical::Center)
+                .into()
+        } else {
+            filter_bar.into()
+        };
+
     let local_ids: HashSet<&str> = app.entries.iter().map(|e| e.id.as_str()).collect();
     let body: Element<'_, Message> = if app.workshop.loading {
         container(
@@ -399,6 +409,13 @@ fn workshop_card(
                 .on_press_maybe(
                     (!busy).then_some(Message::Workshop(WorkshopMessage::UnsubscribePressed(id))),
                 )
+                .padding([5, 10])
+                .style(outlined_button_style),
+        );
+    } else if item.state.is_busy() {
+        actions = actions.push(
+            button(text(language.text(Text::WorkshopCancelDownload)).size(12))
+                .on_press(Message::Workshop(WorkshopMessage::CancelDownloadPressed(id)))
                 .padding([5, 10])
                 .style(outlined_button_style),
         );

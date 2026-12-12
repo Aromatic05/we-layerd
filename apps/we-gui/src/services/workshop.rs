@@ -17,7 +17,8 @@ use we_core::{
 use we_workshop::{
     client::WorkshopClient,
     protocol::{
-        ItemStateSnapshot, ItemVote, WorkshopPage, WorkshopQuery, WorkshopRequest, WorkshopResponse,
+        AssetsSyncState, AuthState, HelperStatus, ItemStateSnapshot, ItemVote, WorkshopPage,
+        WorkshopQuery, WorkshopRequest, WorkshopResponse,
     },
 };
 
@@ -94,6 +95,130 @@ pub async fn search(query: WorkshopQuery) -> Result<WorkshopPage, String> {
     }
 }
 
+pub async fn status() -> Result<HelperStatus, String> {
+    match send_request(WorkshopRequest::Status).await? {
+        WorkshopResponse::Status(status) => Ok(status),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected status response: {other:?}")),
+    }
+}
+
+pub async fn auth_start_qr() -> Result<AuthState, String> {
+    match send_request(WorkshopRequest::AuthStartQr).await? {
+        WorkshopResponse::AuthStatus(state) => Ok(state),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected QR auth response: {other:?}")),
+    }
+}
+
+pub async fn auth_poll() -> Result<AuthState, String> {
+    match send_request(WorkshopRequest::AuthPoll).await? {
+        WorkshopResponse::AuthStatus(state) => Ok(state),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected auth poll response: {other:?}")),
+    }
+}
+
+pub async fn auth_start_credentials(
+    username: String,
+    password: String,
+) -> Result<AuthState, String> {
+    match send_request(WorkshopRequest::AuthStartCredentials { username, password }).await? {
+        WorkshopResponse::AuthStatus(state) => Ok(state),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected credentials auth response: {other:?}")),
+    }
+}
+
+pub async fn auth_submit_guard_code(code: String) -> Result<AuthState, String> {
+    match send_request(WorkshopRequest::AuthSubmitGuardCode { code }).await? {
+        WorkshopResponse::AuthStatus(state) => Ok(state),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected guard code response: {other:?}")),
+    }
+}
+
+pub async fn auth_cancel() -> Result<AuthState, String> {
+    match send_request(WorkshopRequest::AuthCancel).await? {
+        WorkshopResponse::AuthStatus(state) => Ok(state),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected auth cancel response: {other:?}")),
+    }
+}
+
+pub async fn auth_logout() -> Result<AuthState, String> {
+    match send_request(WorkshopRequest::AuthLogout).await? {
+        WorkshopResponse::AuthStatus(state) => Ok(state),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected auth logout response: {other:?}")),
+    }
+}
+
+pub async fn sync_assets(target_dir: Option<String>) -> Result<AssetsSyncState, String> {
+    match send_request(WorkshopRequest::SyncAssets { target_dir }).await? {
+        WorkshopResponse::AssetsSyncStatus(state) => Ok(state),
+        WorkshopResponse::Error { code, message } => {
+            if code == "auth_required" {
+                Err(format!("auth_required:{message}"))
+            } else {
+                Err(message)
+            }
+        }
+        other => Err(format!("unexpected assets sync response: {other:?}")),
+    }
+}
+
+pub async fn cancel_assets_sync() -> Result<AssetsSyncState, String> {
+    match send_request(WorkshopRequest::CancelAssetsSync).await? {
+        WorkshopResponse::AssetsSyncStatus(state) => Ok(state),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected cancel assets sync response: {other:?}")),
+    }
+}
+
+pub async fn cancel_download(id: u64) -> Result<ItemStateSnapshot, String> {
+    match send_request(WorkshopRequest::CancelDownload { id }).await? {
+        WorkshopResponse::ActionOk {
+            id,
+            state,
+            install_folder,
+        } => Ok(ItemStateSnapshot {
+            id,
+            state,
+            install_folder,
+        }),
+        WorkshopResponse::Error { message, .. } => Err(message),
+        other => Err(format!("unexpected cancel download response: {other:?}")),
+    }
+}
+
+pub fn render_qr_handle(data: &str) -> Option<image::Handle> {
+    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
+    let width = code.width();
+    let quiet = 4usize;
+    let scale = 6usize;
+    let total_modules = width + quiet * 2;
+    let img_size = total_modules * scale;
+    let mut rgba = vec![255u8; img_size * img_size * 4];
+    for y in 0..width {
+        for x in 0..width {
+            if matches!(code[(x, y)], qrcode::Color::Dark) {
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = (x + quiet) * scale + dx;
+                        let py = (y + quiet) * scale + dy;
+                        let idx = (py * img_size + px) * 4;
+                        rgba[idx] = 16;
+                        rgba[idx + 1] = 18;
+                        rgba[idx + 2] = 24;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    Some(image::Handle::from_rgba(img_size as u32, img_size as u32, rgba))
+}
 pub async fn subscribe(id: u64) -> Result<ItemStateSnapshot, String> {
     match send_request(WorkshopRequest::Subscribe { id }).await? {
         WorkshopResponse::ActionOk {
@@ -105,7 +230,13 @@ pub async fn subscribe(id: u64) -> Result<ItemStateSnapshot, String> {
             state,
             install_folder,
         }),
-        WorkshopResponse::Error { message, .. } => Err(message),
+        WorkshopResponse::Error { code, message } => {
+            if code == "auth_required" {
+                Err(format!("auth_required:{message}"))
+            } else {
+                Err(message)
+            }
+        }
         other => Err(format!("unexpected subscribe response: {other:?}")),
     }
 }
@@ -129,7 +260,13 @@ pub async fn unsubscribe(id: u64) -> Result<ItemStateSnapshot, String> {
 pub async fn set_vote(id: u64, vote_up: bool) -> Result<ItemVote, String> {
     match send_request(WorkshopRequest::SetVote { id, vote_up }).await? {
         WorkshopResponse::VoteResult { vote, .. } => Ok(vote),
-        WorkshopResponse::Error { message, .. } => Err(message),
+        WorkshopResponse::Error { code, message } => {
+            if code == "auth_required" {
+                Err(format!("auth_required:{message}"))
+            } else {
+                Err(message)
+            }
+        }
         other => Err(format!("unexpected vote response: {other:?}")),
     }
 }

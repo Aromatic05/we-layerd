@@ -41,5 +41,23 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
                 .map(|_| Message::Workshop(WorkshopMessage::PollDownloads)),
         );
     }
+    if app.workshop.auth_modal_open
+        && matches!(
+            app.workshop.auth_state,
+            we_workshop::protocol::AuthState::PendingQr { .. }
+                | we_workshop::protocol::AuthState::NeedGuardCode { .. }
+        )
+    {
+        subscriptions.push(
+            iced::time::every(std::time::Duration::from_secs(2))
+                .map(|_| Message::Workshop(WorkshopMessage::PollAuth)),
+        );
+    }
+    if app.workshop.assets_sync.running {
+        subscriptions.push(
+            iced::time::every(std::time::Duration::from_millis(1200))
+                .map(|_| Message::Workshop(WorkshopMessage::RefreshStatus)),
+        );
+    }
     Subscription::batch(subscriptions)
 }
