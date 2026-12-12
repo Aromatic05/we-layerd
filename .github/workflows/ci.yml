@@ -119,3 +119,20 @@ jobs:
             package/appimage/*.sh \
             package/macos/*.sh \
             package/ubuntu/*.sh
+
+  nix:
+    name: NixOS (flake check & build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Run Nix flake check
+        run: nix flake check -L

@@ -5,7 +5,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
     renderer = {
-      url = "github:Aromatic05/wallpaper-engine-renderer/b2e01e421adc8fade6d1b4d124d5f7fec3463094";
+      url = "github:Aromatic05/wallpaper-engine-renderer/fd7952bbe1caada6a671cc334221d33030372021";
       flake = false;
     };
     rendererEigen = {
@@ -67,7 +67,7 @@
       };
       mkRendererSource =
         pkgs:
-        pkgs.runCommand "wallpaper-engine-renderer-source-b2e01e4" { } ''
+        pkgs.runCommand "wallpaper-engine-renderer-source-fd7952b" { } ''
           mkdir -p "$out"
           cp -a ${renderer}/. "$out/"
           chmod -R u+w "$out"
