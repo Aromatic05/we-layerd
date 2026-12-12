@@ -47,8 +47,9 @@ b2sums=('SKIP')
 pkgver() {
   cd "${srcdir}/${_gitname}"
 
-  local base_version rev_count short_hash
-  base_version="$(sed -n 's/^version = \"\\(.*\\)\"$/\\1/p' Cargo.toml | head -n1)"
+  local package_id base_version rev_count short_hash
+  package_id="$(cargo pkgid --frozen -p we-layerd)" || return 1
+  base_version="${package_id##*[@#]}"
   rev_count="$(git rev-list --count HEAD)"
   short_hash="$(git rev-parse --short HEAD)"
 
