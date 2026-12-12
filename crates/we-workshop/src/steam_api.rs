@@ -278,10 +278,19 @@ impl SteamUgcSession {
 
     pub fn status(&self) -> HelperStatus {
         let subscribed_count = unsafe { (self.api.get_num_subscribed)(self.ugc) };
+        let discovered_assets = we_core::steam::discover_wallpaper_engine_path();
         HelperStatus {
             steam_connected: true,
             library_path: Some(self.library_path.display().to_string()),
             subscribed_count,
+            backend_mode: crate::protocol::BackendMode::SteamClient,
+            auth_state: crate::protocol::AuthState::LoggedIn {
+                account_name: "Steam Client".to_string(),
+                owns_wallpaper_engine: true,
+            },
+            assets_ready: discovered_assets.is_some(),
+            assets_path: discovered_assets.map(|p| p.display().to_string()),
+            assets_sync: crate::protocol::AssetsSyncState::default(),
         }
     }
 

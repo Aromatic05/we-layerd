@@ -11,6 +11,93 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 we-core = { path = "../we-core" }
 
+[features]
+default = ["standalone-backend"]
+standalone-backend = [
+    "dep:aes",
+    "dep:base64",
+    "dep:cbc",
+    "dep:hex",
+    "dep:keyring",
+    "dep:prost",
+    "dep:protobuf",
+    "dep:reqwest",
+    "dep:steam-depot-downloader-mod",
+    "dep:steam-protobuf-rs",
+    "dep:steam-vent",
+    "dep:steam-vent-proto-steam",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:zip",
+]
+
+[dependencies.aes]
+version = "0.8"
+optional = true
+
+[dependencies.base64]
+version = "0.22"
+optional = true
+
+[dependencies.cbc]
+version = "0.1"
+features = ["alloc"]
+optional = true
+
+[dependencies.hex]
+version = "0.4"
+optional = true
+
+[dependencies.keyring]
+version = "4"
+optional = true
+
+[dependencies.prost]
+version = "0.14"
+optional = true
+
+[dependencies.protobuf]
+version = "=3.5.1"
+optional = true
+
+[dependencies.reqwest]
+version = "0.12"
+default-features = false
+features = ["rustls-tls", "json", "stream"]
+optional = true
+
+[dependencies.steam-depot-downloader-mod]
+version = "0.1"
+optional = true
+
+[dependencies.steam-protobuf-rs]
+version = "0.1"
+optional = true
+
+[dependencies.steam-vent]
+version = "0.5"
+optional = true
+
+[dependencies.steam-vent-proto-steam]
+version = "0.5"
+optional = true
+
+[dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread", "macros", "sync", "time", "fs"]
+optional = true
+
+[dependencies.tokio-util]
+version = "0.7"
+optional = true
+
+[dependencies.zip]
+version = "9"
+default-features = false
+features = ["deflate"]
+optional = true
+
 [[bin]]
 name = "we-workshop-helper"
 path = "src/bin/we-workshop-helper.rs"
+required-features = ["standalone-backend"]
