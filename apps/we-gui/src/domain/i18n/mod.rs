@@ -31,6 +31,72 @@ impl Language {
         }
     }
 
+    /// Maps an OS locale / BCP-47 tag (e.g. `zh-Hans-CN`, `zh_CN.UTF-8`, `en-US`)
+    /// to a supported GUI language.
+    pub(crate) fn from_locale(raw: &str) -> Option<Self> {
+        let cleaned = raw
+            .trim()
+            .split(['.', '@'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .replace('_', "-")
+            .to_ascii_lowercase();
+        if cleaned.is_empty() || cleaned == "c" || cleaned == "posix" {
+            return None;
+        }
+        if cleaned == "zh" || cleaned.starts_with("zh-") {
+            return Some(Self::SimplifiedChinese);
+        }
+        if cleaned == "en" || cleaned.starts_with("en-") {
+            return Some(Self::English);
+        }
+        None
+    }
+
+    /// Parses `defaults read -g AppleLanguages` output and returns the highest-priority
+    /// supported language.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    fn parse_apple_languages(output: &str) -> Option<Self> {
+        for line in output.lines() {
+            let token = line.trim().trim_matches(|ch| matches!(ch, '(' | ')' | ',' | '"'));
+            if let Some(language) = Self::from_locale(token) {
+                return Some(language);
+            }
+        }
+        None
+    }
+
+    /// Detects the user's preferred OS language when no explicit preference has been saved.
+    pub(crate) fn detect_system() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(output) = std::process::Command::new("defaults")
+                .args(["read", "-g", "AppleLanguages"])
+                .output()
+            {
+                if output.status.success() {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    if let Some(language) = Self::parse_apple_languages(&stdout) {
+                        return language;
+                    }
+                }
+            }
+        }
+
+        for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+            if let Ok(value) = std::env::var(key) {
+                for candidate in value.split(':') {
+                    if let Some(language) = Self::from_locale(candidate) {
+                        return language;
+                    }
+                }
+            }
+        }
+
+        Self::default()
+    }
+
     pub(crate) fn text(self, key: Text) -> &'static str {
         match self {
             Self::English => en::text(key),
@@ -576,5 +642,21 @@ mod tests {
             assert!(!language.text(Text::NoWaylandDisplaysDetected).is_empty());
             assert!(!language.text(Text::RuntimeStatus).is_empty());
         }
+    }
+
+    #[test]
+    fn detects_supported_locales_and_macos_apple_languages() {
+        assert_eq!(Language::from_locale("zh-Hans-CN"), Some(Language::SimplifiedChinese));
+        assert_eq!(Language::from_locale("zh_CN.UTF-8"), Some(Language::SimplifiedChinese));
+        assert_eq!(Language::from_locale("en_US.UTF-8"), Some(Language::English));
+        assert_eq!(Language::from_locale("C.UTF-8"), None);
+        assert_eq!(
+            Language::parse_apple_languages("(\n    \"ja-JP\",\n    \"zh-Hans-CN\",\n    \"en-CN\"\n)\n"),
+            Some(Language::SimplifiedChinese)
+        );
+        assert_eq!(
+            Language::parse_apple_languages("(\n    \"en-US\",\n    \"zh-Hans-CN\"\n)\n"),
+            Some(Language::English)
+        );
     }
 }

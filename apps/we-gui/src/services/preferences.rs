@@ -50,13 +50,20 @@ pub(crate) fn path() -> Option<PathBuf> {
 }
 
 pub(crate) fn load(path: &Path) -> GuiPreferences {
+    load_with_default_language(path, Language::default())
+}
+
+pub(crate) fn load_with_default_language(
+    path: &Path,
+    default_language: Language,
+) -> GuiPreferences {
+    let defaults = GuiPreferences { language: default_language, ..GuiPreferences::default() };
     let Some(document) = fs::read_to_string(path)
         .ok()
         .and_then(|contents| toml::from_str::<toml::Value>(&contents).ok())
     else {
-        return GuiPreferences::default();
+        return defaults;
     };
-    let defaults = GuiPreferences::default();
     let language = document
         .get("language")
         .and_then(toml::Value::as_str)

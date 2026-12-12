@@ -25,7 +25,14 @@ use super::{App, Message};
 
 pub(crate) fn initialize(open_window: bool) -> (App, Task<Message>) {
     let preferences_path = preferences::path();
-    let preferences = preferences_path.as_deref().map(preferences::load).unwrap_or_default();
+    let system_language = crate::domain::i18n::Language::detect_system();
+    let preferences = preferences_path
+        .as_deref()
+        .map(|path| preferences::load_with_default_language(path, system_language))
+        .unwrap_or(preferences::GuiPreferences {
+            language: system_language,
+            ..preferences::GuiPreferences::default()
+        });
     let language = preferences.language;
     // Without a tray icon a windowless launch would be an invisible process the user cannot
     // reach or quit, so fall back to showing the window.
