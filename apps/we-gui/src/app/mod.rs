@@ -525,6 +525,9 @@ mod tests {
         }
 
         let commands = fs::read_to_string(&log).unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        assert!(commands.lines().any(|line| line.trim() == "quit"));
+        #[cfg(not(target_os = "macos"))]
         assert!(commands.trim().is_empty());
         fs::remove_dir_all(temp).expect("remove test directory");
     }
