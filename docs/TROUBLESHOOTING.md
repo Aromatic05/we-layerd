@@ -16,7 +16,7 @@ Start with the built-in diagnostics before digging into logs manually.
 
 ## Step 1: Run Built-in Diagnostics
 
-1. **In `we-gui`:** Open the **Diagnostics** panel to view live daemon status, active backend, per-output errors, and `we-layerd doctor` output in one place.
+1. **In `we-gui`:** Open **Settings** (`⚙ Settings`) and scroll to **Environment diagnostics** / **Renderer diagnostics** to view live daemon status, active backend, per-output errors, and `we-layerd doctor` output in one place.
 2. **In a terminal:**
    ```bash
    we-layerd doctor --config ~/.config/we-layerd/config.toml
@@ -64,9 +64,10 @@ cargo build --locked --workspace --release
 
 ## Built-in Steam Workshop Browser Cannot Connect or Download
 
-- The built-in Workshop browser (`we-workshop-helper`) currently targets **Linux** and requires a running **Steam** client with Wallpaper Engine owned/installed.
-- If `we-workshop-helper` reports it cannot locate `libsteam_api.so`, make sure Steam is installed or set `WE_STEAM_API_PATH=/path/to/libsteam_api.so`.
-- On **macOS**, point `we-gui` at a local Workshop directory containing downloaded wallpaper folders.
+- `we-workshop-helper` supports both **Linux** and **macOS**:
+  - **Standalone mode (macOS & Linux without Steam running):** Sign in via Steam QR code or credentials inside `we-gui`. Your password is never stored; only a session token is kept in your OS keychain. Downloading Workshop items or shared Scene `assets/` requires a Steam account that owns Wallpaper Engine (`431960`).
+  - **Local Steam client mode (Linux):** Automatically used when Steam is running locally. If `we-workshop-helper` cannot locate `libsteam_api.so`, verify Steam is installed or set `WE_STEAM_API_PATH=/path/to/libsteam_api.so`.
+- If sign-in expires or Steam Guard times out, click **Sign Out** (or reopen the sign-in dialog) and sign in again.
 
 ## GNOME Desktop Issues
 

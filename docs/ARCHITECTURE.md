@@ -25,9 +25,9 @@
 - `crates/we-renderer`
   - Safe Rust wrapper for renderer sessions, frame ownership / fd duplication, and input event encoding
 - `crates/we-workshop`
-  - Steam UGC API integration (`libsteam_api.so`) and `we-workshop-helper` binary for in-GUI Workshop browsing, subscription, and downloads
+  - Pure-Rust standalone Steam CM/Depot/UGC backend plus optional Linux Steamworks (`libsteam_api.so`) integration, exposed via the `we-workshop-helper` binary for in-GUI Workshop browsing, auth, downloads, and on-demand Scene `assets/` sync
 - `apps/we-gui`
-  - Iced desktop GUI (Adwaita styling): wallpaper library, Steam Workshop browser, playlists, multi-output profiles, Smart Scenes automation editor, Diagnostics panel, tray controls, and login autostart (`systemd --user` / macOS `LaunchAgents`)
+  - Iced desktop GUI (Adwaita styling): wallpaper library, Steam Workshop browser, playlists, multi-output profiles, Smart Scenes automation editor, Settings & built-in Diagnostics, tray controls, and login autostart (`systemd --user` / macOS menu bar `LaunchAgent`)
 - `xtask`
   - Source-build install/uninstall automation (`cargo xtask install` / `uninstall`)
 
@@ -69,7 +69,7 @@ Wayland output discovery (wl_output.name v4)
 - `scenes.rs` — ordered Smart Scene evaluation (clock time, solar sunrise/sunset, weekdays, power state, system light/dark appearance, connected outputs).
 - `power.rs`, `session.rs`, `appearance.rs` — battery level/charging state, screen lock/idle pause, and light/dark appearance observers.
 - `media.rs`, `audio.rs` — MPRIS metadata collector (Linux) and 64-bin stereo audio spectrum capture (PipeWire/PulseAudio on Linux; CoreAudio Process Tap on macOS).
-- `status.rs` — structured live runtime snapshot served via `we-layerd ctl status` and consumed by `we-gui`'s Diagnostics panel.
+- `status.rs` — structured live runtime snapshot served via `we-layerd ctl status` and displayed in `we-gui`'s Settings diagnostics section.
 - `hooks.rs` — asynchronous `wallpaper_applied` and `profile_switched` command hooks with optional preview color palette extraction.
 
 ## Renderer Source of Truth

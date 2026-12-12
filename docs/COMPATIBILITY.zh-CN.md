@@ -10,12 +10,12 @@
 ## 目录
 
 - [1. Scene — 图层与资源](#1-scene--图层与资源)
-- [2. Scene — 特效与着色器](#2-scene--特效与着色器)
-- [3. Scene — 粒子系统](#3-scene--粒子系统)
-- [4. Scene — 3D 模型、骨骼与 Puppet 变形](#4-scene--3d-模型骨骼与-puppet-变形)
-- [5. Scene — 光照、相机与后处理](#5-scene--光照相机与后处理)
-- [6. Scene — SceneScript（JavaScript 脚本引擎）](#6-scene--scenescriptjavascript-脚本引擎)
-- [7. Scene — 音频、频谱与媒体集成](#7-scene--音频频谱与媒体集成)
+- [2. Scene — 内置特效（对照官方 6 大分类）](#2-scene--内置特效对照官方-6-大分类)
+- [3. Scene — 3D、相机与光照](#3-scene--3d相机与光照)
+- [4. Scene — Puppet Warp 与骨骼动画](#4-scene--puppet-warp-与骨骼动画)
+- [5. Scene — 粒子系统（对照官方组件规范）](#5-scene--粒子系统对照官方组件规范)
+- [6. Scene — SceneScript（对照官方参考）](#6-scene--scenescript对照官方参考)
+- [7. Scene — 音频](#7-scene--音频)
 - [8. Video 视频壁纸](#8-video-视频壁纸)
 - [9. Web 网页壁纸（对照官方 Web API 与 CEF / WKWebView）](#9-web-网页壁纸对照官方-web-api-与-cef--wkwebview)
 - [10. Linux Wayland 合成器与 GPU 支持矩阵](#10-linux-wayland-合成器与-gpu-支持矩阵)
@@ -197,6 +197,6 @@
 | **多显示器与独立播放列表** | 已支持 | 支持按显示器分别配置壁纸、播放列表与用户属性。 |
 | **壁纸音频播放** | 已支持 | 原生 CoreAudio 播放，遵循音量与静音设置。 |
 | **桌面音频频谱（64 档）** | 已支持 | 原生 **CoreAudio Process Tap** 采集（首次开启时会申请系统音频采集权限）。 |
-| **开机自启动** | 已支持 | 原生 `~/Library/LaunchAgents` 集成（`io.github.aromatic05.we-layerd` / `io.github.aromatic05.we-gui`），可在 `we-gui` 内一键开关。 |
-| **独立应用打包** | 已支持 | `package/macos/build.sh --release --dmg` 生成零外部依赖的 `WE Layerd.app` 与 `.dmg`。 |
-| **内置 Steam 创意工坊浏览器** | 尚未支持 | `we-workshop-helper` 当前面向 Linux（`libsteam_api.so`）；macOS 上请在 `we-gui` 中指向本地创意工坊目录。 |
+| **开机自启动** | 已支持 | 原生 `~/Library/LaunchAgents` 菜单栏启动项（`io.github.aromatic05.we-gui`），可在 `we-gui` 内一键开关；从菜单栏退出应用时会同时停止壁纸守护进程。 |
+| **独立应用打包** | 已支持 | `package/macos/build.sh --release --dmg` 生成零外部依赖的 `WE Layerd.app` 与 `.dmg`（已内置 `we-workshop-helper`）。 |
+| **内置 Steam 创意工坊浏览器** | 已支持 | 内置纯 Rust 独立 Steam CM/Depot/UGC 后端（`we-workshop-helper`），支持扫码/账号密码登录、壁纸下载与按需同步场景共享资源 `assets/`。 |

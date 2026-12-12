@@ -317,7 +317,7 @@ AppImage 有意排除宿主机 glibc、动态加载器和 OpenGL/Vulkan/VA-API �
    package/macos/build.sh --release --dmg
    ```
 
-产物位于 `package/macos/out/WE Layerd.app`（及 `.dmg`）。打包结果内置 `we-gui`、`we-layerd`、`libwallpaper-engine-renderer.dylib`、Vulkan、MoltenVK、DXC 与 `lz4`，无外部运行时依赖。
+产物位于 `package/macos/out/WE Layerd.app`（及 `.dmg`）。打包结果内置 `we-gui`、`we-layerd`、`we-workshop-helper`、`libwallpaper-engine-renderer.dylib`、Vulkan、MoltenVK、DXC 与 `lz4`，无外部运行时依赖。
 
 ## 安装文件清单
 

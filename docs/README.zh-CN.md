@@ -44,7 +44,7 @@
    macOS 用户直接打开 **WE Layerd.app**。
 3. **选择并应用壁纸**：
    - `we-gui` 会自动探测本地 Steam / Wallpaper Engine 创意工坊目录。
-   - 也可以在内置的 **创意工坊（Workshop）** 标签页中直接搜索、订阅并下载壁纸（Linux 需运行 Steam）。
+   - 也可以在 Linux 或 macOS 上打开内置的 **创意工坊（Workshop）** 标签页直接搜索、订阅并下载壁纸（支持 Linux 本地 Steam 客户端托管，也支持内置独立的 Steam 扫码/账号密码登录，无需启动 Steam 客户端）。
    - 点击壁纸即可调整自定义属性并实时生效，无需手动重启后台守护进程。
 
 > 普通用户无需手动编辑配置文件，`we-gui` 会自动维护 `~/.config/we-layerd/config.toml`。
@@ -53,7 +53,7 @@
 
 ### 壁纸兼容性与创意工坊
 - **原生运行 Scene、Video、Web 三类壁纸**，不依赖 Wine 或 X11 窗口捕获。
-- **内置 Steam 创意工坊浏览与下载**：在 `we-gui` 内直接搜索、订阅、退订并下载创意工坊壁纸（通过 `we-workshop-helper` 对接本地 Steam）。
+- **内置 Steam 创意工坊浏览与下载**：在 Linux 与 macOS 的 `we-gui` 内直接搜索、订阅、退订、点赞并下载创意工坊壁纸与场景共享资源 `assets/`（支持本地 Steam 客户端与独立 Steam 登录两种模式）。
 - **按壁纸保存自定义属性**：自动解析壁纸声明的开关、滑块、下拉选项、颜色、文本、文件和目录控件，支持可见属性搜索，切换壁纸时自动恢复独立配置。
 - **适配大型壁纸库**：支持标题搜索、类型筛选与动态 GIF 预览。
 - 完整的 Wallpaper Engine 特性、合成器、GPU 与 macOS 兼容情况见[兼容性矩阵](./COMPATIBILITY.zh-CN.md)。
@@ -72,15 +72,15 @@
 - **主题取色与外部 Hook**：壁纸或方案切换时可触发自定义脚本，支持自动提取主色调（`WE_LAYERD_BG_COLOR`、`WE_LAYERD_ACCENT_COLOR`、`WE_LAYERD_PALETTE`）联动桌面主题。
 
 ### 桌面体验与内置诊断
-- **系统托盘与开机自启**：关闭 GUI 窗口后壁纸继续在后台运行，支持一键开关开机自启（Linux 使用 `systemd --user`，macOS 使用 `LaunchAgents`）。
-- **内置诊断面板（Diagnostics）**：在 `we-gui` 中直接查看守护进程实时状态、后端能力与 `we-layerd doctor` 自检结果。
+- **系统托盘与开机自启**：关闭 GUI 窗口后壁纸继续在后台运行，支持一键开关开机自启（Linux 使用 `systemd --user`；macOS 通过 `LaunchAgents` 启动菜单栏常驻应用，从菜单栏退出时会一并停止壁纸）。
+- **内置诊断**：在 `we-gui` 的 **设置（Settings）** 侧边栏内直接查看守护进程实时状态、后端能力与 `we-layerd doctor` 自检结果。
 - **中英双语界面**：支持简体中文与英文即时切换，自动跟随系统亮色/暗色外观。
 
 ## 运行要求
 
 - **Linux**：Wayland 会话，使用支持 `wlr-layer-shell` 的合成器（niri、Hyprland、KDE Plasma、Sway 等）或启用随包扩展的 GNOME 45–51；网页壁纸 CEF helper 当前仅支持 x86_64。
 - **macOS**：Apple Silicon 芯片，macOS 13.0 及以上（开启桌面音频频谱时会申请系统音频采集权限）。
-- **壁纸资源**：本地需有 Wallpaper Engine 资源目录（`assets/`）及创意工坊壁纸（可通过 Steam 或内置创意工坊页面下载）。
+- **壁纸资源**：拥有正版 Wallpaper Engine 的 Steam 账号（可在 `we-gui` 内按需下载创意工坊壁纸和场景共享资源 `assets/`），或本地已有的 Wallpaper Engine / 创意工坊目录。
 
 ## 文档导航
 

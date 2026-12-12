@@ -44,7 +44,7 @@ A native Wallpaper Engine runtime and desktop GUI for **Linux (Wayland & GNOME)*
    On macOS, open **WE Layerd.app**.
 3. **Pick and apply a wallpaper:**
    - `we-gui` automatically detects local Steam / Wallpaper Engine Workshop libraries.
-   - Or open the built-in **Workshop** tab (Linux with Steam running) to search, subscribe, and download wallpapers directly.
+   - Or open the built-in **Workshop** tab on Linux or macOS to search, subscribe, and download wallpapers directly (via your local Steam client on Linux, or built-in standalone Steam QR/credentials sign-in without running Steam).
    - Click any wallpaper to customize its properties and apply it immediately—no manual daemon restart required.
 
 > Most users never need to edit config files by hand; `we-gui` manages `~/.config/we-layerd/config.toml` automatically.
@@ -53,7 +53,7 @@ A native Wallpaper Engine runtime and desktop GUI for **Linux (Wayland & GNOME)*
 
 ### Wallpaper Engine Compatibility & Workshop
 - **Native Scene, Video, and Web wallpapers** — no Wine or X11 window capture.
-- **Built-in Steam Workshop browser** — browse, search, subscribe, and download Workshop items directly inside `we-gui` (via `we-workshop-helper` and Steam).
+- **Built-in Steam Workshop browser** — browse, search, subscribe, vote, and download Workshop items and shared Scene `assets/` directly inside `we-gui` on both Linux and macOS (supports both local Steam client mode and standalone Steam QR/credentials sign-in).
 - **Per-wallpaper customization** — exposes wallpaper-defined toggles, sliders, choices, colors, text, files, and directories with visible-property search, and remembers settings per wallpaper.
 - **Large library friendly** — fast title search, type filters, and animated GIF previews.
 - See the [Compatibility Matrix](./docs/COMPATIBILITY.md) for detailed Wallpaper Engine feature, compositor, GPU, and macOS coverage.
@@ -72,15 +72,15 @@ A native Wallpaper Engine runtime and desktop GUI for **Linux (Wayland & GNOME)*
 - **Wallpaper & profile hooks** — run custom commands on wallpaper or profile switches, with built-in dominant color palette extraction (`WE_LAYERD_BG_COLOR`, `WE_LAYERD_ACCENT_COLOR`, `WE_LAYERD_PALETTE`) for desktop theme sync.
 
 ### Desktop Experience & Diagnostics
-- **System tray & autostart** — keeps wallpapers running in the background after closing the GUI, with one-click login autostart (`systemd --user` on Linux, `LaunchAgents` on macOS).
-- **Built-in Diagnostics panel** — inspect live daemon status, backend/renderer capabilities, and `we-layerd doctor` output directly in `we-gui`.
+- **System tray & autostart** — keeps wallpapers running in the background after closing the GUI window, with one-click login autostart (`systemd --user` on Linux; menu bar `LaunchAgent` on macOS where quitting the menu bar app also stops wallpapers cleanly).
+- **Built-in Diagnostics** — inspect live daemon status, backend/renderer capabilities, and `we-layerd doctor` output directly under **Settings** in `we-gui`.
 - **Bilingual UI** — instant switching between English and Simplified Chinese, following system light/dark appearance.
 
 ## Requirements
 
 - **Linux:** Wayland session with a `wlr-layer-shell` compositor (niri, Hyprland, KDE Plasma, Sway, etc.) or GNOME 45–51 with the bundled extension; x86_64 for the CEF web wallpaper helper.
 - **macOS:** Apple Silicon running macOS 13.0 or later. (Enabling desktop audio spectrum prompts for system audio capture permission.)
-- **Wallpapers:** A local Wallpaper Engine installation (`assets/` directory) and Workshop wallpapers (downloaded via Steam or the built-in Workshop browser).
+- **Wallpapers:** A Steam account owning Wallpaper Engine (to download Workshop wallpapers and shared Scene `assets/` on demand inside `we-gui`), or an existing local Wallpaper Engine / Workshop directory.
 
 ## Documentation
 

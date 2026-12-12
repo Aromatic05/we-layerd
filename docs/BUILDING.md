@@ -317,7 +317,7 @@ Requires **Apple Silicon** and **macOS 13.0 or later**.
    package/macos/build.sh --release --dmg
    ```
 
-Output is written to `package/macos/out/WE Layerd.app` (and `.dmg` when `--dmg` is passed). The bundle embeds `we-gui`, `we-layerd`, `libwallpaper-engine-renderer.dylib`, Vulkan, MoltenVK, DXC, and `lz4` with no external runtime dependencies.
+Output is written to `package/macos/out/WE Layerd.app` (and `.dmg` when `--dmg` is passed). The bundle embeds `we-gui`, `we-layerd`, `we-workshop-helper`, `libwallpaper-engine-renderer.dylib`, Vulkan, MoltenVK, DXC, and `lz4` with no external runtime dependencies.
 
 ## Installed Files
 

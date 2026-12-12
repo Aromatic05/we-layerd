@@ -10,12 +10,12 @@ This document tracks **we-layerd** and its bundled **wallpaper-engine-renderer**
 ## Table of Contents
 
 - [1. Scene — Layers & Assets](#1-scene--layers--assets)
-- [2. Scene — Effects & Shaders](#2-scene--effects--shaders)
-- [3. Scene — Particle Systems](#3-scene--particle-systems)
-- [4. Scene — 3D Models, Bones & Puppet Warp](#4-scene--3d-models-bones--puppet-warp)
-- [5. Scene — Lighting, Camera & Post-Processing](#5-scene--lighting-camera--post-processing)
-- [6. Scene — SceneScript (JavaScript Engine)](#6-scene--scenescript-javascript-engine)
-- [7. Scene — Audio, Spectrum & Media Integration](#7-scene--audio-spectrum--media-integration)
+- [2. Scene — Built-in Effects (Official 6 Categories)](#2-scene--built-in-effects-official-6-categories)
+- [3. Scene — 3D, Camera & Lighting](#3-scene--3d-camera--lighting)
+- [4. Scene — Puppet Warp & Skeletal Animation](#4-scene--puppet-warp--skeletal-animation)
+- [5. Scene — Particle Systems (Official Components)](#5-scene--particle-systems-official-components)
+- [6. Scene — SceneScript (Official Reference)](#6-scene--scenescript-official-reference)
+- [7. Scene — Audio](#7-scene--audio)
 - [8. Video Wallpapers](#8-video-wallpapers)
 - [9. Web Wallpapers (Official Web APIs & CEF / WKWebView)](#9-web-wallpapers-official-web-apis--cef--wkwebview)
 - [10. Linux Wayland Compositor & GPU Matrix](#10-linux-wayland-compositor--gpu-matrix)
@@ -197,6 +197,6 @@ Requires **Apple Silicon** and **macOS 13.0 or later**.
 | **Multi-display & per-display playlists** | Supported | Per-display wallpapers, playlists, and user properties across connected macOS displays. |
 | **Wallpaper audio playback** | Supported | Native CoreAudio playback honoring volume and mute controls. |
 | **Desktop audio spectrum (64-bin)** | Supported | Native **CoreAudio Process Tap** capture (requires system audio capture permission on first enable). |
-| **Login autostart** | Supported | Native `~/Library/LaunchAgents` integration (`io.github.aromatic05.we-layerd` / `io.github.aromatic05.we-gui`) controlled from `we-gui`. |
-| **Self-contained packaging** | Supported | `package/macos/build.sh --release --dmg` builds a zero-external-dependency `WE Layerd.app` / `.dmg`. |
-| **Steam Workshop in-GUI browser** | Not yet | Built-in `we-workshop-helper` currently targets Linux (`libsteam_api.so`); on macOS, point `we-gui` at a local Workshop directory. |
+| **Login autostart** | Supported | Native `~/Library/LaunchAgents` menu bar agent (`io.github.aromatic05.we-gui`) controlled from `we-gui`; quitting the menu bar app also stops `we-layerd`. |
+| **Self-contained packaging** | Supported | `package/macos/build.sh --release --dmg` builds a zero-external-dependency `WE Layerd.app` / `.dmg` (including `we-workshop-helper`). |
+| **Steam Workshop in-GUI browser** | Supported | Built-in pure-Rust standalone Steam CM/Depot/UGC backend (`we-workshop-helper`) with QR/credentials sign-in, Workshop downloads, and on-demand Scene `assets/` sync. |

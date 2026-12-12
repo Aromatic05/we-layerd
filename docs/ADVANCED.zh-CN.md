@@ -34,10 +34,11 @@ systemctl --user enable --now we-layerd.service
 
 ### macOS（`LaunchAgents`）
 
-在 `we-gui` 中切换 **设置 → 行为 → 登录时启动壁纸**，即可自动管理 `~/Library/LaunchAgents/` 下的原生启动项：
+在 `we-gui` 中切换 **设置 → 行为 → 登录时自动启动壁纸**，即可管理 `~/Library/LaunchAgents/` 下的菜单栏启动项：
 
-- `io.github.aromatic05.we-layerd.plist`（守护进程）
-- `io.github.aromatic05.we-gui.plist`（图形界面，按需启用）
+- `io.github.aromatic05.we-gui.plist`（以 `--tray` 模式在菜单栏启动 `WE Layerd`，并自动恢复已保存的壁纸配置）
+
+在 macOS 上，关闭主窗口后壁纸会继续在菜单栏常驻运行；通过菜单栏图标点击 **退出**（或 `⌘Q`）时会一并停止 `we-layerd`，不会遗留无托盘入口的后台进程。
 
 ## CLI 命令参考
 

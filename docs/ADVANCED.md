@@ -34,10 +34,11 @@ Closing `we-gui` does not stop a daemon managed by systemd or another external p
 
 ### macOS (`LaunchAgents`)
 
-Toggle **Settings → Behaviour → Start wallpaper on login** in `we-gui` to manage native user agents under `~/Library/LaunchAgents/`:
+Toggle **Settings → Behaviour → Start wallpaper on login** in `we-gui` to manage the native menu bar LaunchAgent under `~/Library/LaunchAgents/`:
 
-- `io.github.aromatic05.we-layerd.plist` (daemon)
-- `io.github.aromatic05.we-gui.plist` (GUI, when enabled)
+- `io.github.aromatic05.we-gui.plist` (launches `WE Layerd` in the menu bar with `--tray` and restores your saved wallpaper configuration)
+
+On macOS, closing the main window keeps wallpapers running from the menu bar, while quitting from the menu bar icon (or `⌘Q`) stops `we-layerd` cleanly so no unreachable tray-less background process remains.
 
 ## CLI Command Reference
 

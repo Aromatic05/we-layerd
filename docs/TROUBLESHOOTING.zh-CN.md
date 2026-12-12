@@ -16,7 +16,7 @@
 
 ## 第一步：查看内置诊断
 
-1. **在 `we-gui` 中**：打开 **诊断（Diagnostics）** 面板，可直接查看守护进程实时状态、当前后端、各屏幕错误信息及 `we-layerd doctor` 输出。
+1. **在 `we-gui` 中**：打开 **设置（⚙ 设置）** 侧边栏，滚动到 **环境自检** 与 **渲染器诊断** 区域，即可查看守护进程实时状态、当前后端、各屏幕错误信息及 `we-layerd doctor` 输出。
 2. **在终端中**：
    ```bash
    we-layerd doctor --config ~/.config/we-layerd/config.toml
@@ -64,9 +64,10 @@ cargo build --locked --workspace --release
 
 ## 内置 Steam 创意工坊无法连接或下载
 
-- 内置创意工坊功能（`we-workshop-helper`）当前面向 **Linux**，需要本地 **Steam 客户端正在运行** 且账号已拥有/安装 Wallpaper Engine。
-- 如果提示找不到 `libsteam_api.so`，请确认已安装 Steam，或通过环境变量指定路径：`WE_STEAM_API_PATH=/path/to/libsteam_api.so`。
-- 在 **macOS** 上，请在 `we-gui` 设置中指向本地已下载的创意工坊壁纸目录。
+- 内置创意工坊功能（`we-workshop-helper`）同时支持 **Linux** 与 **macOS**：
+  - **独立模式（macOS 以及未运行 Steam 客户端的 Linux）**：在 `we-gui` 内通过 Steam 二维码或账号密码直接登录。密码不会被保存，仅在系统钥匙串中保存登录令牌；下载创意工坊壁纸或场景共享资源 `assets/` 需要该 Steam 账号已拥有正版 Wallpaper Engine（`431960`）。
+  - **本地 Steam 客户端模式（Linux）**：本地 Steam 运行时自动接管。若提示找不到 `libsteam_api.so`，请确认已安装 Steam，或通过环境变量指定：`WE_STEAM_API_PATH=/path/to/libsteam_api.so`。
+- 若登录过期或 Steam Guard 验证超时，请退出登录或重新打开登录弹窗重试。
 
 ## GNOME 桌面相关问题
 
