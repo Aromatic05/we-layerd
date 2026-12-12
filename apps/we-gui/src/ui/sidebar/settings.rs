@@ -73,14 +73,6 @@ pub fn build_settings_overlay<'a>(
     } else {
         autostart_checkbox.on_toggle(Message::AutostartToggled)
     };
-    let gui_autostart_checkbox = checkbox(gui_autostart_enabled)
-        .label(language.text(Text::StartGuiOnLogin))
-        .style(md_checkbox_style);
-    let gui_autostart_checkbox = if gui_autostart_pending {
-        gui_autostart_checkbox
-    } else {
-        gui_autostart_checkbox.on_toggle(Message::GuiAutostartToggled)
-    };
 
     let mut behaviour_section = column![
         section_title(language.text(Text::Behaviour)),
@@ -95,6 +87,14 @@ pub fn build_settings_overlay<'a>(
     .spacing(12);
     #[cfg(not(target_os = "macos"))]
     {
+        let gui_autostart_checkbox = checkbox(gui_autostart_enabled)
+            .label(language.text(Text::StartGuiOnLogin))
+            .style(md_checkbox_style);
+        let gui_autostart_checkbox = if gui_autostart_pending {
+            gui_autostart_checkbox
+        } else {
+            gui_autostart_checkbox.on_toggle(Message::GuiAutostartToggled)
+        };
         behaviour_section = behaviour_section
             .push(container(gui_autostart_checkbox).id("settings.gui-autostart"))
             .push(text(language.text(Text::StartGuiOnLoginDescription)).size(12));
