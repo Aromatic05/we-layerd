@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use iced::{
     alignment::{Horizontal, Vertical},
@@ -15,11 +15,10 @@ use crate::{
     app::{App, Message},
     domain::{
         i18n::{Language, Text},
-        ui_state::MainView,
-        workshop::{ItemAction, WorkshopMessage},
+        workshop::{ItemAction, WorkshopMessage, WorkshopState},
     },
     ui::{
-        library::{library_style, search_style, top_bar_buttons},
+        library::{library_style, search_style, toolbar},
         sidebar::detail::outlined_button_style,
         theme::colors,
     },
@@ -27,7 +26,6 @@ use crate::{
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let language = app.language;
-    let active_sidebar = app.sidebar;
     let search_text = app.workshop.query.search_text.as_str();
     let sort = app.workshop.query.sort;
     let type_filter = app.workshop.query.type_filter;
@@ -40,73 +38,20 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         .map(|p| p.total_matching)
         .unwrap_or(0);
 
-    let toolbar = responsive(move |size| {
-        let title = column![
-            text(language.text(Text::Workshop)).size(28),
-            text(language.text(Text::WorkshopSubtitle))
-                .size(13)
-                .color(colors().fg_dim),
-        ]
-        .spacing(2);
-        if size.width >= 760.0 {
-            row![
-                title.width(Fill),
-                top_bar_buttons(language, active_sidebar, MainView::Workshop)
-            ]
-            .width(Fill)
-            .align_y(Vertical::Center)
-            .into()
-        } else {
-            column![
-                title,
-                top_bar_buttons(language, active_sidebar, MainView::Workshop)
-                    .wrap()
-                    .vertical_spacing(8)
-            ]
-            .spacing(12)
-            .into()
-        }
-    })
-    .height(Length::Shrink);
-
-    let search_bar = responsive(move |size| {
-        let input = text_input(language.text(Text::SearchWorkshop), search_text)
+    let search_bar = text_input(language.text(Text::SearchWorkshop), search_text)
             .id("workshop.search")
             .on_input(|val| Message::Workshop(WorkshopMessage::SearchTextChanged(val)))
             .on_submit(Message::Workshop(WorkshopMessage::SubmitSearch))
             .padding(12)
             .style(search_style);
-        let sort_row = sort_chips(sort, language);
-        if size.width >= 760.0 {
-            row![input.width(Fill), sort_row]
-                .spacing(12)
-                .align_y(Vertical::Center)
-                .into()
-        } else {
-            column![input, sort_row.wrap().vertical_spacing(8)]
-                .spacing(8)
-                .into()
-        }
-    })
-    .height(Length::Shrink);
-
     let filter_bar = row![
+        sort_chips(sort, language).wrap().vertical_spacing(8),
         type_chips(type_filter, language),
         age_chips(age_filter, language),
     ]
     .spacing(16)
     .wrap()
     .vertical_spacing(8);
-
-    let filter_bar: Element<'_, Message> =
-        if let Some(account_pill) = crate::ui::steam_auth::steam_account_pill(app) {
-            row![container(filter_bar).width(Fill), account_pill]
-                .spacing(12)
-                .align_y(Vertical::Center)
-                .into()
-        } else {
-            filter_bar.into()
-        };
 
     let local_ids: HashSet<&str> = app.entries.iter().map(|e| e.id.as_str()).collect();
     let body: Element<'_, Message> = if app.workshop.loading {
@@ -166,7 +111,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                 .size(14)
                 .color(colors().fg_dim),
             );
-            col = col.push(build_owned_workshop_grid(app, cached_fallback, local_ids));
+            col = col.push(build_workshop_grid(app, Cow::Owned(cached_fallback), local_ids));
         }
         col.into()
     } else if let Some(page) = &app.workshop.page_data {
@@ -204,7 +149,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .align_y(Vertical::Center);
 
             column![
-                build_workshop_grid(app, &page.items, local_ids),
+                build_workshop_grid(app, Cow::Borrowed(&page.items), local_ids),
                 container(pager)
                     .width(Fill)
                     .align_x(Horizontal::Center)
@@ -223,10 +168,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
     container(
         column![
-            toolbar,
+            toolbar(app),
             search_bar,
-            filter_bar,
-            scrollable(body).width(Fill).height(Fill),
+            scrollable(column![filter_bar, body].spacing(14).padding(iced::Padding::default().right(12)))
+                .id("workshop.results").width(Fill).height(Fill),
         ]
         .spacing(14),
     )
@@ -239,7 +184,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
 fn build_workshop_grid<'a>(
     app: &'a App,
-    items: &'a [WorkshopItem],
+    items: Cow<'a, [WorkshopItem]>,
     local_ids: HashSet<&'a str>,
 ) -> Element<'a, Message> {
     let language = app.language;
@@ -266,51 +211,7 @@ fn build_workshop_grid<'a>(
                     busy,
                     user_vote,
                     language,
-                    app.workshop.backend_mode,
-                ));
-            }
-            for _ in chunk.len()..cols {
-                row_el = row_el.push(container(text("")).width(Fill));
-            }
-            grid_col = grid_col.push(row_el);
-        }
-
-        grid_col.into()
-    })
-    .height(Length::Shrink)
-    .into()
-}
-
-fn build_owned_workshop_grid<'a>(
-    app: &'a App,
-    items: Vec<WorkshopItem>,
-    local_ids: HashSet<&'a str>,
-) -> Element<'a, Message> {
-    let language = app.language;
-    let preview_handles = &app.workshop.preview_handles;
-    let pending_actions = &app.workshop.pending_actions;
-    let votes = &app.workshop.cache.votes;
-
-    responsive(move |size| {
-        let cols = ((size.width + 12.0) / 260.0).floor().max(1.0) as usize;
-        let mut grid_col = column![].spacing(12).width(Fill);
-
-        for chunk in items.chunks(cols) {
-            let mut row_el = Row::new().spacing(12).width(Fill);
-            for item in chunk {
-                let is_local =
-                    item.state.installed || local_ids.contains(item.id.to_string().as_str());
-                let preview = preview_handles.get(&item.id).cloned();
-                let busy = pending_actions.contains(&item.id);
-                let user_vote = item.user_vote.or_else(|| votes.get(&item.id).copied());
-                row_el = row_el.push(workshop_card(
-                    item,
-                    is_local,
-                    preview,
-                    busy,
-                    user_vote,
-                    language,
-                    app.workshop.backend_mode,
+                    &app.workshop,
                 ));
             }
             for _ in chunk.len()..cols {
@@ -332,7 +233,7 @@ fn workshop_card(
     busy: bool,
     user_vote: Option<ItemVote>,
     language: Language,
-    backend: BackendMode,
+    ws: &WorkshopState,
 ) -> Element<'static, Message> {
     let id = item.id;
     let thumb: Element<'static, Message> = if let Some(handle) = preview {
@@ -390,6 +291,10 @@ fn workshop_card(
         ))
     } else if item.state.download_pending {
         Some(language.text(Text::WorkshopPending).to_string())
+    } else if ws.download_errors.contains_key(&id) {
+        Some(language.text(Text::DownloadFailed).to_string())
+    } else if is_local {
+        Some(language.text(Text::Installed).to_string())
     } else if item.state.subscribed {
         Some(language.text(Text::WorkshopSubscribed).to_string())
     } else {
@@ -411,12 +316,13 @@ fn workshop_card(
             .on_press_maybe((!busy).then_some(Message::Workshop(WorkshopMessage::ItemPressed(id, action))))
             .padding([5, 10])
     };
-    if item.state.is_busy() && backend == BackendMode::Standalone {
+    if item.state.is_busy() && ws.backend_mode == BackendMode::Standalone {
         actions = actions.push(action_button(Text::WorkshopCancelDownload, ItemAction::Cancel)
             .style(outlined_button_style));
     } else if item.state.subscribed {
         if !is_local && !item.state.is_busy() {
-            actions = actions.push(action_button(Text::WorkshopDownload, ItemAction::Download)
+            let label = if ws.download_errors.contains_key(&id) { Text::WorkshopRetry } else { Text::WorkshopDownload };
+            actions = actions.push(action_button(label, ItemAction::Download)
                 .style(primary_chip_style));
         }
         actions = actions.push(action_button(Text::WorkshopUnsubscribe, ItemAction::Unsubscribe)
@@ -426,8 +332,9 @@ fn workshop_card(
             .style(primary_chip_style));
     }
 
+    let mut secondary = Row::new().spacing(6).align_y(Vertical::Center);
     let up_active = user_vote == Some(ItemVote::Up);
-    actions = actions.push(
+    secondary = secondary.push(
         button(text("👍").size(12))
             .on_press_maybe((!busy).then_some(Message::Workshop(WorkshopMessage::VotePressed {
                 id,
@@ -437,12 +344,17 @@ fn workshop_card(
             .style(move |theme, status| chip_button_style(theme, status, up_active)),
     );
 
-    actions = actions.push(
+    secondary = secondary.push(
         button(text(language.text(Text::WorkshopOpenInSteam)).size(11))
             .on_press(Message::Workshop(WorkshopMessage::OpenInSteam(id)))
             .padding([5, 8])
             .style(outlined_button_style),
     );
+    if ws.can_delete(id) {
+        secondary = secondary.push(button(text(language.text(Text::DeleteLocal)).size(11))
+            .on_press(Message::Workshop(WorkshopMessage::ConfirmDelete(id)))
+            .style(outlined_button_style));
+    }
 
     let mut card_col = column![
         thumb,
@@ -452,9 +364,13 @@ fn workshop_card(
     .spacing(6);
 
     if let Some(status) = status_line {
-        card_col = card_col.push(text(status).size(12).color(colors().accent));
+        let color = if ws.download_errors.contains_key(&id) { colors().error } else { colors().accent };
+        card_col = card_col.push(text(status).size(12).color(color));
     }
-    card_col = card_col.push(actions.wrap().vertical_spacing(6));
+    if let Some(fraction) = item.state.progress_fraction().filter(|_| item.state.is_busy()) {
+        card_col = card_col.push(iced::widget::progress_bar(0.0..=1.0, fraction).length(Fill).girth(5));
+    }
+    card_col = card_col.push(actions.wrap().vertical_spacing(6)).push(secondary.wrap().vertical_spacing(6));
 
     container(card_col)
         .width(Fill)
@@ -469,6 +385,86 @@ fn workshop_card(
             ..Default::default()
         })
         .into()
+}
+
+pub(super) fn downloads(app: &App) -> Element<'_, Message> {
+    let ws = &app.workshop;
+    let lang = app.language;
+    let sync = &ws.assets_sync;
+    let mut list = column![].spacing(18).width(Fill);
+    let mut ids: Vec<_> = ws.active_downloads.iter().chain(ws.download_errors.keys())
+        .chain(&ws.completed_downloads).copied().collect();
+    ids.sort_unstable_by_key(|id| (!ws.active_downloads.contains(id), !ws.download_errors.contains_key(id), *id));
+    ids.dedup();
+    let show_assets = sync.running || ws.assets_busy || sync.error.is_some() || sync.stage == "Completed";
+    if !show_assets && ids.is_empty() {
+        return container(text(lang.text(Text::DownloadsEmpty)).size(14).color(colors().fg_dim))
+            .padding([18, 0]).into();
+    }
+    if show_assets {
+        let (label, action) = if ws.assets_busy {
+            (Text::WorkshopPending, None)
+        } else if sync.running {
+            (Text::WorkshopCancelDownload, Some(WorkshopMessage::CancelAssetsSync))
+        } else if sync.error.is_some() {
+            (Text::WorkshopRetry, Some(WorkshopMessage::StartAssetsSync))
+        } else {
+            (Text::Installed, None)
+        };
+        let mut entry = column![row![
+            text(lang.text(Text::AssetsSyncingTitle)).width(Fill).size(14),
+            button(text(lang.text(label)).size(13)).on_press_maybe(action.map(Message::Workshop))
+                .style(outlined_button_style),
+        ].align_y(Vertical::Center)].spacing(6);
+        if sync.running {
+            entry = entry.push(download_progress(lang, sync.bytes_downloaded, sync.bytes_total));
+        } else if let Some(error) = &sync.error {
+            entry = entry.push(text(error.as_str()).size(12).color(colors().error));
+        }
+        list = list.push(entry);
+    }
+    for id in ids {
+        let item = ws.cache.items.get(&id);
+        let name = item.map(|i| truncate_title(&i.title, 56)).unwrap_or_else(|| id.to_string());
+        let active = ws.active_downloads.contains(&id);
+        let error = ws.download_errors.get(&id);
+        let (label, action) = if active && ws.backend_mode == BackendMode::SteamClient {
+            (Text::WorkshopOpenInSteam, WorkshopMessage::OpenInSteam(id))
+        } else if active {
+            (Text::WorkshopCancelDownload, WorkshopMessage::ItemPressed(id, ItemAction::Cancel))
+        } else if error.is_some() {
+            (Text::WorkshopRetry, WorkshopMessage::ItemPressed(id, ItemAction::Download))
+        } else {
+            (Text::WorkshopApply, WorkshopMessage::ApplyDownloaded(id))
+        };
+        let mut entry = column![row![
+            text(name).width(Fill).size(14),
+            button(text(lang.text(label)).size(13)).style(outlined_button_style)
+                .on_press_maybe((!ws.pending_actions.contains(&id)).then_some(Message::Workshop(action))),
+        ].spacing(12).align_y(Vertical::Center)].spacing(6);
+        if active {
+            let state = item.map(|i| i.state).unwrap_or_default();
+            entry = entry.push(download_progress(lang, state.bytes_downloaded, state.bytes_total));
+        } else if let Some(error) = error {
+            entry = entry.push(text(format!("{}: {error}", lang.text(Text::DownloadFailed))).size(12).color(colors().error));
+        } else {
+            entry = entry.push(text(lang.text(Text::Installed)).size(12).color(colors().accent));
+        }
+        list = list.push(entry);
+    }
+    list.into()
+}
+
+fn download_progress(lang: Language, done: u64, total: u64) -> Element<'static, Message> {
+    if total == 0 {
+        return text(lang.text(Text::WorkshopPending)).size(12).color(colors().fg_dim).into();
+    }
+    let fraction = (done as f32 / total as f32).min(1.0);
+    column![
+        iced::widget::progress_bar(0.0..=1.0, fraction).girth(5),
+        text(format!("{:.0}%   {} / {}", fraction * 100.0, format_bytes(done), format_bytes(total)))
+            .size(12).color(colors().fg_dim),
+    ].spacing(4).into()
 }
 
 fn sort_chips(active: WorkshopSort, language: Language) -> Row<'static, Message> {
@@ -614,7 +610,7 @@ fn primary_chip_style(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-fn truncate_title(title: &str, max_chars: usize) -> String {
+pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
     let mut chars = title.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -624,7 +620,7 @@ fn truncate_title(title: &str, max_chars: usize) -> String {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(super) fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;

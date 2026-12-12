@@ -211,6 +211,7 @@ pub async fn item_action(id: u64, action: crate::domain::workshop::ItemAction) -
         ItemAction::Unsubscribe => WorkshopRequest::Unsubscribe { id },
         ItemAction::Download => WorkshopRequest::Download { id, high_priority: true },
         ItemAction::Cancel => WorkshopRequest::CancelDownload { id },
+        ItemAction::DeleteLocal => WorkshopRequest::DeleteLocal { id },
     };
     match send_request(request).await? {
         WorkshopResponse::ActionOk {

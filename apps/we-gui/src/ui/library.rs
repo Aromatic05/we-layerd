@@ -25,8 +25,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let filtered_entry_indices = &app.filtered_entry_indices;
     let selected_id = app.selected_id.as_ref();
     let animated_previews = &app.animated_previews;
-    let active_sidebar = app.sidebar;
-    let playlist_selected = (active_sidebar == Some(Sidebar::Playlist))
+    let playlist_selected = (app.sidebar == Some(Sidebar::Playlist))
         .then_some(app.playlist_selected.as_deref())
         .flatten();
     let active_sources: HashSet<&str> = if app.playback_running || app.playback_paused {
@@ -42,7 +41,6 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let library_empty = entries.is_empty() && app.search_query.trim().is_empty();
     let scroll_y = app.library_scroll_y;
     let viewport_height = app.library_viewport_height;
-    let item_count = app.entries.len();
     let grid = responsive(move |size| {
         if filtered_entry_indices.is_empty() {
             if library_empty {
@@ -51,8 +49,12 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         text(language.text(Text::EmptyLibraryHint))
                             .size(15)
                             .color(colors().fg_dim),
-                        button(text(language.text(Text::OpenSettings)).size(14))
-                            .on_press(Message::SettingsPressed)
+                        button(text(language.text(Text::BrowseWorkshop)).size(14))
+                            .on_press(Message::Workshop(WorkshopMessage::Open))
+                            .padding([9, 18])
+                            .style(crate::ui::steam_auth::primary_button_style),
+                        button(text(language.text(Text::ChooseLibrary)).size(14))
+                            .on_press(Message::PickWorkshopPath)
                             .padding([8, 16])
                             .style(crate::ui::sidebar::detail::outlined_button_style),
                     ]
@@ -93,29 +95,6 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     });
     let search_query = app.search_query.as_str();
     let type_filter = app.type_filter;
-    let toolbar = responsive(move |size| {
-        let title = column![
-            text(language.text(Text::Wallpapers)).size(28),
-            text(language.item_count(item_count)).size(13)
-        ]
-        .spacing(2);
-        if size.width >= 760.0 {
-            row![title.width(Fill), top_bar_buttons(language, active_sidebar, MainView::Library)]
-                .width(Fill)
-                .align_y(Vertical::Center)
-                .into()
-        } else {
-            column![
-                title,
-                top_bar_buttons(language, active_sidebar, MainView::Library)
-                    .wrap()
-                    .vertical_spacing(8)
-            ]
-                .spacing(12)
-                .into()
-        }
-    })
-    .height(Length::Shrink);
     let search = responsive(move |size| {
         let input = text_input(language.text(Text::SearchWallpapers), search_query)
             .id("library.search")
@@ -132,9 +111,9 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .height(Length::Shrink);
     container(
         {
-            let mut col = column![toolbar, search].spacing(16);
-            if let Some(card) = crate::ui::steam_auth::assets_onboarding_card(app) {
-                col = col.push(card);
+            let mut col = column![toolbar(app)].spacing(16);
+            if !library_empty || type_filter.is_some() {
+                col = col.push(search);
             }
             col.push(
                 scrollable(grid)
@@ -159,12 +138,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-pub(crate) fn top_bar_buttons(
-    language: Language,
-    active_sidebar: Option<Sidebar>,
-    active_view: MainView,
-) -> Row<'static, Message> {
-    let workshop_active = active_view == MainView::Workshop;
+pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
+    let language = app.language;
+    let active_sidebar = app.sidebar;
+    let workshop_active = app.main_view == MainView::Workshop;
     let playlists_active = active_sidebar == Some(Sidebar::Playlist);
     let profiles_active = active_sidebar == Some(Sidebar::Profile);
     let scenes_active = active_sidebar == Some(Sidebar::Scenes);
@@ -174,13 +151,35 @@ pub(crate) fn top_bar_buttons(
     } else {
         Message::RefreshLibrary
     };
-    row![
+    let count = app.workshop.active_downloads.len() + usize::from(app.workshop.assets_sync.running || app.workshop.assets_busy);
+    let mut downloads = language.text(Text::Downloads).to_string();
+    if count > 0 {
+        downloads.push_str(&format!(" ({count})"));
+    } else if !app.workshop.download_errors.is_empty() || app.workshop.assets_sync.error.is_some() {
+        downloads.push_str(" !");
+    }
+    let tabs = row![
+        button(text(language.text(Text::WorkshopBackToLibrary)).size(16))
+            .on_press_maybe(workshop_active.then_some(Message::Workshop(WorkshopMessage::Close)))
+            .padding([6, 12])
+            .style(move |theme, status| top_bar_nav_style(theme, status, !workshop_active)),
         container(
-            button(text(format!("✦  {}", language.text(Text::Workshop))).size(16))
-                .on_press(Message::Workshop(WorkshopMessage::Open))
+            button(text(language.text(Text::Workshop)).size(16))
+                .on_press_maybe((!workshop_active).then_some(Message::Workshop(WorkshopMessage::Open)))
+                .padding([6, 12])
                 .style(move |theme, status| top_bar_nav_style(theme, status, workshop_active)),
         )
         .id("library.workshop"),
+        button(text(format!("↓  {downloads}")).size(14))
+            .on_press(Message::Workshop(WorkshopMessage::ShowDownloads))
+            .style(top_bar_button_style),
+    ].spacing(6).align_y(Vertical::Center);
+    let context: Element<'_, Message> = if workshop_active {
+        crate::ui::steam_auth::steam_account_pill(app)
+    } else {
+        text(language.item_count(app.entries.len())).size(13).color(colors().fg_dim).into()
+    };
+    let tools = row![
         container(
             button(text(format!("↻  {}", language.text(Text::RefreshLibrary))).size(16))
                 .on_press(refresh_msg)
@@ -211,7 +210,12 @@ pub(crate) fn top_bar_buttons(
                 .style(move |theme, status| top_bar_nav_style(theme, status, settings_active)),
         )
         .id("library.settings"),
-    ]
+    ].wrap().vertical_spacing(4);
+    column![
+        row![container(tabs.wrap().vertical_spacing(4)).width(Fill), context]
+            .spacing(6).align_y(Vertical::Center),
+        tools,
+    ].spacing(8).into()
 }
 
 fn filter_chips(type_filter: Option<WallpaperType>, language: Language) -> Row<'static, Message> {

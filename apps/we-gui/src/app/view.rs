@@ -42,12 +42,6 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         None => content,
     };
 
-    let content: Element<'_, Message> = if app.workshop.auth_modal_open {
-        stack![content, crate::ui::steam_auth::steam_auth_modal(app)].into()
-    } else {
-        content
-    };
-
     let mut banners = column![].spacing(6);
     let mut has_banner = false;
     if !app.layerd_available {
@@ -63,7 +57,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         banners = banners.push(notice_banner(notice.level, notice.message.clone(), true));
     }
 
-    if has_banner {
+    let content: Element<'_, Message> = if has_banner {
         column![
             container(banners)
                 .width(Fill)
@@ -79,6 +73,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         .into()
     } else {
         content
+    };
+    match crate::ui::steam_auth::modal(app) {
+        Some(modal) => stack![content, modal].into(),
+        None => content,
     }
 }
 
