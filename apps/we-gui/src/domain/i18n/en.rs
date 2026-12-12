@@ -78,7 +78,16 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::SceneDisplays => "Required displays",
         Text::SceneAnyDisplay => "Any display setup",
         Text::SceneAddDisplay => "Add display name",
-        Text::SceneInvalidDisplay => "Enter a valid Wayland display name, e.g. DP-1.",
+        Text::SceneInvalidDisplay => {
+            #[cfg(target_os = "macos")]
+            {
+                "Enter a valid display name."
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "Enter a valid Wayland display name, e.g. DP-1."
+            }
+        }
         Text::SceneBatteryFps => "Battery FPS cap (blank = unlimited)",
         Text::SceneBatteryAction => "On battery",
         Text::ScenePreview => "Test conditions",
@@ -133,7 +142,14 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::Behaviour => "Behaviour",
         Text::StartOnLogin => "Start wallpaper on login",
         Text::StartOnLoginDescription => {
+            #[cfg(target_os = "macos")]
+            {
+                "Launches WE Layerd in the menu bar on login and restores your saved wallpaper configuration. Quitting the menu bar app also stops wallpapers."
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
             "Enables the systemd user service for future graphical logins and applies the saved wallpaper configuration."
+            }
         }
         Text::StartOnLoginManagedDescription => "Managed by system configuration.",
         Text::StartGuiOnLogin => "Start the control interface on login",
@@ -158,7 +174,14 @@ pub(super) fn text(key: Text) -> &'static str {
         }
         Text::AudioSpectrum => "Expose desktop audio spectrum",
         Text::AudioSpectrumDescription => {
+            #[cfg(target_os = "macos")]
+            {
+                "Captures desktop audio via CoreAudio Process Tap and sends a 64-bin stereo spectrum to compatible wallpapers."
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
             "Captures the selected PulseAudio/PipeWire monitor and sends a 64-bin stereo spectrum to compatible wallpapers."
+            }
         }
         Text::AudioMonitorSource => "Audio monitor source",
         Text::RuntimeRules => "Application rules",
@@ -186,7 +209,16 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::MuteWallpaperAudio => "Mute wallpaper audio",
         Text::Display => "Display",
         Text::ApplyToDisplays => "Apply to displays",
-        Text::NoWaylandDisplaysDetected => "No Wayland displays detected.",
+        Text::NoWaylandDisplaysDetected => {
+            #[cfg(target_os = "macos")]
+            {
+                "No displays detected."
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "No Wayland displays detected."
+            }
+        }
         Text::RenderResolution => "Render resolution",
         Text::FollowOutput => "Follow output",
         Text::FixedResolution => "Fixed resolution",
@@ -207,7 +239,14 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::RunningDiagnostics => "Running...",
         Text::CopyDiagnosticReport => "Copy report",
         Text::DiagnosticsNotRun => {
+            #[cfg(target_os = "macos")]
+            {
+                "Run diagnostics to inspect macOS backend capabilities, renderer library, and paths."
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
             "Run diagnostics to inspect Wayland protocols, renderer library, and paths."
+            }
         }
         Text::DiagnosticsCopied => "Diagnostic report copied to clipboard.",
         Text::ProfileTargetPlaylist => "Playlist",

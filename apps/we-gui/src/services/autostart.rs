@@ -205,39 +205,24 @@ mod macos {
     }
 
     pub fn status() -> Result<AutostartStatus, String> {
-        let path = plist_path(DAEMON_LABEL)?;
+        // On macOS, login autostart always launches the menu bar app (`we-gui --tray`),
+        // which manages `we-layerd` so there is never an unreachable tray-less daemon.
+        let path = plist_path(GUI_LABEL)?;
         Ok(AutostartStatus { enabled: path.is_file(), system_managed: false })
     }
 
-    pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
-        let path = plist_path(DAEMON_LABEL)?;
-        if enabled {
-            let exe = super::super::runtime::layerd_executable().ok_or_else(|| {
-                "we-layerd executable was not found for macOS LaunchAgent".to_string()
-            })?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|err| {
-                    format!("failed to create LaunchAgents directory {}: {err}", parent.display())
-                })?;
-            }
-            let args = vec![
-                exe.to_string_lossy().into_owned(),
-                "run".to_string(),
-                "--config".to_string(),
-                config_path.to_string_lossy().into_owned(),
-            ];
-            let plist = render_plist(DAEMON_LABEL, &args, true);
-            fs::write(&path, plist)
-                .map_err(|err| format!("failed to write {}: {err}", path.display()))?;
-            Ok(())
-        } else {
+    fn remove_legacy_daemon_agent() {
+        if let Ok(path) = plist_path(DAEMON_LABEL) {
             if path.is_file() {
                 let _ = Command::new("launchctl").arg("unload").arg(&path).output();
-                fs::remove_file(&path)
-                    .map_err(|err| format!("failed to remove {}: {err}", path.display()))?;
+                let _ = fs::remove_file(&path);
             }
-            Ok(())
         }
+    }
+
+    pub fn set_enabled(enabled: bool, _config_path: &Path) -> Result<(), String> {
+        remove_legacy_daemon_agent();
+        gui_set_enabled(enabled)
     }
 
     pub fn gui_status() -> Result<bool, String> {
@@ -245,6 +230,7 @@ mod macos {
     }
 
     pub fn gui_set_enabled(enabled: bool) -> Result<(), String> {
+        remove_legacy_daemon_agent();
         let path = plist_path(GUI_LABEL)?;
         if enabled {
             let exe = env::current_exe()

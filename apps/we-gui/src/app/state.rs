@@ -150,8 +150,18 @@ impl App {
             return;
         }
         self.runtime_shutdown = true;
+        #[cfg(target_os = "macos")]
+        {
+            // On macOS, quitting the menu bar app must stop the wallpaper daemon
+            // so no unreachable tray-less background process remains.
+            let _ = crate::services::runtime::stop(&mut self.runtime_child);
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
         let _ = crate::services::runtime::reap(&mut self.runtime_child);
         self.runtime_child = None;
+        }
     }
 
     pub(crate) fn clear_playback_state(&mut self) {

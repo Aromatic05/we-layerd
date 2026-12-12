@@ -78,7 +78,16 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::SceneDisplays => "要求连接的显示器",
         Text::SceneAnyDisplay => "任意显示器组合",
         Text::SceneAddDisplay => "添加显示器名称",
-        Text::SceneInvalidDisplay => "请输入有效的 Wayland 显示器名称，例如 DP-1。",
+        Text::SceneInvalidDisplay => {
+            #[cfg(target_os = "macos")]
+            {
+                "请输入有效的显示器名称。"
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "请输入有效的 Wayland 显示器名称，例如 DP-1。"
+            }
+        }
         Text::SceneBatteryFps => "电池帧率上限（留空不限）",
         Text::SceneBatteryAction => "电池模式行为",
         Text::ScenePreview => "条件模拟",
@@ -133,7 +142,14 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::Behaviour => "行为",
         Text::StartOnLogin => "登录时自动启动壁纸",
         Text::StartOnLoginDescription => {
+            #[cfg(target_os = "macos")]
+            {
+                "登录时在菜单栏启动 WE Layerd 并自动恢复已保存的壁纸配置；从菜单栏退出应用时会同时停止壁纸。"
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
             "为后续图形会话启用 systemd 用户服务，并自动应用已保存的壁纸配置。"
+            }
         }
         Text::StartOnLoginManagedDescription => "由系统配置管理。",
         Text::StartGuiOnLogin => "登录时自动启动控制界面",
@@ -154,7 +170,14 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::MediaIntegrationDescription => "向兼容的 SceneScript 壁纸提供播放状态和曲目信息。",
         Text::AudioSpectrum => "向壁纸提供桌面音频频谱",
         Text::AudioSpectrumDescription => {
+            #[cfg(target_os = "macos")]
+            {
+                "通过 CoreAudio Process Tap 采集桌面音频，并向兼容壁纸发送 64 档双声道频谱。"
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
             "采集所选 PulseAudio/PipeWire monitor，并向兼容壁纸发送 64 档双声道频谱。"
+            }
         }
         Text::AudioMonitorSource => "音频 monitor source",
         Text::RuntimeRules => "应用规则",
@@ -184,7 +207,16 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::MuteWallpaperAudio => "将壁纸音频静音",
         Text::Display => "显示",
         Text::ApplyToDisplays => "应用到显示器",
-        Text::NoWaylandDisplaysDetected => "未检测到 Wayland 显示器。",
+        Text::NoWaylandDisplaysDetected => {
+            #[cfg(target_os = "macos")]
+            {
+                "未检测到显示器。"
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "未检测到 Wayland 显示器。"
+            }
+        }
         Text::RenderResolution => "渲染分辨率",
         Text::FollowOutput => "跟随输出",
         Text::FixedResolution => "固定分辨率",
@@ -205,7 +237,14 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::RunningDiagnostics => "检查中…",
         Text::CopyDiagnosticReport => "复制诊断报告",
         Text::DiagnosticsNotRun => {
+            #[cfg(target_os = "macos")]
+            {
+                "点击「运行环境自检」以检查 macOS 后端能力、渲染器库与目录路径。"
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
             "点击「运行环境自检」以检查 Wayland 协议、渲染器库与目录路径。"
+            }
         }
         Text::DiagnosticsCopied => "诊断报告已复制到剪贴板。",
         Text::ProfileTargetPlaylist => "播放列表",

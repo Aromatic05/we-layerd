@@ -17,6 +17,7 @@ use iced::{
 use we_core::config::{InputMode, RuntimeRuleAction};
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_os = "macos", allow(unused_variables))]
 pub fn build_settings_overlay<'a>(
     ui_settings: &'a UiSettings,
     language: Language,
@@ -80,6 +81,140 @@ pub fn build_settings_overlay<'a>(
     } else {
         gui_autostart_checkbox.on_toggle(Message::GuiAutostartToggled)
     };
+
+    let mut behaviour_section = column![
+        section_title(language.text(Text::Behaviour)),
+        container(autostart_checkbox).id("settings.autostart"),
+        text(if autostart_system_managed {
+            language.text(Text::StartOnLoginManagedDescription)
+        } else {
+            language.text(Text::StartOnLoginDescription)
+        })
+        .size(12),
+    ]
+    .spacing(12);
+    #[cfg(not(target_os = "macos"))]
+    {
+        behaviour_section = behaviour_section
+            .push(container(gui_autostart_checkbox).id("settings.gui-autostart"))
+            .push(text(language.text(Text::StartGuiOnLoginDescription)).size(12));
+    }
+    behaviour_section = behaviour_section.push(
+        container(
+            checkbox(ui_settings.interactive)
+                .label(language.text(Text::EnableWallpaperInput))
+                .on_toggle(Message::InteractiveToggled)
+                .style(md_checkbox_style),
+        )
+        .id("settings.wallpaper-input"),
+    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        behaviour_section = behaviour_section
+            .push(text(language.text(Text::WallpaperInputMode)).size(14))
+            .push(
+                container(
+                    pick_list(input_mode_options, selected_input_mode, |option| {
+                        Message::InputModeSelected(option.value)
+                    })
+                    .padding([14, 10])
+                    .style(md_pick_list_style)
+                    .menu_style(md_menu_style),
+                )
+                .id("settings.wallpaper-input-mode"),
+            )
+            .push(text(language.text(Text::WallpaperInputModeBackgroundProxyDescription)).size(12));
+    }
+    behaviour_section = behaviour_section
+        .push(
+            container(
+                checkbox(ui_settings.force_scene_audio_loop)
+                    .label(language.text(Text::ForceSceneAudioLoop))
+                    .on_toggle(Message::ForceSceneAudioLoopToggled)
+                    .style(md_checkbox_style),
+            )
+            .id("settings.audio.force-loop"),
+        )
+        .push(text(language.text(Text::ForceSceneAudioLoopDescription)).size(12))
+        .push(
+            container(
+                checkbox(ui_settings.show_fps)
+                    .label(language.text(Text::ShowRealtimeFps))
+                    .on_toggle(Message::ShowFpsToggled)
+                    .style(md_checkbox_style),
+            )
+            .id("settings.show-fps"),
+        );
+    #[cfg(not(target_os = "macos"))]
+    {
+        behaviour_section = behaviour_section
+            .push(
+                container(
+                    checkbox(ui_settings.prefer_dmabuf)
+                        .label(language.text(Text::PreferDmabuf))
+                        .on_toggle(Message::PreferDmabufToggled)
+                        .style(md_checkbox_style),
+                )
+                .id("settings.prefer-dmabuf"),
+            )
+            .push(
+                container(
+                    checkbox(ui_settings.allow_shm_fallback)
+                        .label(language.text(Text::AllowShmFallback))
+                        .on_toggle(Message::AllowShmFallbackToggled)
+                        .style(md_checkbox_style),
+                )
+                .id("settings.allow-shm-fallback"),
+            );
+    }
+
+    let mut integrations_section = column![section_title(language.text(Text::HostIntegrations))]
+        .spacing(12);
+    #[cfg(not(target_os = "macos"))]
+    {
+        integrations_section = integrations_section
+            .push(
+                container(
+                    checkbox(ui_settings.media_integration)
+                        .label(language.text(Text::MediaIntegration))
+                        .on_toggle(Message::MediaIntegrationToggled)
+                        .style(md_checkbox_style),
+                )
+                .id("settings.integrations.media"),
+            )
+            .push(text(language.text(Text::MediaIntegrationDescription)).size(12));
+    }
+    integrations_section = integrations_section
+        .push(
+            container(
+                checkbox(ui_settings.audio_spectrum)
+                    .label(language.text(Text::AudioSpectrum))
+                    .on_toggle(Message::AudioSpectrumToggled)
+                    .style(md_checkbox_style),
+            )
+            .id("settings.integrations.audio"),
+        )
+        .push(text(language.text(Text::AudioSpectrumDescription)).size(12));
+    #[cfg(not(target_os = "macos"))]
+    {
+        integrations_section = integrations_section
+            .push(text(language.text(Text::AudioMonitorSource)).size(14))
+            .push(
+                row![
+                    text_input("@DEFAULT_MONITOR@", &ui_settings.audio_source)
+                        .id("settings.integrations.audio-source")
+                        .on_input(Message::AudioSourceChanged)
+                        .on_submit(Message::AudioSourceApply)
+                        .padding([14, 10])
+                        .style(md_text_input_style)
+                        .width(Fill),
+                    button(text(language.text(Text::Apply)).size(14))
+                        .on_press(Message::AudioSourceApply)
+                        .style(outlined_button_style),
+                ]
+                .spacing(10),
+            );
+    }
 
     let mut content = column![
         row![
@@ -219,94 +354,8 @@ pub fn build_settings_overlay<'a>(
             .menu_style(md_menu_style),
         )
         .id("settings.scale-mode"),
-        section_title(language.text(Text::Behaviour)),
-        container(autostart_checkbox).id("settings.autostart"),
-        text(if autostart_system_managed {
-            language.text(Text::StartOnLoginManagedDescription)
-        } else {
-            language.text(Text::StartOnLoginDescription)
-        })
-        .size(12),
-        container(gui_autostart_checkbox).id("settings.gui-autostart"),
-        text(language.text(Text::StartGuiOnLoginDescription)).size(12),
-        container(
-            checkbox(ui_settings.interactive)
-                .label(language.text(Text::EnableWallpaperInput))
-                .on_toggle(Message::InteractiveToggled)
-                .style(md_checkbox_style),
-        )
-        .id("settings.wallpaper-input"),
-        text(language.text(Text::WallpaperInputMode)).size(14),
-        container(
-            pick_list(input_mode_options, selected_input_mode, |option| {
-                Message::InputModeSelected(option.value)
-            })
-            .padding([14, 10])
-            .style(md_pick_list_style)
-            .menu_style(md_menu_style),
-        )
-        .id("settings.wallpaper-input-mode"),
-        text(language.text(Text::WallpaperInputModeBackgroundProxyDescription)).size(12),
-        container(
-            checkbox(ui_settings.force_scene_audio_loop)
-                .label(language.text(Text::ForceSceneAudioLoop))
-                .on_toggle(Message::ForceSceneAudioLoopToggled)
-                .style(md_checkbox_style),
-        )
-        .id("settings.audio.force-loop"),
-        text(language.text(Text::ForceSceneAudioLoopDescription)).size(12),
-        container(
-            checkbox(ui_settings.show_fps)
-                .label(language.text(Text::ShowRealtimeFps))
-                .on_toggle(Message::ShowFpsToggled)
-                .style(md_checkbox_style),
-        )
-        .id("settings.show-fps"),
-        container(
-            checkbox(ui_settings.prefer_dmabuf)
-                .label(language.text(Text::PreferDmabuf))
-                .on_toggle(Message::PreferDmabufToggled)
-                .style(md_checkbox_style),
-        )
-        .id("settings.prefer-dmabuf"),
-        container(
-            checkbox(ui_settings.allow_shm_fallback)
-                .label(language.text(Text::AllowShmFallback))
-                .on_toggle(Message::AllowShmFallbackToggled)
-                .style(md_checkbox_style),
-        )
-        .id("settings.allow-shm-fallback"),
-        section_title(language.text(Text::HostIntegrations)),
-        container(
-            checkbox(ui_settings.media_integration)
-                .label(language.text(Text::MediaIntegration))
-                .on_toggle(Message::MediaIntegrationToggled)
-                .style(md_checkbox_style),
-        )
-        .id("settings.integrations.media"),
-        text(language.text(Text::MediaIntegrationDescription)).size(12),
-        container(
-            checkbox(ui_settings.audio_spectrum)
-                .label(language.text(Text::AudioSpectrum))
-                .on_toggle(Message::AudioSpectrumToggled)
-                .style(md_checkbox_style),
-        )
-        .id("settings.integrations.audio"),
-        text(language.text(Text::AudioSpectrumDescription)).size(12),
-        text(language.text(Text::AudioMonitorSource)).size(14),
-        row![
-            text_input("@DEFAULT_MONITOR@", &ui_settings.audio_source)
-                .id("settings.integrations.audio-source")
-                .on_input(Message::AudioSourceChanged)
-                .on_submit(Message::AudioSourceApply)
-                .padding([14, 10])
-                .style(md_text_input_style)
-                .width(Fill),
-            button(text(language.text(Text::Apply)).size(14))
-                .on_press(Message::AudioSourceApply)
-                .style(outlined_button_style),
-        ]
-        .spacing(10),
+        behaviour_section,
+        integrations_section,
         section_title(language.text(Text::RuntimeRules)),
         text(language.text(Text::FocusedWindowRule)).size(14),
         container(
