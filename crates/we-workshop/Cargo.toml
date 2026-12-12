@@ -27,7 +27,7 @@ standalone-backend = [
     "dep:steam-vent",
     "dep:steam-vent-proto-steam",
     "dep:tokio",
-    "dep:tokio-util",
+    "dep:tempfile",
     "dep:zip",
 ]
 
@@ -87,8 +87,8 @@ version = "1"
 features = ["rt-multi-thread", "macros", "sync", "time", "fs"]
 optional = true
 
-[dependencies.tokio-util]
-version = "0.7"
+[dependencies.tempfile]
+version = "3"
 optional = true
 
 [dependencies.zip]

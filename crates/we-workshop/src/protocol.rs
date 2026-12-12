@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use we_core::wallpaper::WallpaperType;
 
+pub const PAGE_SIZE: usize = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkshopSort {
@@ -264,10 +266,7 @@ pub enum WorkshopRequest {
     },
     AuthCancel,
     AuthLogout,
-    SyncAssets {
-        #[serde(default)]
-        target_dir: Option<String>,
-    },
+    SyncAssets,
     CancelAssetsSync,
     CancelDownload {
         id: u64,
@@ -317,6 +316,7 @@ pub struct ItemStateSnapshot {
     pub id: u64,
     pub state: ItemDownloadState,
     pub install_folder: Option<String>,
+    pub error: Option<String>,
 }
 
 #[cfg(test)]

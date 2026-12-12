@@ -195,6 +195,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             app.show_settings = app.sidebar == Some(Sidebar::Settings);
             if app.show_settings {
                 let mut tasks = vec![
+                    Task::done(Message::Workshop(crate::domain::workshop::WorkshopMessage::RefreshStatus)),
                     Task::perform(runtime::fetch_status(), Message::StatusLoaded),
                     Task::perform(async { autostart::status() }, Message::AutostartStatusLoaded),
                 ];

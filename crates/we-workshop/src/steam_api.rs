@@ -343,6 +343,7 @@ impl SteamUgcSession {
 
         ItemStateSnapshot {
             id,
+            error: None,
             state: ItemDownloadState {
                 subscribed: (flags & ITEM_STATE_SUBSCRIBED) != 0,
                 installed: (flags & ITEM_STATE_INSTALLED) != 0,
@@ -479,7 +480,11 @@ impl SteamUgcSession {
                 items: Vec::new(),
             });
         }
-        let mut items = self.query_details(&ids)?;
+        Ok(Self::subscribed_page(query, self.query_details(&ids)?))
+    }
+
+    pub(crate) fn subscribed_page(query: &WorkshopQuery, mut items: Vec<WorkshopItem>) -> WorkshopPage {
+        let page = query.page.max(1);
         let needle = query.search_text.trim().to_ascii_lowercase();
         let type_tag = query.type_filter.steam_tag().map(|t| t.to_ascii_lowercase());
 
@@ -516,7 +521,7 @@ impl SteamUgcSession {
         });
 
         let total_matching = items.len() as u32;
-        let page_size = 50usize;
+        let page_size = crate::protocol::PAGE_SIZE;
         let start = ((page - 1) as usize).saturating_mul(page_size);
         let paged = if start < items.len() {
             items.into_iter().skip(start).take(page_size).collect()
@@ -524,12 +529,12 @@ impl SteamUgcSession {
             Vec::new()
         };
 
-        Ok(WorkshopPage {
+        WorkshopPage {
             page,
             total_matching,
             cached: false,
             items: paged,
-        })
+        }
     }
 
     pub fn query_details(&self, ids: &[u64]) -> Result<Vec<WorkshopItem>> {

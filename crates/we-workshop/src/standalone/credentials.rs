@@ -24,8 +24,10 @@ pub fn save_stored_session(session: &StoredSteamSession) -> Result<(), String> {
         .map_err(|err| format!("failed to store Steam token in keyring: {err}"))
 }
 
-pub fn clear_stored_session() {
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
-        let _ = entry.delete_credential();
+pub fn clear_stored_session() -> keyring::Result<()> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)?;
+    match entry.delete_credential() {
+        Err(keyring::Error::NoEntry) => Ok(()),
+        result => result,
     }
 }

@@ -23,28 +23,30 @@ use steam_vent_proto_steam::{
         cmsg_client_picsproduct_info_request, CMsgClientPICSProductInfoRequest,
         CMsgClientPICSProductInfoResponse,
     },
+    steammessages_clientserver_ucm::{
+        CMsgClientUCMEnumerateUserSubscribedFilesWithUpdates,
+        CMsgClientUCMEnumerateUserSubscribedFilesWithUpdatesResponse,
+    },
     steammessages_contentsystem_steamclient::{
         CContentServerDirectory_GetManifestRequestCode_Request,
         CContentServerDirectory_GetManifestRequestCode_Response,
     },
     steammessages_publishedfile_steamclient::{
         CPublishedFile_GetDetails_Request, CPublishedFile_GetDetails_Response,
-        CPublishedFile_GetUserFiles_Request, CPublishedFile_GetUserFiles_Response,
         CPublishedFile_QueryFiles_Request, CPublishedFile_QueryFiles_Response,
         CPublishedFile_Subscribe_Request, CPublishedFile_Unsubscribe_Request,
         CPublishedFile_Vote_Request, PublishedFileDetails,
     },
 };
-use tokio::runtime::Runtime;
-use tokio_util::sync::CancellationToken;
+use tokio::{runtime::Runtime, task::JoinHandle};
 use we_core::steam::{
-    discover_wallpaper_engine_path, discover_workshop_wallpaper_root, managed_wallpaper_engine_dir,
+    discover_wallpaper_engine_path, managed_wallpaper_engine_dir,
     managed_workshop_root, WALLPAPER_ENGINE_APP_ID,
 };
 
 use crate::protocol::{
     AssetsSyncState, AuthState, BackendMode, HelperStatus, ItemDownloadState, ItemStateSnapshot,
-    ItemVote, WorkshopAgeFilter, WorkshopItem, WorkshopPage, WorkshopQuery, WorkshopSort,
+    ItemVote, WorkshopAgeFilter, WorkshopItem, WorkshopPage, WorkshopQuery, WorkshopSort, PAGE_SIZE,
 };
 
 use self::{
@@ -71,7 +73,7 @@ struct CachedUgcMeta {
 struct ActiveDownload {
     state: ItemDownloadState,
     install_folder: Option<String>,
-    cancel: Option<CancellationToken>,
+    error: Option<String>,
 }
 
 pub struct StandaloneWorkshopSession {
@@ -86,7 +88,8 @@ pub struct StandaloneWorkshopSession {
     qr_auth: Option<QrAuthSession>,
     creds_auth: Option<CredentialsAuthTask>,
     assets_sync: Arc<Mutex<AssetsSyncState>>,
-    assets_cancel: Option<CancellationToken>,
+    assets_task: Option<JoinHandle<()>>,
+    download_tasks: HashMap<u64, JoinHandle<()>>,
     downloads: Arc<Mutex<HashMap<u64, ActiveDownload>>>,
     subscribed_ids: HashSet<u64>,
     details_cache: HashMap<u64, CachedUgcMeta>,
@@ -117,7 +120,8 @@ impl StandaloneWorkshopSession {
             qr_auth: None,
             creds_auth: None,
             assets_sync: Arc::new(Mutex::new(AssetsSyncState::default())),
-            assets_cancel: None,
+            assets_task: None,
+            download_tasks: HashMap::new(),
             downloads: Arc::new(Mutex::new(HashMap::new())),
             subscribed_ids: HashSet::new(),
             details_cache: HashMap::new(),
@@ -228,10 +232,10 @@ impl StandaloneWorkshopSession {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take());
-        let Some((tx, _)) = sender else {
+        let Some(tx) = sender else {
             bail!("Steam is not currently waiting for a guard code");
         };
-        let _ = tx.send(Some(code.trim().to_string()));
+        tx.send(code.trim().to_string()).map_err(|_| anyhow!("Steam Guard request expired"))?;
         Ok(self.current_auth_state())
     }
 
@@ -298,47 +302,29 @@ impl StandaloneWorkshopSession {
     pub fn auth_cancel(&mut self) -> AuthState {
         self.qr_auth = None;
         if let Some(creds) = self.creds_auth.take() {
-            if let Ok(mut guard) = creds.code_sender.lock() {
-                if let Some((tx, _)) = guard.take() {
-                    let _ = tx.send(None);
-                }
-            }
             creds.join_handle.abort();
         }
         self.current_auth_state()
     }
 
-    pub fn auth_logout(&mut self) -> AuthState {
+    pub fn auth_logout(&mut self) -> Result<AuthState> {
+        clear_stored_session().context("Failed to remove saved Steam session")?;
         self.auth_cancel();
         self.auth_conn = None;
         self.auth_account = None;
         self.owns_wallpaper_engine = false;
         self.depot_keys.clear();
         self.subscribed_ids.clear();
-        clear_stored_session();
-        AuthState::LoggedOut
+        self.restored_from_keyring = true;
+        Ok(AuthState::LoggedOut)
     }
 
     pub fn search(&mut self, query: &WorkshopQuery) -> Result<WorkshopPage> {
         self.try_restore_saved_session();
         if query.sort == WorkshopSort::Subscribed {
             let ids = self.subscribed_ids()?;
-            if ids.is_empty() {
-                return Ok(WorkshopPage {
-                    page: 1,
-                    total_matching: 0,
-                    cached: false,
-                    items: Vec::new(),
-                });
-            }
             let items = self.query_details(&ids)?;
-            let total = items.len() as u32;
-            return Ok(WorkshopPage {
-                page: 1,
-                total_matching: total,
-                cached: false,
-                items,
-            });
+            return Ok(crate::steam_api::SteamUgcSession::subscribed_page(query, items));
         }
 
         let conn = self.ensure_browse_connection()?;
@@ -382,7 +368,7 @@ impl StandaloneWorkshopSession {
         let req = CPublishedFile_QueryFiles_Request {
             query_type: Some(query_type),
             page: Some(page),
-            numperpage: Some(30),
+            numperpage: Some(PAGE_SIZE as u32),
             appid: Some(WALLPAPER_ENGINE_APP_ID),
             requiredtags: required_tags,
             excludedtags: excluded_tags,
@@ -422,23 +408,22 @@ impl StandaloneWorkshopSession {
             return Ok(Vec::new());
         }
         let conn = self.ensure_browse_connection()?;
-        let req = CPublishedFile_GetDetails_Request {
-            publishedfileids: ids.to_vec(),
-            includetags: Some(true),
-            includemetadata: Some(true),
-            includevotes: Some(true),
-            short_description: Some(true),
-            ..Default::default()
-        };
-        let resp: CPublishedFile_GetDetails_Response = self
-            .runtime
-            .block_on(conn.service_method(req))
-            .map_err(|err| anyhow!("Steam Workshop details query failed: {err}"))?;
-        Ok(resp
-            .publishedfiledetails
-            .iter()
-            .filter_map(|d| self.convert_details(d))
-            .collect())
+        let mut items = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(PAGE_SIZE) {
+            let req = CPublishedFile_GetDetails_Request {
+                publishedfileids: chunk.to_vec(),
+                includetags: Some(true),
+                includemetadata: Some(true),
+                includevotes: Some(true),
+                short_description: Some(true),
+                ..Default::default()
+            };
+            let resp: CPublishedFile_GetDetails_Response = self.runtime
+                .block_on(conn.service_method(req))
+                .map_err(|err| anyhow!("Steam Workshop details query failed: {err}"))?;
+            items.extend(resp.publishedfiledetails.iter().filter_map(|d| self.convert_details(d)));
+        }
+        Ok(items)
     }
 
     pub fn subscribed_ids(&mut self) -> Result<Vec<u64>> {
@@ -446,26 +431,9 @@ impl StandaloneWorkshopSession {
         let Some(conn) = self.auth_conn.clone() else {
             return Ok(self.subscribed_ids.iter().copied().collect());
         };
-        let steam_id = u64::from(conn.steam_id());
-        let req = CPublishedFile_GetUserFiles_Request {
-            steamid: Some(steam_id),
-            appid: Some(WALLPAPER_ENGINE_APP_ID),
-            page: Some(1),
-            numperpage: Some(100),
-            filetype: Some(0),
-            ids_only: Some(true),
-            ..Default::default()
-        };
-        let resp: CPublishedFile_GetUserFiles_Response = self
-            .runtime
-            .block_on(conn.service_method(req))
-            .map_err(|err| anyhow!("failed to fetch subscribed items: {err}"))?;
-        let ids: Vec<u64> = resp
-            .publishedfiledetails
-            .iter()
-            .map(|d| d.publishedfileid())
-            .filter(|&id| id != 0)
-            .collect();
+        let ids = collect_subscriptions(|req| {
+            self.runtime.block_on(conn.job(req)).context("failed to fetch subscribed items")
+        })?;
         self.subscribed_ids = ids.iter().copied().collect();
         Ok(ids)
     }
@@ -479,23 +447,23 @@ impl StandaloneWorkshopSession {
             list_type: Some(1),
             ..Default::default()
         };
-        let _ = self.runtime.block_on(conn.service_method(req));
+        self.runtime.block_on(conn.service_method(req))
+            .map_err(|err| ("subscribe_failed".into(), err.to_string()))?;
         self.subscribed_ids.insert(id);
-        // Also kick off download immediately in standalone mode (matches Steam client UX).
-        self.download(id)
+        Ok(self.item_state_snapshot(id))
     }
 
     pub fn unsubscribe(&mut self, id: u64) -> Result<ItemStateSnapshot, (String, String)> {
         self.try_restore_saved_session();
-        if let Some(conn) = self.auth_conn.clone() {
-            let req = CPublishedFile_Unsubscribe_Request {
-                publishedfileid: Some(id),
-                appid: Some(WALLPAPER_ENGINE_APP_ID as i32),
-                list_type: Some(1),
-                ..Default::default()
-            };
-            let _ = self.runtime.block_on(conn.service_method(req));
-        }
+        let conn = self.require_auth_connection()?;
+        let req = CPublishedFile_Unsubscribe_Request {
+            publishedfileid: Some(id),
+            appid: Some(WALLPAPER_ENGINE_APP_ID as i32),
+            list_type: Some(1),
+            ..Default::default()
+        };
+        self.runtime.block_on(conn.service_method(req))
+            .map_err(|err| ("unsubscribe_failed".into(), err.to_string()))?;
         self.subscribed_ids.remove(&id);
         self.cancel_download(id);
         Ok(self.item_state_snapshot(id))
@@ -519,7 +487,7 @@ impl StandaloneWorkshopSession {
         })
     }
 
-    pub fn sync_assets(&mut self, target_dir: Option<String>) -> Result<AssetsSyncState, (String, String)> {
+    pub fn sync_assets(&mut self) -> Result<AssetsSyncState, (String, String)> {
         self.try_restore_saved_session();
         if let Ok(st) = self.assets_sync.lock() {
             if st.running {
@@ -534,10 +502,7 @@ impl StandaloneWorkshopSession {
             ));
         }
 
-        let out_dir = target_dir
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .or_else(managed_wallpaper_engine_dir)
+        let out_dir = managed_wallpaper_engine_dir()
             .ok_or_else(|| {
                 (
                     "path_error".to_string(),
@@ -545,8 +510,6 @@ impl StandaloneWorkshopSession {
                 )
             })?;
 
-        let cancel = CancellationToken::new();
-        self.assets_cancel = Some(cancel.clone());
         let state_arc = self.assets_sync.clone();
         {
             let mut st = state_arc.lock().expect("assets_sync lock");
@@ -564,8 +527,8 @@ impl StandaloneWorkshopSession {
 
         let http = self.http.clone();
         let initial_state = state_arc.lock().expect("assets_sync lock").clone();
-        self.runtime.spawn(async move {
-            let result = run_assets_sync(conn, http, out_dir.clone(), state_arc.clone(), cancel).await;
+        self.assets_task = Some(self.runtime.spawn(async move {
+            let result = run_assets_sync(conn, http, &out_dir, state_arc.clone()).await;
             if let Ok(mut st) = state_arc.lock() {
                 st.running = false;
                 match result {
@@ -580,19 +543,21 @@ impl StandaloneWorkshopSession {
                     }
                 }
             }
-        });
+        }));
 
         Ok(initial_state)
     }
 
     pub fn cancel_assets_sync(&mut self) -> AssetsSyncState {
-        if let Some(cancel) = self.assets_cancel.take() {
-            cancel.cancel();
+        if let Some(task) = self.assets_task.take() {
+            task.abort();
+            let _ = self.runtime.block_on(task);
         }
         if let Ok(mut st) = self.assets_sync.lock() {
             if st.running {
                 st.running = false;
                 st.stage = "Cancelled".to_string();
+                st.error = None;
             }
             return st.clone();
         }
@@ -606,17 +571,22 @@ impl StandaloneWorkshopSession {
                 if active.state.downloading {
                     return Ok(ItemStateSnapshot {
                         id,
-                        state: active.state.clone(),
+                        state: active.state,
                         install_folder: active.install_folder.clone(),
+                        error: None,
                     });
                 }
             }
         }
 
+        let conn = self.require_auth_connection()?;
+        if !self.owns_wallpaper_engine {
+            return Err(("license_required".into(), "Wallpaper Engine license required".into()));
+        }
         let meta = match self.details_cache.get(&id).cloned() {
             Some(m) => m,
             None => {
-                let _ = self.query_details(&[id]);
+                self.query_details(&[id]).map_err(|err| ("details_failed".into(), err.to_string()))?;
                 self.details_cache.get(&id).cloned().ok_or_else(|| {
                     (
                         "item_not_found".to_string(),
@@ -627,7 +597,6 @@ impl StandaloneWorkshopSession {
         };
 
         let workshop_root = managed_workshop_root()
-            .or_else(discover_workshop_wallpaper_root)
             .ok_or_else(|| {
                 (
                     "path_error".to_string(),
@@ -636,7 +605,17 @@ impl StandaloneWorkshopSession {
             })?;
         let item_dir = workshop_root.join(id.to_string());
 
-        let cancel = CancellationToken::new();
+        let depot_key = if meta.hcontent_file != 0 {
+            Some(self.fetch_depot_key_sync(&conn, WALLPAPER_ENGINE_APP_ID)
+                .map_err(|err| ("depot_key_failed".into(), err.to_string()))?)
+        } else if !meta.file_url.is_empty() {
+            None
+        } else {
+            return Err(("no_download_source".into(), format!("No download source for item {id}")));
+        };
+        let staging = staging_dir(&workshop_root)
+            .map_err(|err| ("path_error".into(), err.to_string()))?;
+        let previous = self.find_installed_item_dir(id);
         let downloads_arc = self.downloads.clone();
         let subscribed = self.subscribed_ids.contains(&id);
         {
@@ -646,90 +625,49 @@ impl StandaloneWorkshopSession {
                 ActiveDownload {
                     state: ItemDownloadState {
                         subscribed,
-                        installed: false,
+                        installed: previous.is_some(),
                         needs_update: false,
                         downloading: true,
                         download_pending: true,
                         bytes_downloaded: 0,
                         bytes_total: meta.file_size,
                     },
-                    install_folder: Some(item_dir.display().to_string()),
-                    cancel: Some(cancel.clone()),
+                    install_folder: previous.map(|p| p.display().to_string()),
+                    error: None,
                 },
             );
         }
 
-        if meta.hcontent_file != 0 {
-            let conn = self.require_auth_connection()?;
-            if !self.owns_wallpaper_engine {
-                if let Ok(mut map) = downloads_arc.lock() {
-                    map.remove(&id);
+        let initial = self.item_state_snapshot(id);
+        let http = self.http.clone();
+        self.download_tasks.retain(|_, task| !task.is_finished());
+        let task = self.runtime.spawn(async move {
+            let content = staging.path().join("content");
+            let result = async {
+                if let Some(key) = depot_key {
+                    run_ugc_depot_download(conn, http, id, meta.hcontent_file, key,
+                        content.clone(), downloads_arc.clone()).await?;
+                } else {
+                    run_ugc_direct_download(http, id, &meta.file_url, &meta.filename,
+                        content.clone(), downloads_arc.clone()).await?;
                 }
-                return Err((
-                    "license_required".to_string(),
-                    "This Steam account does not own Wallpaper Engine (AppID 431960).".to_string(),
-                ));
-            }
-            let depot_key = self
-                .fetch_depot_key_sync(&conn, WALLPAPER_ENGINE_APP_ID)
-                .map_err(|err| {
-                    if let Ok(mut map) = downloads_arc.lock() {
-                        map.remove(&id);
-                    }
-                    ("depot_key_failed".to_string(), err.to_string())
-                })?;
-            let http = self.http.clone();
-            let hcontent = meta.hcontent_file;
-            self.runtime.spawn(async move {
-                let res = run_ugc_depot_download(
-                    conn,
-                    http,
-                    id,
-                    hcontent,
-                    depot_key,
-                    item_dir.clone(),
-                    downloads_arc.clone(),
-                    cancel,
-                )
-                .await;
-                finalize_download(&downloads_arc, id, item_dir, res);
-            });
-        } else if !meta.file_url.is_empty() {
-            let http = self.http.clone();
-            let file_url = meta.file_url.clone();
-            let filename = meta.filename.clone();
-            self.runtime.spawn(async move {
-                let res = run_ugc_direct_download(
-                    http,
-                    id,
-                    &file_url,
-                    &filename,
-                    item_dir.clone(),
-                    downloads_arc.clone(),
-                    cancel,
-                )
-                .await;
-                finalize_download(&downloads_arc, id, item_dir, res);
-            });
-        } else {
-            if let Ok(mut map) = downloads_arc.lock() {
-                map.remove(&id);
-            }
-            return Err((
-                "no_download_source".to_string(),
-                format!("Workshop item {id} has neither a depot manifest nor a direct download URL"),
-            ));
-        }
-
-        Ok(self.item_state_snapshot(id))
+                we_core::wallpaper::scan_workshop_wallpaper_dir(&content)?
+                    .context("Downloaded wallpaper is missing project.json")?;
+                publish_directory(staging, &content, &item_dir)
+            }.await;
+            finalize_download(&downloads_arc, id, item_dir, result);
+        });
+        self.download_tasks.insert(id, task);
+        Ok(initial)
     }
 
     pub fn cancel_download(&mut self, id: u64) -> ItemStateSnapshot {
+        if let Some(task) = self.download_tasks.remove(&id) {
+            task.abort();
+            let _ = self.runtime.block_on(task);
+        }
         if let Ok(mut map) = self.downloads.lock() {
             if let Some(active) = map.get_mut(&id) {
-                if let Some(cancel) = active.cancel.take() {
-                    cancel.cancel();
-                }
                 active.state.downloading = false;
                 active.state.download_pending = false;
             }
@@ -739,7 +677,7 @@ impl StandaloneWorkshopSession {
 
     pub fn delete_local(&mut self, id: u64) -> Result<ItemStateSnapshot, (String, String)> {
         self.cancel_download(id);
-        if let Some(folder) = self.find_installed_item_dir(id) {
+        if let Some(folder) = managed_workshop_root().map(|root| root.join(id.to_string())).filter(|p| p.is_dir()) {
             fs::remove_dir_all(&folder)
                 .map_err(|err| ("delete_failed".to_string(), err.to_string()))?;
         }
@@ -753,12 +691,13 @@ impl StandaloneWorkshopSession {
         let subscribed = self.subscribed_ids.contains(&id);
         if let Ok(map) = self.downloads.lock() {
             if let Some(active) = map.get(&id) {
-                let mut state = active.state.clone();
+                let mut state = active.state;
                 state.subscribed = subscribed;
                 return ItemStateSnapshot {
                     id,
                     state,
                     install_folder: active.install_folder.clone(),
+                    error: active.error.clone(),
                 };
             }
         }
@@ -776,18 +715,13 @@ impl StandaloneWorkshopSession {
                 bytes_total: 0,
             },
             install_folder: installed_dir.map(|p| p.display().to_string()),
+            error: None,
         }
     }
 
     fn find_installed_item_dir(&self, id: u64) -> Option<PathBuf> {
         for root in we_core::steam::discover_all_workshop_wallpaper_roots() {
             let dir = root.join(id.to_string());
-            if dir.join("project.json").is_file() {
-                return Some(dir);
-            }
-        }
-        if let Some(managed) = managed_workshop_root() {
-            let dir = managed.join(id.to_string());
             if dir.join("project.json").is_file() {
                 return Some(dir);
             }
@@ -934,6 +868,33 @@ impl StandaloneWorkshopSession {
     }
 }
 
+fn collect_subscriptions(
+    mut fetch: impl FnMut(CMsgClientUCMEnumerateUserSubscribedFilesWithUpdates)
+        -> Result<CMsgClientUCMEnumerateUserSubscribedFilesWithUpdatesResponse>,
+) -> Result<Vec<u64>> {
+    let mut ids = Vec::new();
+    let mut offset = 0;
+    loop {
+        let response = fetch(CMsgClientUCMEnumerateUserSubscribedFilesWithUpdates {
+            app_id: Some(WALLPAPER_ENGINE_APP_ID),
+            start_index: Some(offset),
+            ..Default::default()
+        })?;
+        if response.eresult() != 1 {
+            bail!("Steam subscription query failed: EResult={}", response.eresult());
+        }
+        let count = response.subscribed_files.len() as u32;
+        ids.extend(response.subscribed_files.iter().map(|f| f.published_file_id()).filter(|id| *id != 0));
+        offset += count;
+        if offset >= response.total_results() {
+            return Ok(ids);
+        }
+        if count == 0 {
+            bail!("Steam returned an incomplete subscription list");
+        }
+    }
+}
+
 async fn fetch_depot_key(conn: &Connection, app_id: u32, depot_id: u32) -> Result<[u8; 32]> {
     let req = CMsgClientGetDepotDecryptionKey {
         depot_id: Some(depot_id),
@@ -1018,12 +979,35 @@ async fn fetch_raw_manifest_from_cdn(
     Err(last_err.unwrap_or_else(|| anyhow!("failed to fetch manifest from Steam CDN")))
 }
 
+fn staging_dir(parent: &Path) -> Result<tempfile::TempDir> {
+    fs::create_dir_all(parent)?;
+    Ok(tempfile::Builder::new().prefix(".download-").tempdir_in(parent)?)
+}
+
+fn publish_directory(staging: tempfile::TempDir, source: &Path, target: &Path) -> Result<()> {
+    if !source.is_dir() {
+        bail!("Download missing {}", source.display());
+    }
+    let backup = staging.path().join("previous");
+    let replacing = target.try_exists()?;
+    if replacing {
+        fs::rename(target, &backup)?;
+    }
+    if let Err(err) = fs::rename(source, target) {
+        if replacing && fs::rename(&backup, target).is_err() {
+            let _ = staging.keep();
+            bail!("{err}; previous files retained at {}", backup.display());
+        }
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 async fn run_assets_sync(
     conn: Connection,
     http: reqwest::Client,
-    out_dir: PathBuf,
+    out_dir: &Path,
     state: Arc<Mutex<AssetsSyncState>>,
-    cancel: CancellationToken,
 ) -> Result<()> {
     let pics_req = CMsgClientPICSProductInfoRequest {
         apps: vec![cmsg_client_picsproduct_info_request::AppInfo {
@@ -1057,9 +1041,6 @@ async fn run_assets_sync(
     let mut depot_errors: Vec<String> = Vec::new();
 
     for depot in depots {
-        if cancel.is_cancelled() {
-            bail!("Cancelled");
-        }
         let key = match fetch_depot_key(&conn, WALLPAPER_ENGINE_APP_ID, depot.depot_id).await {
             Ok(k) => k,
             Err(err) => {
@@ -1123,22 +1104,16 @@ async fn run_assets_sync(
         st.files_total = file_count;
     }
 
-    fs::create_dir_all(&out_dir).context("failed to create managed Wallpaper Engine directory")?;
+    let staging = staging_dir(out_dir)?;
     let request = DownloadRequest::builder()
         .app_id(WALLPAPER_ENGINE_APP_ID)
         .depots([(filtered_manifest, hex::encode(depot_key))])
-        .output_dir(&out_dir)
+        .output_dir(staging.path())
         .max_downloads(8)
         .build()
         .map_err(|err| anyhow!("{err}"))?;
 
     let mut handle = downloader.download(request);
-    let cancel_watch = cancel.clone();
-    let dl_cancel = handle.cancellation_token();
-    tokio::spawn(async move {
-        cancel_watch.cancelled().await;
-        dl_cancel.cancel();
-    });
 
     let mut files_done = 0usize;
     while let Some(event) = handle.events().recv().await {
@@ -1180,13 +1155,10 @@ async fn run_assets_sync(
     if let Some(failed) = report.depots.iter().find_map(|d| d.error.clone()) {
         bail!("{failed}");
     }
-    if !out_dir.join("assets").is_dir() {
-        bail!("Download finished but assets/ directory was not created");
-    }
-    Ok(())
+    let assets = staging.path().join("assets");
+    publish_directory(staging, &assets, &out_dir.join("assets"))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_ugc_depot_download(
     conn: Connection,
     http: reqwest::Client,
@@ -1195,7 +1167,6 @@ async fn run_ugc_depot_download(
     depot_key: [u8; 32],
     item_dir: PathBuf,
     downloads: Arc<Mutex<HashMap<u64, ActiveDownload>>>,
-    cancel: CancellationToken,
 ) -> Result<()> {
     let downloader = DepotDownloader::new().map_err(|err| anyhow!("{err}"))?;
     let req_code = fetch_manifest_request_code(
@@ -1225,12 +1196,6 @@ async fn run_ugc_depot_download(
         .map_err(|err| anyhow!("{err}"))?;
 
     let mut handle = downloader.download(request);
-    let cancel_watch = cancel.clone();
-    let dl_cancel = handle.cancellation_token();
-    tokio::spawn(async move {
-        cancel_watch.cancelled().await;
-        dl_cancel.cancel();
-    });
 
     while let Some(event) = handle.events().recv().await {
         if let Ok(mut map) = downloads.lock() {
@@ -1274,7 +1239,6 @@ async fn run_ugc_direct_download(
     filename: &str,
     item_dir: PathBuf,
     downloads: Arc<Mutex<HashMap<u64, ActiveDownload>>>,
-    cancel: CancellationToken,
 ) -> Result<()> {
     let resp = http
         .get(file_url)
@@ -1294,10 +1258,7 @@ async fn run_ugc_direct_download(
         }
     }
 
-    let bytes = tokio::select! {
-        _ = cancel.cancelled() => bail!("Cancelled"),
-        res = resp.bytes() => res.context("failed to read legacy UGC response")?,
-    };
+    let bytes = resp.bytes().await.context("failed to read legacy UGC response")?;
     if let Ok(mut map) = downloads.lock() {
         if let Some(entry) = map.get_mut(&item_id) {
             entry.state.bytes_downloaded = bytes.len() as u64;
@@ -1309,6 +1270,7 @@ async fn run_ugc_direct_download(
         let mut archive = zip::ZipArchive::new(Cursor::new(&bytes))
             .context("failed to open legacy UGC ZIP archive")?;
         for i in 0..archive.len() {
+            tokio::task::yield_now().await;
             let mut file = archive.by_index(i)?;
             let Some(enclosed) = file.enclosed_name() else {
                 continue;
@@ -1345,8 +1307,8 @@ fn finalize_download(
         if let Some(entry) = map.get_mut(&item_id) {
             entry.state.downloading = false;
             entry.state.download_pending = false;
-            entry.cancel = None;
-            if result.is_ok() {
+            entry.error = result.err().map(|err| err.to_string());
+            if entry.error.is_none() {
                 entry.state.installed = true;
                 if entry.state.bytes_total > 0 {
                     entry.state.bytes_downloaded = entry.state.bytes_total;
@@ -1354,5 +1316,75 @@ fn finalize_download(
                 entry.install_folder = Some(item_dir.display().to_string());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use steam_vent_proto_steam::steammessages_clientserver_ucm::cmsg_client_ucmenumerate_user_subscribed_files_with_updates_response::PublishedFileId;
+
+    #[test]
+    fn subscriptions_follow_server_offsets_and_reject_incomplete_pages() {
+        let mut offsets = Vec::new();
+        let ids = collect_subscriptions(|req| {
+            assert_eq!(req.app_id(), WALLPAPER_ENGINE_APP_ID);
+            let start = req.start_index();
+            offsets.push(start);
+            Ok(CMsgClientUCMEnumerateUserSubscribedFilesWithUpdatesResponse {
+                eresult: Some(1),
+                total_results: Some(101),
+                subscribed_files: (start..(start + 100).min(101)).map(|index| PublishedFileId {
+                    published_file_id: Some(u64::from(index) + 1),
+                    ..Default::default()
+                }).collect(),
+                ..Default::default()
+            })
+        }).unwrap();
+        assert_eq!(offsets, [0, 100]);
+        assert_eq!(ids, (1..=101).collect::<Vec<_>>());
+        let err = collect_subscriptions(|_| Ok(CMsgClientUCMEnumerateUserSubscribedFilesWithUpdatesResponse {
+            eresult: Some(1), total_results: Some(1), ..Default::default()
+        })).unwrap_err();
+        assert!(err.to_string().contains("incomplete"));
+    }
+
+    #[test]
+    fn logged_out_requests_do_not_mutate_subscription_or_start_download() {
+        let mut session = StandaloneWorkshopSession::new().unwrap();
+        session.restored_from_keyring = true;
+        session.subscribed_ids.insert(5);
+        assert_eq!(session.unsubscribe(5).unwrap_err().0, "auth_required");
+        assert!(session.subscribed_ids.contains(&5));
+        assert_eq!(session.download(5).unwrap_err().0, "auth_required");
+        assert!(session.downloads.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancelled_asset_transfer_cannot_publish_over_retry() {
+        let mut session = StandaloneWorkshopSession::new().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("assets");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("old"), b"old").unwrap();
+        let pending = staging_dir(temp.path()).unwrap();
+        let pending_path = pending.path().to_owned();
+        fs::create_dir(pending.path().join("assets")).unwrap();
+        session.assets_sync.lock().unwrap().running = true;
+        session.assets_task = Some(session.runtime.spawn(async move {
+            std::future::pending::<()>().await;
+            drop(pending);
+        }));
+        assert!(!session.cancel_assets_sync().running);
+        assert!(!pending_path.exists());
+        assert!(target.join("old").is_file());
+
+        let retry = staging_dir(temp.path()).unwrap();
+        let source = retry.path().join("assets");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("new"), b"new").unwrap();
+        publish_directory(retry, &source, &target).unwrap();
+        assert!(target.join("new").is_file());
+        assert!(!target.join("old").exists());
     }
 }

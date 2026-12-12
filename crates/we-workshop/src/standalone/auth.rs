@@ -194,16 +194,18 @@ pub enum CredentialsLoginStatus {
     Failed(String),
 }
 
+type GuardSender = Arc<Mutex<Option<oneshot::Sender<String>>>>;
+
 pub struct CredentialsAuthTask {
     pub account_name: String,
     pub status: Arc<Mutex<CredentialsLoginStatus>>,
-    pub code_sender: Arc<Mutex<Option<(oneshot::Sender<Option<String>>, GuardTokenType)>>>,
+    pub code_sender: GuardSender,
     pub join_handle: tokio::task::JoinHandle<Result<Connection, String>>,
 }
 
 struct InteractiveGuardHandler {
     status: Arc<Mutex<CredentialsLoginStatus>>,
-    code_sender: Arc<Mutex<Option<(oneshot::Sender<Option<String>>, GuardTokenType)>>>,
+    code_sender: GuardSender,
 }
 
 impl AuthConfirmationHandler for InteractiveGuardHandler {
@@ -231,22 +233,20 @@ impl AuthConfirmationHandler for InteractiveGuardHandler {
             } else {
                 details.to_string()
             };
-            let (tx, rx) = oneshot::channel::<Option<String>>();
+            let (tx, rx) = oneshot::channel();
             if let Ok(mut guard) = self.code_sender.lock() {
-                *guard = Some((tx, token_type));
+                *guard = Some(tx);
             }
             if let Ok(mut st) = self.status.lock() {
                 *st = CredentialsLoginStatus::NeedGuard {
                     prompt,
                     is_email,
-                    waiting_device_confirmation: waiting_device,
+                    waiting_device_confirmation: false,
                 };
             }
             return match rx.await {
-                Ok(Some(code)) => {
-                    let (mut writer, reader) = tokio::io::duplex(128);
-                    let _ = writer.write_all(format!("{code}\n").as_bytes()).await;
-                    drop(writer);
+                Ok(code) => {
+                    let reader = code.as_bytes();
                     let inner =
                         UserProvidedAuthConfirmationHandler::new(reader, tokio::io::sink());
                     inner.handle_confirmation(allowed_confirmations).await
@@ -277,8 +277,7 @@ pub fn spawn_credentials_login(
     password: String,
 ) -> CredentialsAuthTask {
     let status = Arc::new(Mutex::new(CredentialsLoginStatus::Connecting));
-    let code_sender: Arc<Mutex<Option<(oneshot::Sender<Option<String>>, GuardTokenType)>>> =
-        Arc::new(Mutex::new(None));
+    let code_sender: GuardSender = Arc::new(Mutex::new(None));
 
     let handler = InteractiveGuardHandler {
         status: status.clone(),
@@ -315,4 +314,3 @@ pub fn spawn_credentials_login(
         join_handle,
     }
 }
-use tokio::io::AsyncWriteExt;

@@ -275,6 +275,8 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::WorkshopLoading => "Loading Steam Workshop...",
         Text::WorkshopEmpty => "No Steam Workshop wallpapers matched this query.",
         Text::WorkshopCancelDownload => "Cancel",
+        Text::WorkshopDownload => "Download",
+        Text::SteamClientManaged => "Managed by the Steam client",
         Text::SteamSignIn => "Sign in to Steam",
         Text::SteamSignOut => "Sign out",
         Text::SteamAuthTitle => "Sign in to Steam",

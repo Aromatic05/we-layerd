@@ -2,13 +2,13 @@ use std::io::{self, BufRead, Write};
 
 use we_core::steam::{discover_steam_api_candidates, WALLPAPER_ENGINE_APP_ID};
 use we_workshop::{
-    protocol::{AuthState, WorkshopRequest, WorkshopResponse},
+    protocol::{WorkshopRequest, WorkshopResponse},
     standalone::StandaloneWorkshopSession,
     steam_api::SteamUgcSession,
 };
 
 enum Backend {
-    SteamClient(SteamUgcSession),
+    SteamClient(Box<SteamUgcSession>),
     Standalone(Box<StandaloneWorkshopSession>),
 }
 
@@ -84,7 +84,7 @@ fn connect_backend() -> Result<Backend, (String, String)> {
             .find(|path| SteamUgcSession::is_compatible_library(path))
         {
             if let Ok(session) = SteamUgcSession::connect(&lib_path) {
-                return Ok(Backend::SteamClient(session));
+                return Ok(Backend::SteamClient(Box::new(session)));
             }
         }
     }
@@ -187,22 +187,20 @@ fn handle_steam_client(session: &SteamUgcSession, req: WorkshopRequest) -> Works
         | WorkshopRequest::AuthStartCredentials { .. }
         | WorkshopRequest::AuthSubmitGuardCode { .. }
         | WorkshopRequest::AuthCancel
-        | WorkshopRequest::AuthLogout => WorkshopResponse::AuthStatus(AuthState::LoggedIn {
-            account_name: "Steam Client".to_string(),
-            owns_wallpaper_engine: true,
-        }),
-        WorkshopRequest::SyncAssets { .. } | WorkshopRequest::CancelAssetsSync => {
+        | WorkshopRequest::AuthLogout => WorkshopResponse::Error {
+            code: "unsupported_in_steam_client_mode".into(),
+            message: "Account managed by the running Steam client.".into(),
+        },
+        WorkshopRequest::SyncAssets | WorkshopRequest::CancelAssetsSync => {
             WorkshopResponse::Error {
                 code: "unsupported_in_steam_client_mode".into(),
                 message: "Shared assets are managed by the running Steam client.".into(),
             }
         }
-        WorkshopRequest::CancelDownload { id } | WorkshopRequest::DeleteLocal { id } => {
-            let snap = session.item_state_snapshot(id);
-            WorkshopResponse::ActionOk {
-                id,
-                state: snap.state,
-                install_folder: snap.install_folder,
+        WorkshopRequest::CancelDownload { .. } | WorkshopRequest::DeleteLocal { .. } => {
+            WorkshopResponse::Error {
+                code: "unsupported_in_steam_client_mode".into(),
+                message: "Downloads managed by the running Steam client.".into(),
             }
         }
         WorkshopRequest::Shutdown => WorkshopResponse::ShutdownOk,
@@ -327,8 +325,14 @@ fn handle_standalone(session: &mut StandaloneWorkshopSession, req: WorkshopReque
             }
         }
         WorkshopRequest::AuthCancel => WorkshopResponse::AuthStatus(session.auth_cancel()),
-        WorkshopRequest::AuthLogout => WorkshopResponse::AuthStatus(session.auth_logout()),
-        WorkshopRequest::SyncAssets { target_dir } => match session.sync_assets(target_dir) {
+        WorkshopRequest::AuthLogout => match session.auth_logout() {
+            Ok(state) => WorkshopResponse::AuthStatus(state),
+            Err(err) => WorkshopResponse::Error {
+                code: "logout_failed".into(),
+                message: err.to_string(),
+            },
+        },
+        WorkshopRequest::SyncAssets => match session.sync_assets() {
             Ok(state) => WorkshopResponse::AssetsSyncStatus(state),
             Err((code, message)) => WorkshopResponse::Error { code, message },
         },

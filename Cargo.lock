@@ -7272,6 +7272,7 @@ dependencies = [
  "resvg 0.42.0",
  "rfd",
  "serde_json",
+ "tempfile",
  "tokio",
  "toml",
  "tray-icon",
@@ -7343,8 +7344,8 @@ dependencies = [
  "steam-protobuf-rs",
  "steam-vent",
  "steam-vent-proto-steam",
+ "tempfile",
  "tokio",
- "tokio-util",
  "we-core",
  "zip",
 ]

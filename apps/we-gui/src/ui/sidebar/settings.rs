@@ -5,7 +5,7 @@ use crate::{
         i18n::{Language, Localized, Text},
         runtime_status::RuntimeStatus,
         settings::{ScaleModeOption, UiSettings},
-        workshop::WorkshopMessage,
+        workshop::{WorkshopMessage, WorkshopState},
     },
     services::runtime::{DoctorEntry, DoctorSeverity},
     ui::theme::scrollbar,
@@ -31,8 +31,7 @@ pub fn build_settings_overlay<'a>(
     gui_autostart_enabled: bool,
     gui_autostart_pending: bool,
     gui_autostart_error: Option<&'a str>,
-    steam_auth_state: &'a AuthState,
-    assets_sync_running: bool,
+    workshop: &'a WorkshopState,
 ) -> Element<'a, Message> {
     let assets_path_display = format_path_for_display(&ui_settings.assets_path, 64);
     let workshop_path_display = format_path_for_display(&ui_settings.workshop_path, 64);
@@ -144,9 +143,11 @@ pub fn build_settings_overlay<'a>(
         .spacing(10),
         text(workshop_path_display).size(12),
         section_title(language.text(Text::SteamAccountSection)),
-        {
+        if workshop.backend_mode == we_workshop::protocol::BackendMode::SteamClient {
+            row![text(language.text(Text::SteamClientManaged)).size(13)].wrap()
+        } else {
             let mut steam_row = row![].spacing(10).align_y(iced::alignment::Vertical::Center);
-            match steam_auth_state {
+            match &workshop.auth_state {
                 AuthState::LoggedIn { account_name, .. } => {
                     steam_row = steam_row.push(
                         text(format!("Steam: {account_name}"))
@@ -169,7 +170,7 @@ pub fn build_settings_overlay<'a>(
                     );
                 }
             }
-            if assets_sync_running {
+            if workshop.assets_sync.running {
                 steam_row = steam_row.push(
                     button(text(language.text(Text::SteamAuthCancel)).size(12))
                         .on_press(Message::Workshop(WorkshopMessage::CancelAssetsSync))

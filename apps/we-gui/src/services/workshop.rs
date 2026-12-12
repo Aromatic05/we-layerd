@@ -154,8 +154,8 @@ pub async fn auth_logout() -> Result<AuthState, String> {
     }
 }
 
-pub async fn sync_assets(target_dir: Option<String>) -> Result<AssetsSyncState, String> {
-    match send_request(WorkshopRequest::SyncAssets { target_dir }).await? {
+pub async fn sync_assets() -> Result<AssetsSyncState, String> {
+    match send_request(WorkshopRequest::SyncAssets).await? {
         WorkshopResponse::AssetsSyncStatus(state) => Ok(state),
         WorkshopResponse::Error { code, message } => {
             if code == "auth_required" {
@@ -173,22 +173,6 @@ pub async fn cancel_assets_sync() -> Result<AssetsSyncState, String> {
         WorkshopResponse::AssetsSyncStatus(state) => Ok(state),
         WorkshopResponse::Error { message, .. } => Err(message),
         other => Err(format!("unexpected cancel assets sync response: {other:?}")),
-    }
-}
-
-pub async fn cancel_download(id: u64) -> Result<ItemStateSnapshot, String> {
-    match send_request(WorkshopRequest::CancelDownload { id }).await? {
-        WorkshopResponse::ActionOk {
-            id,
-            state,
-            install_folder,
-        } => Ok(ItemStateSnapshot {
-            id,
-            state,
-            install_folder,
-        }),
-        WorkshopResponse::Error { message, .. } => Err(message),
-        other => Err(format!("unexpected cancel download response: {other:?}")),
     }
 }
 
@@ -219,8 +203,16 @@ pub fn render_qr_handle(data: &str) -> Option<image::Handle> {
     }
     Some(image::Handle::from_rgba(img_size as u32, img_size as u32, rgba))
 }
-pub async fn subscribe(id: u64) -> Result<ItemStateSnapshot, String> {
-    match send_request(WorkshopRequest::Subscribe { id }).await? {
+
+pub async fn item_action(id: u64, action: crate::domain::workshop::ItemAction) -> Result<ItemStateSnapshot, String> {
+    use crate::domain::workshop::ItemAction;
+    let request = match action {
+        ItemAction::Subscribe => WorkshopRequest::Subscribe { id },
+        ItemAction::Unsubscribe => WorkshopRequest::Unsubscribe { id },
+        ItemAction::Download => WorkshopRequest::Download { id, high_priority: true },
+        ItemAction::Cancel => WorkshopRequest::CancelDownload { id },
+    };
+    match send_request(request).await? {
         WorkshopResponse::ActionOk {
             id,
             state,
@@ -229,6 +221,7 @@ pub async fn subscribe(id: u64) -> Result<ItemStateSnapshot, String> {
             id,
             state,
             install_folder,
+            error: None,
         }),
         WorkshopResponse::Error { code, message } => {
             if code == "auth_required" {
@@ -237,23 +230,7 @@ pub async fn subscribe(id: u64) -> Result<ItemStateSnapshot, String> {
                 Err(message)
             }
         }
-        other => Err(format!("unexpected subscribe response: {other:?}")),
-    }
-}
-
-pub async fn unsubscribe(id: u64) -> Result<ItemStateSnapshot, String> {
-    match send_request(WorkshopRequest::Unsubscribe { id }).await? {
-        WorkshopResponse::ActionOk {
-            id,
-            state,
-            install_folder,
-        } => Ok(ItemStateSnapshot {
-            id,
-            state,
-            install_folder,
-        }),
-        WorkshopResponse::Error { message, .. } => Err(message),
-        other => Err(format!("unexpected unsubscribe response: {other:?}")),
+        other => Err(format!("unexpected {action:?} response: {other:?}")),
     }
 }
 

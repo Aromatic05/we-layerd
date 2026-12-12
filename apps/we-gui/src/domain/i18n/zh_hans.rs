@@ -271,6 +271,8 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::WorkshopLoading => "正在加载 Steam 创意工坊…",
         Text::WorkshopEmpty => "没有匹配的创意工坊壁纸。",
         Text::WorkshopCancelDownload => "取消",
+        Text::WorkshopDownload => "下载",
+        Text::SteamClientManaged => "由 Steam 客户端管理",
         Text::SteamSignIn => "登录 Steam",
         Text::SteamSignOut => "退出登录",
         Text::SteamAuthTitle => "登录 Steam 账号",

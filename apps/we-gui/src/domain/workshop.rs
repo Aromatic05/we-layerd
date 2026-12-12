@@ -13,10 +13,18 @@ use we_workshop::{
     },
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItemAction {
+    Subscribe,
+    Unsubscribe,
+    Download,
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingSteamAction {
     SyncAssets,
-    SubscribeItem(u64),
+    Item(u64, ItemAction),
     VoteItem { id: u64, vote_up: bool },
 }
 
@@ -41,11 +49,10 @@ pub(crate) enum WorkshopMessage {
         id: u64,
         result: Result<image::Handle, String>,
     },
-    SubscribePressed(u64),
-    UnsubscribePressed(u64),
+    ItemPressed(u64, ItemAction),
     ActionCompleted {
         id: u64,
-        subscribed: bool,
+        action: ItemAction,
         result: Result<ItemStateSnapshot, String>,
     },
     VotePressed {
@@ -54,6 +61,7 @@ pub(crate) enum WorkshopMessage {
     },
     VoteCompleted {
         id: u64,
+        vote_up: bool,
         result: Result<ItemVote, String>,
     },
     PollDownloads,
@@ -64,7 +72,6 @@ pub(crate) enum WorkshopMessage {
     },
     ApplyDownloaded(u64),
     OpenInSteam(u64),
-    CancelDownloadPressed(u64),
     RefreshStatus,
     StatusLoaded(Result<HelperStatus, String>),
     OpenAuthModal,

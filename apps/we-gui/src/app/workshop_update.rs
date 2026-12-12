@@ -1,13 +1,13 @@
 use iced::Task;
 use std::path::PathBuf;
-use we_workshop::protocol::{AuthState, ItemStateSnapshot, WorkshopPage};
+use we_workshop::protocol::{AuthState, BackendMode, ItemStateSnapshot, WorkshopPage};
 
 use crate::{
     domain::{
         i18n::Text,
         runtime_status::NoticeLevel,
         ui_state::MainView,
-        workshop::{PendingSteamAction, WorkshopMessage},
+        workshop::{ItemAction, PendingSteamAction, WorkshopMessage},
     },
     services::workshop as workshop_service,
 };
@@ -125,60 +125,53 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             }
             Task::none()
         }
-        WorkshopMessage::SubscribePressed(id) => {
+        WorkshopMessage::ItemPressed(id, action) => {
             if !app.workshop.pending_actions.insert(id) {
                 return Task::none();
             }
-            Task::perform(workshop_service::subscribe(id), move |result| {
+            Task::perform(workshop_service::item_action(id, action), move |result| {
                 Message::Workshop(WorkshopMessage::ActionCompleted {
                     id,
-                    subscribed: true,
-                    result,
-                })
-            })
-        }
-        WorkshopMessage::UnsubscribePressed(id) => {
-            if !app.workshop.pending_actions.insert(id) {
-                return Task::none();
-            }
-            Task::perform(workshop_service::unsubscribe(id), move |result| {
-                Message::Workshop(WorkshopMessage::ActionCompleted {
-                    id,
-                    subscribed: false,
+                    action,
                     result,
                 })
             })
         }
         WorkshopMessage::ActionCompleted {
             id,
-            subscribed,
+            action,
             result,
         } => {
             app.workshop.pending_actions.remove(&id);
             match result {
                 Ok(snap) => {
                     apply_snapshot_to_state(app, &snap);
-                    if subscribed {
+                    if snap.state.subscribed {
                         app.workshop.cache.subscribed_ids.insert(id);
-                        if snap.state.installed && !snap.state.is_busy() {
-                            app.workshop.active_downloads.remove(&id);
-                            app.workshop.persist_cache();
-                            return scan_single_wallpaper(app, id, snap.install_folder);
-                        }
-                        app.workshop.active_downloads.insert(id);
                     } else {
                         app.workshop.cache.subscribed_ids.remove(&id);
-                        app.workshop.active_downloads.remove(&id);
                     }
                     app.workshop.persist_cache();
+                    if snap.state.is_busy() {
+                        app.workshop.active_downloads.insert(id);
+                    } else {
+                        app.workshop.active_downloads.remove(&id);
+                        if matches!(action, ItemAction::Subscribe | ItemAction::Download) {
+                            if snap.state.installed {
+                                return scan_single_wallpaper(app, id, snap.install_folder);
+                            }
+                            if app.workshop.backend_mode == BackendMode::SteamClient {
+                                app.workshop.active_downloads.insert(id);
+                            } else if action == ItemAction::Subscribe {
+                                return update(app, WorkshopMessage::ItemPressed(id, ItemAction::Download));
+                            }
+                        }
+                    }
                     Task::none()
                 }
                 Err(err) => {
                     if err.starts_with("auth_required:") {
-                        if subscribed {
-                            app.workshop.pending_after_auth =
-                                Some(PendingSteamAction::SubscribeItem(id));
-                        }
+                        app.workshop.pending_after_auth = Some(PendingSteamAction::Item(id, action));
                         return open_auth_modal(app);
                     }
                     app.set_notice(NoticeLevel::Error, err);
@@ -191,10 +184,10 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                 return Task::none();
             }
             Task::perform(workshop_service::set_vote(id, vote_up), move |result| {
-                Message::Workshop(WorkshopMessage::VoteCompleted { id, result })
+                Message::Workshop(WorkshopMessage::VoteCompleted { id, vote_up, result })
             })
         }
-        WorkshopMessage::VoteCompleted { id, result } => {
+        WorkshopMessage::VoteCompleted { id, vote_up, result } => {
             app.workshop.pending_actions.remove(&id);
             match result {
                 Ok(vote) => {
@@ -209,7 +202,7 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                 Err(err) => {
                     if err.starts_with("auth_required:") {
                         app.workshop.pending_after_auth =
-                            Some(PendingSteamAction::VoteItem { id, vote_up: true });
+                            Some(PendingSteamAction::VoteItem { id, vote_up });
                         return open_auth_modal(app);
                     }
                     app.set_notice(NoticeLevel::Error, err);
@@ -227,21 +220,44 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             })
         }
         WorkshopMessage::StatesPolled(result) => {
-            let Ok(states) = result else {
-                return Task::none();
+            let states = match result {
+                Ok(states) => states,
+                Err(err) => {
+                    let active = std::mem::take(&mut app.workshop.active_downloads);
+                    for item in app.workshop.cache.items.values_mut().chain(
+                        app.workshop.page_data.iter_mut().flat_map(|page| &mut page.items),
+                    ) {
+                        if active.contains(&item.id) {
+                            item.state.downloading = false;
+                            item.state.download_pending = false;
+                        }
+                    }
+                    app.workshop.persist_cache();
+                    app.set_notice(NoticeLevel::Error, err);
+                    return Task::none();
+                }
             };
             let mut finished = Vec::new();
             for snap in &states {
+                if !app.workshop.active_downloads.contains(&snap.id) {
+                    continue;
+                }
                 apply_snapshot_to_state(app, snap);
-                if snap.state.installed && !snap.state.is_busy() {
+                if let Some(err) = &snap.error {
+                    app.workshop.active_downloads.remove(&snap.id);
+                    app.set_notice(NoticeLevel::Error, format!("{}: {err}", snap.id));
+                } else if snap.state.installed && !snap.state.is_busy() {
                     app.workshop.active_downloads.remove(&snap.id);
                     finished.push((snap.id, snap.install_folder.clone()));
-                } else if !snap.state.subscribed && !snap.state.is_busy() {
+                } else if !snap.state.is_busy() && (!snap.state.subscribed || app.workshop.backend_mode == BackendMode::Standalone) {
                     app.workshop.active_downloads.remove(&snap.id);
                 }
             }
-            if app.main_view != MainView::Workshop && app.workshop.active_downloads.is_empty() {
-                workshop_service::disconnect();
+            if states.iter().any(|snap| !snap.state.is_busy()) {
+                app.workshop.persist_cache();
+            }
+            if app.main_view != MainView::Workshop {
+                maybe_disconnect_helper(app);
             }
             let tasks: Vec<Task<Message>> = finished
                 .into_iter()
@@ -291,34 +307,33 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             workshop_service::open_in_steam(id);
             Task::none()
         }
-        WorkshopMessage::CancelDownloadPressed(id) => {
-            app.workshop.active_downloads.remove(&id);
-            Task::perform(workshop_service::cancel_download(id), move |result| {
-                Message::Workshop(WorkshopMessage::ActionCompleted {
-                    id,
-                    subscribed: false,
-                    result,
-                })
-            })
-        }
         WorkshopMessage::RefreshStatus => {
             Task::perform(workshop_service::status(), |result| {
                 Message::Workshop(WorkshopMessage::StatusLoaded(result))
             })
         }
         WorkshopMessage::StatusLoaded(result) => {
-            let Ok(status) = result else {
-                return Task::none();
+            let status = match result {
+                Ok(status) => status,
+                Err(err) => {
+                    if app.workshop.assets_sync.running {
+                        app.workshop.assets_sync.running = false;
+                        app.set_notice(NoticeLevel::Error, err);
+                    }
+                    return Task::none();
+                }
             };
             let was_syncing = app.workshop.assets_sync.running;
             app.workshop.steam_connected = status.steam_connected;
             app.workshop.backend_mode = status.backend_mode;
-            app.workshop.auth_state = status.auth_state;
+            if !app.workshop.auth_modal_open {
+                app.workshop.auth_state = status.auth_state;
+            }
             app.workshop.assets_sync = status.assets_sync;
             if was_syncing && !app.workshop.assets_sync.running {
                 if let Some(err) = &app.workshop.assets_sync.error {
                     app.set_notice(NoticeLevel::Error, err.clone());
-                } else if status.assets_ready {
+                } else if status.assets_ready && app.workshop.assets_sync.stage == "Completed" {
                     app.set_notice(
                         NoticeLevel::Info,
                         app.language.text(Text::AssetsSyncComplete),
@@ -447,8 +462,8 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                                 PendingSteamAction::SyncAssets => {
                                     Task::done(Message::Workshop(WorkshopMessage::StartAssetsSync))
                                 }
-                                PendingSteamAction::SubscribeItem(id) => Task::done(
-                                    Message::Workshop(WorkshopMessage::SubscribePressed(id)),
+                                PendingSteamAction::Item(id, action) => Task::done(
+                                    Message::Workshop(WorkshopMessage::ItemPressed(id, action)),
                                 ),
                                 PendingSteamAction::VoteItem { id, vote_up } => Task::done(
                                     Message::Workshop(WorkshopMessage::VotePressed { id, vote_up }),
@@ -458,7 +473,11 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                     }
                 }
                 Err(err) => {
-                    app.workshop.auth_error = Some(err);
+                    if app.workshop.auth_modal_open {
+                        app.workshop.auth_error = Some(err);
+                    } else {
+                        app.set_notice(NoticeLevel::Error, err);
+                    }
                 }
             }
             Task::none()
@@ -470,9 +489,9 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             })
         }
         WorkshopMessage::StartAssetsSync => {
-            if !matches!(app.workshop.auth_state, AuthState::LoggedIn { .. }) {
-                app.workshop.pending_after_auth = Some(PendingSteamAction::SyncAssets);
-                return open_auth_modal(app);
+            if app.workshop.backend_mode == BackendMode::SteamClient {
+                app.set_notice(NoticeLevel::Info, app.language.text(Text::SteamClientManaged));
+                return Task::none();
             }
             if matches!(
                 app.workshop.auth_state,
@@ -487,7 +506,7 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
                 );
                 return Task::none();
             }
-            Task::perform(workshop_service::sync_assets(None), |result| {
+            Task::perform(workshop_service::sync_assets(), |result| {
                 Message::Workshop(WorkshopMessage::AssetsSyncUpdated(result))
             })
         }
@@ -530,6 +549,7 @@ pub(crate) fn disconnect_helper_now() {
 
 fn maybe_disconnect_helper(app: &App) {
     if app.workshop.active_downloads.is_empty()
+        && app.workshop.pending_actions.is_empty()
         && !app.workshop.assets_sync.running
         && !app.workshop.auth_modal_open
     {
@@ -703,6 +723,55 @@ mod tests {
     }
 
     #[test]
+    fn failed_subscribed_download_stops_polling_and_can_be_retried() {
+        let mut app = make_test_app(Vec::new());
+        app.main_view = MainView::Workshop;
+        app.workshop.cache_path = None;
+        app.workshop.active_downloads.insert(555);
+        let mut item = sample_item(555);
+        item.state.downloading = true;
+        app.workshop.page_data = Some(WorkshopPage {
+            page: 1, total_matching: 1, cached: false, items: vec![item],
+        });
+        let _ = update(&mut app, WorkshopMessage::StatesPolled(Ok(vec![ItemStateSnapshot {
+            id: 555,
+            state: ItemDownloadState { subscribed: true, ..Default::default() },
+            install_folder: None,
+            error: Some("CDN timeout".into()),
+        }])));
+        let state = app.workshop.page_data.as_ref().unwrap().items[0].state;
+        assert!(state.subscribed);
+        assert!(!state.is_busy());
+        assert!(!app.workshop.active_downloads.contains(&555));
+        assert!(app.notice.as_ref().unwrap().message.contains("CDN timeout"));
+        let _ = update(&mut app, WorkshopMessage::ItemPressed(555, ItemAction::Download));
+        assert!(app.workshop.pending_actions.contains(&555));
+    }
+
+    #[test]
+    fn cancelled_download_stays_subscribed_even_after_late_poll() {
+        let mut app = make_test_app(Vec::new());
+        app.main_view = MainView::Workshop;
+        app.workshop.cache_path = None;
+        app.workshop.active_downloads.insert(42);
+        app.workshop.cache.items.insert(42, sample_item(42));
+        let mut snap = ItemStateSnapshot {
+            id: 42,
+            state: ItemDownloadState { subscribed: true, ..Default::default() },
+            install_folder: None,
+            error: None,
+        };
+        let _ = update(&mut app, WorkshopMessage::ActionCompleted {
+            id: 42, action: ItemAction::Cancel, result: Ok(snap.clone()),
+        });
+        snap.state.downloading = true;
+        let _ = update(&mut app, WorkshopMessage::StatesPolled(Ok(vec![snap])));
+        assert!(app.workshop.cache.subscribed_ids.contains(&42));
+        assert!(!app.workshop.cache.items[&42].state.is_busy());
+        assert!(!app.workshop.active_downloads.contains(&42));
+    }
+
+    #[test]
     fn polled_completed_download_clears_active_set_and_records_vote() {
         let mut app = make_test_app(Vec::new());
         app.workshop.cache_path = None;
@@ -724,6 +793,7 @@ mod tests {
                     ..Default::default()
                 },
                 install_folder: Some("/tmp/555".into()),
+                error: None,
             }])),
         );
         assert!(!app.workshop.active_downloads.contains(&555));
@@ -733,6 +803,7 @@ mod tests {
             &mut app,
             WorkshopMessage::VoteCompleted {
                 id: 555,
+                vote_up: true,
                 result: Ok(ItemVote::Up),
             },
         );

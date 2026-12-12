@@ -465,6 +465,8 @@ pub(crate) enum Text {
     WorkshopLoading,
     WorkshopEmpty,
     WorkshopCancelDownload,
+    WorkshopDownload,
+    SteamClientManaged,
     SteamSignIn,
     SteamSignOut,
     SteamAuthTitle,

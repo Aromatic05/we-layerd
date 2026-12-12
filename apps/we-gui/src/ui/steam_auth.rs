@@ -274,10 +274,14 @@ pub(crate) fn assets_onboarding_card(app: &App) -> Option<Element<'_, Message>> 
                 .size(12)
                 .color(colors().fg_dim),
             row![
-                button(text(auto_label).size(12))
-                    .on_press(Message::Workshop(WorkshopMessage::StartAssetsSync))
-                    .padding([7, 14])
-                    .style(primary_button_style),
+                if app.workshop.backend_mode == BackendMode::SteamClient {
+                    Element::from(text(language.text(Text::SteamClientManaged)).size(12))
+                } else {
+                    Element::from(button(text(auto_label).size(12))
+                        .on_press(Message::Workshop(WorkshopMessage::StartAssetsSync))
+                        .padding([7, 14])
+                        .style(primary_button_style))
+                },
                 button(text(language.text(Text::AssetsSetupBrowse)).size(12))
                     .on_press(Message::PickAssetsPath)
                     .padding([7, 14])
