@@ -6,7 +6,7 @@ use crate::{
     ui::{sidebar::properties, theme::scrollbar},
 };
 use iced::{
-    alignment::Horizontal,
+    alignment::{Horizontal, Vertical},
     widget::{
         button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input,
     },
@@ -173,10 +173,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
             column![text(&entry.title).size(24), text(entry.id.as_str()).size(12)]
                 .spacing(4)
                 .width(Fill),
-            button(text("×").size(16))
-                .on_press(DetailMessage::Close)
-                .padding([4, 10])
-                .style(outlined_button_style),
+            crate::ui::close_button(DetailMessage::Close),
         ]
         .align_y(iced::Alignment::Start)
         .spacing(8),
@@ -389,7 +386,7 @@ fn output_chips<'a>(
             let active = selected.contains(output);
             row.push(
                 container(
-                    button(text(output).size(13))
+                    button(crate::ui::pill_text(output, 13.0))
                         .on_press(DetailMessage::ToggleOutput(output_name))
                         .padding([8, 12])
                         .style(move |_theme, status| {
@@ -415,6 +412,8 @@ fn output_chips<'a>(
                 .id(format!("detail.output.{output}")),
             )
         })
+        .wrap()
+        .vertical_spacing(6)
         .into()
 }
 
@@ -439,7 +438,7 @@ fn tab_button<'a>(
     active: DetailTab,
 ) -> Element<'a, DetailMessage> {
     container(
-        button(text(label).size(14))
+        button(crate::ui::pill_text(label, 14.0))
             .on_press(DetailMessage::SelectTab(tab))
             .padding([9, 14])
             .style(move |_theme, status| {
@@ -474,16 +473,23 @@ fn icon_action<'a>(
     style: fn(&Theme, button::Status) -> button::Style,
 ) -> iced::widget::Button<'a, DetailMessage> {
     button(
-        row![
-            iced::widget::svg(iced::widget::svg::Handle::from_memory(icon)).width(22).height(22),
-            text(label).size(13),
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center),
+        container(
+            row![
+                iced::widget::svg(iced::widget::svg::Handle::from_memory(icon))
+                    .width(22)
+                    .height(22),
+                crate::ui::pill_text(label, 13.0),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
+        )
+        .height(Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center),
     )
     .on_press(message)
     .height(48)
-    .padding([8, 12])
+    .padding([0, 14])
     .style(style)
 }
 

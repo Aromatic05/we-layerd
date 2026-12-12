@@ -73,7 +73,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(4)
             .width(Fill),
-            button(text("×").size(20)).on_press(Message::ScenesPressed),
+            crate::ui::close_button(Message::ScenesPressed),
         ]
         .align_y(iced::Alignment::Center),
         row![save_button, discard_button].spacing(8),

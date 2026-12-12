@@ -265,10 +265,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(3)
             .width(Fill),
-            button(text("×").size(16))
-                .on_press(Message::PlaylistsPressed)
-                .padding([4, 10])
-                .style(super::detail::outlined_button_style),
+            crate::ui::close_button(Message::PlaylistsPressed),
         ]
         .align_y(iced::Alignment::Center),
         create,

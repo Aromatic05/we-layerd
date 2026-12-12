@@ -42,8 +42,7 @@ pub(crate) fn modal(app: &App) -> Option<Element<'_, Message>> {
     };
     let header = row![
         text(lang.text(title)).size(18).width(Fill),
-        button(text("×").size(16)).on_press(Message::Workshop(close))
-            .padding([4, 10]).style(outlined_button_style),
+        crate::ui::close_button(Message::Workshop(close)),
     ].align_y(Vertical::Center);
     let card = container(column![header, scrollable(body).height(Length::Shrink)].spacing(12))
         .width(width).padding(18)

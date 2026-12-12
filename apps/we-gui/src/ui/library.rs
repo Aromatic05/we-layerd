@@ -159,19 +159,20 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
         downloads.push_str(" !");
     }
     let tabs = row![
-        button(text(language.text(Text::WorkshopBackToLibrary)).size(16))
+        button(crate::ui::pill_text(language.text(Text::WorkshopBackToLibrary), 16.0))
             .on_press_maybe(workshop_active.then_some(Message::Workshop(WorkshopMessage::Close)))
-            .padding([6, 12])
+            .padding([7, 14])
             .style(move |theme, status| top_bar_nav_style(theme, status, !workshop_active)),
         container(
-            button(text(language.text(Text::Workshop)).size(16))
+            button(crate::ui::pill_text(language.text(Text::Workshop), 16.0))
                 .on_press_maybe((!workshop_active).then_some(Message::Workshop(WorkshopMessage::Open)))
-                .padding([6, 12])
+                .padding([7, 14])
                 .style(move |theme, status| top_bar_nav_style(theme, status, workshop_active)),
         )
         .id("library.workshop"),
-        button(text(format!("↓  {downloads}")).size(14))
+        button(crate::ui::pill_text(format!("↓  {downloads}"), 14.0))
             .on_press(Message::Workshop(WorkshopMessage::ShowDownloads))
+            .padding([7, 12])
             .style(top_bar_button_style),
     ].spacing(6).align_y(Vertical::Center);
     let context: Element<'_, Message> = if workshop_active {
@@ -181,32 +182,37 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
     };
     let tools = row![
         container(
-            button(text(format!("↻  {}", language.text(Text::RefreshLibrary))).size(16))
+            button(crate::ui::pill_text(format!("↻  {}", language.text(Text::RefreshLibrary)), 16.0))
                 .on_press(refresh_msg)
+                .padding([6, 10])
                 .style(|theme, status| top_bar_nav_style(theme, status, false)),
         )
         .id("library.refresh"),
         container(
-            button(text(format!("☷  {}", language.text(Text::Playlists))).size(16))
+            button(crate::ui::pill_text(format!("☷  {}", language.text(Text::Playlists)), 16.0))
                 .on_press(Message::PlaylistsPressed)
+                .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, playlists_active)),
         )
         .id("library.playlists"),
         container(
-            button(text(format!("▦  {}", language.text(Text::Profiles))).size(16))
+            button(crate::ui::pill_text(format!("▦  {}", language.text(Text::Profiles)), 16.0))
                 .on_press(Message::ProfilesPressed)
+                .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, profiles_active)),
         )
         .id("library.profiles"),
         container(
-            button(text(format!("◷  {}", language.text(Text::SmartScenes))).size(16))
+            button(crate::ui::pill_text(format!("◷  {}", language.text(Text::SmartScenes)), 16.0))
                 .on_press(Message::ScenesPressed)
+                .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, scenes_active)),
         )
         .id("library.scenes"),
         container(
-            button(text(format!("⚙  {}", language.text(Text::OpenSettings))).size(16))
+            button(crate::ui::pill_text(format!("⚙  {}", language.text(Text::OpenSettings)), 16.0))
                 .on_press(Message::SettingsPressed)
+                .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, settings_active)),
         )
         .id("library.settings"),
@@ -322,8 +328,10 @@ fn make_wallpaper_card<'a>(
             .into()
     };
 
-    let chip = container(text(wallpaper_type_name(entry.ty, language)).size(12))
-        .padding([3, 8])
+    let chip = container(crate::ui::pill_text(wallpaper_type_name(entry.ty, language), 12.0))
+        .padding([4, 8])
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(Vertical::Center)
         .style(|_theme: &Theme| container::Style {
             text_color: Some(Color::WHITE),
             background: Some(Background::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 })),
@@ -333,11 +341,14 @@ fn make_wallpaper_card<'a>(
     let title = container(
         text(truncate_title(&entry.title, 26))
             .size(13)
+            .line_height(1.1)
             .color(Color::WHITE)
-            .wrapping(text::Wrapping::None),
+            .wrapping(text::Wrapping::None)
+            .align_y(Vertical::Center),
     )
         .width(Fill)
-        .padding([3, 8])
+        .padding([4, 8])
+        .align_y(Vertical::Center)
         .style(|_theme: &Theme| container::Style {
             background: Some(Background::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 })),
             border: Border { radius: 10.0.into(), ..Default::default() },
@@ -358,8 +369,10 @@ fn make_wallpaper_card<'a>(
         };
         let badge_bg = if is_playing { colors().accent_bg } else { colors().warning };
         let badge = container(
-            container(text(badge_text).size(11).color(colors().on_accent))
-                .padding([3, 8])
+            container(crate::ui::pill_text(badge_text, 11.0).color(colors().on_accent))
+                .padding([4, 8])
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(Vertical::Center)
                 .style(move |_theme: &Theme| container::Style {
                     background: Some(Background::Color(badge_bg)),
                     border: Border { radius: 10.0.into(), ..Default::default() },
@@ -470,7 +483,10 @@ fn filter_chip<'a>(
     value: Option<WallpaperType>,
 ) -> Element<'a, Message> {
     container(
-        button(text(if selected { format!("✓ {label}") } else { label.to_string() }).size(14))
+        button(crate::ui::pill_text(
+            if selected { format!("✓ {label}") } else { label.to_string() },
+            14.0,
+        ))
             .on_press(Message::TypeFilterSelected(value))
             .padding([8, 14])
             .style(move |_theme, status| {

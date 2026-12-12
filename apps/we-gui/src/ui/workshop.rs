@@ -559,7 +559,7 @@ fn age_chips(active: WorkshopAgeFilter, language: Language) -> Row<'static, Mess
 }
 
 fn chip_btn(label: &'static str, active: bool, msg: Message) -> Element<'static, Message> {
-    button(text(label).size(12))
+    button(crate::ui::pill_text(label, 12.0))
         .on_press(msg)
         .padding([6, 12])
         .style(move |theme, status| chip_button_style(theme, status, active))

@@ -1,7 +1,7 @@
 use crate::ui::theme::colors;
 use iced::{
     alignment::Vertical,
-    widget::{button, column, container, pane_grid, row, stack, text},
+    widget::{column, container, pane_grid, row, stack, text},
     window, Background, Border, Element, Fill,
 };
 
@@ -94,10 +94,7 @@ fn notice_banner<'a>(
         .align_y(Vertical::Center);
     if dismissible {
         bar = bar.push(
-            button(text("×").size(15))
-                .on_press(Message::DismissNotice)
-                .padding([2, 8])
-                .style(detail::outlined_button_style),
+            crate::ui::close_button_sized(Message::DismissNotice, 26.0, 15.0),
         );
     }
     container(bar)

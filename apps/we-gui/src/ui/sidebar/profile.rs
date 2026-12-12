@@ -24,10 +24,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             ]
             .spacing(3)
             .width(Fill),
-            button(text("×").size(16))
-                .on_press(Message::ProfilesPressed)
-                .padding([4, 10])
-                .style(detail::outlined_button_style),
+            crate::ui::close_button(Message::ProfilesPressed),
         ]
         .align_y(iced::Alignment::Center),
         row![
