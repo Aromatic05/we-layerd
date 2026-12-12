@@ -14,7 +14,7 @@ usage() {
 Usage: package/macos/build.sh [--release|--debug] [--dmg] [--skip-build]
 
 Builds a self-contained, zero-external-dependency macOS .app bundle
-(Contents/MacOS/{we-gui,we-layerd} + Contents/Frameworks/{renderer,Vulkan,MoltenVK,DXC,lz4}
+(Contents/MacOS/{we-gui,we-layerd,we-workshop-helper} + Contents/Frameworks/{renderer,Vulkan,MoltenVK,DXC,lz4}
 + Contents/Resources/vulkan/icd.d/MoltenVK_icd.json).
 EOF
 }
@@ -47,16 +47,16 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
         exit 1
     fi
 
-    echo "==> Building we-layerd and we-gui (${PROFILE})..."
+    echo "==> Building we-layerd, we-gui, and we-workshop-helper (${PROFILE})..."
     if [[ "${PROFILE}" == "release" ]]; then
-        cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p we-layerd -p we-gui
+        cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p we-layerd -p we-gui -p we-workshop
     else
-        cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p we-layerd -p we-gui
+        cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p we-layerd -p we-gui -p we-workshop
     fi
 fi
 
 BIN_DIR="${ROOT_DIR}/target/${PROFILE}"
-for f in "${BIN_DIR}/we-gui" "${BIN_DIR}/we-layerd" "${RENDERER_DYLIB}"; do
+for f in "${BIN_DIR}/we-gui" "${BIN_DIR}/we-layerd" "${BIN_DIR}/we-workshop-helper" "${RENDERER_DYLIB}"; do
     if [[ ! -f "${f}" ]]; then
         echo "ERROR: Required build artifact missing: ${f}" >&2
         exit 1
@@ -101,7 +101,8 @@ mkdir -p \
 
 cp "${BIN_DIR}/we-gui" "${APP_DIR}/Contents/MacOS/we-gui"
 cp "${BIN_DIR}/we-layerd" "${APP_DIR}/Contents/MacOS/we-layerd"
-chmod 755 "${APP_DIR}/Contents/MacOS/we-gui" "${APP_DIR}/Contents/MacOS/we-layerd"
+cp "${BIN_DIR}/we-workshop-helper" "${APP_DIR}/Contents/MacOS/we-workshop-helper"
+chmod 755 "${APP_DIR}/Contents/MacOS/we-gui" "${APP_DIR}/Contents/MacOS/we-layerd" "${APP_DIR}/Contents/MacOS/we-workshop-helper"
 
 copy_thin_dylib() {
     local src="$1"
@@ -182,6 +183,7 @@ for dylib in "${APP_DIR}/Contents/Frameworks/"*.dylib; do
     codesign --force --sign - "${dylib}"
 done
 codesign --force --sign - "${APP_DIR}/Contents/MacOS/we-layerd"
+codesign --force --sign - "${APP_DIR}/Contents/MacOS/we-workshop-helper"
 codesign --force --sign - "${APP_DIR}/Contents/MacOS/we-gui"
 codesign --force --sign - "${APP_DIR}"
 
