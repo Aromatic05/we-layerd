@@ -8,10 +8,25 @@ use we_core::wallpaper::WallpaperEntry;
 use we_workshop::{
     cache::WorkshopCache,
     protocol::{
-        ItemStateSnapshot, ItemVote, WorkshopAgeFilter, WorkshopPage, WorkshopQuery, WorkshopSort,
-        WorkshopTypeFilter,
+        AssetsSyncState, AuthState, BackendMode, HelperStatus, ItemStateSnapshot, ItemVote,
+        WorkshopAgeFilter, WorkshopPage, WorkshopQuery, WorkshopSort, WorkshopTypeFilter,
     },
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItemAction {
+    Subscribe,
+    Unsubscribe,
+    Download,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingSteamAction {
+    SyncAssets,
+    Item(u64, ItemAction),
+    VoteItem { id: u64, vote_up: bool },
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum WorkshopMessage {
@@ -34,11 +49,10 @@ pub(crate) enum WorkshopMessage {
         id: u64,
         result: Result<image::Handle, String>,
     },
-    SubscribePressed(u64),
-    UnsubscribePressed(u64),
+    ItemPressed(u64, ItemAction),
     ActionCompleted {
         id: u64,
-        subscribed: bool,
+        action: ItemAction,
         result: Result<ItemStateSnapshot, String>,
     },
     VotePressed {
@@ -47,6 +61,7 @@ pub(crate) enum WorkshopMessage {
     },
     VoteCompleted {
         id: u64,
+        vote_up: bool,
         result: Result<ItemVote, String>,
     },
     PollDownloads,
@@ -57,6 +72,23 @@ pub(crate) enum WorkshopMessage {
     },
     ApplyDownloaded(u64),
     OpenInSteam(u64),
+    RefreshStatus,
+    StatusLoaded(Result<HelperStatus, String>),
+    OpenAuthModal,
+    CloseAuthModal,
+    ToggleAuthMode,
+    RefreshQr,
+    AuthUsernameChanged(String),
+    AuthPasswordChanged(String),
+    AuthGuardCodeChanged(String),
+    SubmitCredentials,
+    SubmitGuardCode,
+    PollAuth,
+    AuthUpdated(Result<AuthState, String>),
+    LogoutPressed,
+    StartAssetsSync,
+    CancelAssetsSync,
+    AssetsSyncUpdated(Result<AssetsSyncState, String>),
 }
 
 pub(crate) struct WorkshopState {
@@ -73,6 +105,19 @@ pub(crate) struct WorkshopState {
     pub preview_failed: HashSet<u64>,
     pub pending_actions: HashSet<u64>,
     pub active_downloads: HashSet<u64>,
+    pub backend_mode: BackendMode,
+    pub auth_state: AuthState,
+    pub auth_modal_open: bool,
+    pub auth_use_credentials: bool,
+    pub auth_username: String,
+    pub auth_password: String,
+    pub auth_guard_code: String,
+    pub auth_error: Option<String>,
+    pub auth_busy: bool,
+    pub qr_url: Option<String>,
+    pub qr_handle: Option<image::Handle>,
+    pub pending_after_auth: Option<PendingSteamAction>,
+    pub assets_sync: AssetsSyncState,
 }
 
 impl Default for WorkshopState {
@@ -93,6 +138,19 @@ impl Default for WorkshopState {
             preview_failed: HashSet::new(),
             pending_actions: HashSet::new(),
             active_downloads: HashSet::new(),
+            backend_mode: BackendMode::Standalone,
+            auth_state: AuthState::LoggedOut,
+            auth_modal_open: false,
+            auth_use_credentials: false,
+            auth_username: String::new(),
+            auth_password: String::new(),
+            auth_guard_code: String::new(),
+            auth_error: None,
+            auth_busy: false,
+            qr_url: None,
+            qr_handle: None,
+            pending_after_auth: None,
+            assets_sync: AssetsSyncState::default(),
         }
     }
 }

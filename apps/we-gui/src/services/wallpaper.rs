@@ -22,13 +22,24 @@ const GIF_PREVIEW_MAX_DECODED_FRAMES: usize = 600;
 const GIF_PREVIEW_MAX_DECODED_SOURCE_PIXELS: u64 = 512 * 1024 * 1024;
 
 pub async fn scan(workshop_path: String) -> Result<Vec<WallpaperEntry>, String> {
-    let root = if workshop_path.trim().is_empty() {
-        steam::discover_workshop_wallpaper_root()
-            .ok_or_else(|| "cannot find Steam workshop path for app 431960".to_string())?
-    } else {
-        PathBuf::from(workshop_path)
-    };
-    wallpaper::scan_workshop_wallpapers(&root).map_err(|error| error.to_string())
+    let mut roots = steam::discover_all_workshop_wallpaper_roots();
+    let configured = PathBuf::from(workshop_path.trim());
+    if !configured.as_os_str().is_empty() && !roots.contains(&configured) {
+        let managed = steam::managed_workshop_root();
+        roots.retain(|root| Some(root) == managed.as_ref());
+        roots.push(configured);
+    }
+    scan_roots(&roots)
+}
+
+fn scan_roots(roots: &[PathBuf]) -> Result<Vec<WallpaperEntry>, String> {
+    let mut entries = std::collections::BTreeMap::new();
+    for root in roots {
+        for entry in wallpaper::scan_workshop_wallpapers(root).map_err(|err| err.to_string())? {
+            entries.entry(entry.id.clone()).or_insert(entry);
+        }
+    }
+    Ok(entries.into_values().collect())
 }
 
 pub async fn decode_gif(path: PathBuf) -> Result<Vec<GifFrame>, String> {
@@ -175,6 +186,21 @@ mod tests {
     use iced::widget::image;
 
     use super::{max_gif_decode_frames, BoundedGifFrames, GifFrame};
+
+    #[test]
+    fn managed_downloads_do_not_hide_steam_wallpapers_or_duplicate_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let managed = temp.path().join("managed");
+        let steam = temp.path().join("steam");
+        for dir in [managed.join("1"), steam.join("1"), steam.join("2")] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("project.json"), r#"{"type":"scene","file":"scene.json"}"#).unwrap();
+        }
+        let entries = super::scan_roots(&[managed.clone(), steam.clone()]).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].project_json, managed.join("1/project.json"));
+        assert_eq!(entries[1].project_json, steam.join("2/project.json"));
+    }
 
     fn retain_frames_with_budget(
         frames: Vec<GifFrame>,

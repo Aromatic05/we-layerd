@@ -8,7 +8,7 @@ use iced::{
     Background, Border, ContentFit, Element, Fill, Length, Theme,
 };
 use we_workshop::protocol::{
-    ItemVote, WorkshopAgeFilter, WorkshopItem, WorkshopSort, WorkshopTypeFilter,
+    BackendMode, ItemVote, WorkshopAgeFilter, WorkshopItem, WorkshopSort, WorkshopTypeFilter, PAGE_SIZE,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     domain::{
         i18n::{Language, Text},
         ui_state::MainView,
-        workshop::WorkshopMessage,
+        workshop::{ItemAction, WorkshopMessage},
     },
     ui::{
         library::{library_style, search_style, top_bar_buttons},
@@ -98,6 +98,16 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .wrap()
     .vertical_spacing(8);
 
+    let filter_bar: Element<'_, Message> =
+        if let Some(account_pill) = crate::ui::steam_auth::steam_account_pill(app) {
+            row![container(filter_bar).width(Fill), account_pill]
+                .spacing(12)
+                .align_y(Vertical::Center)
+                .into()
+        } else {
+            filter_bar.into()
+        };
+
     let local_ids: HashSet<&str> = app.entries.iter().map(|e| e.id.as_str()).collect();
     let body: Element<'_, Message> = if app.workshop.loading {
         container(
@@ -171,7 +181,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .padding(48)
             .into()
         } else {
-            let total_pages = ((total_matching as usize).saturating_add(49) / 50).max(1);
+            let total_pages = (total_matching as usize).div_ceil(PAGE_SIZE).max(1);
             let pager = row![
                 button(text(language.text(Text::WorkshopPrevPage)).size(13))
                     .on_press_maybe(
@@ -256,6 +266,7 @@ fn build_workshop_grid<'a>(
                     busy,
                     user_vote,
                     language,
+                    app.workshop.backend_mode,
                 ));
             }
             for _ in chunk.len()..cols {
@@ -299,6 +310,7 @@ fn build_owned_workshop_grid<'a>(
                     busy,
                     user_vote,
                     language,
+                    app.workshop.backend_mode,
                 ));
             }
             for _ in chunk.len()..cols {
@@ -320,6 +332,7 @@ fn workshop_card(
     busy: bool,
     user_vote: Option<ItemVote>,
     language: Language,
+    backend: BackendMode,
 ) -> Element<'static, Message> {
     let id = item.id;
     let thumb: Element<'static, Message> = if let Some(handle) = preview {
@@ -377,7 +390,7 @@ fn workshop_card(
         ))
     } else if item.state.download_pending {
         Some(language.text(Text::WorkshopPending).to_string())
-    } else if item.state.subscribed || is_local {
+    } else if item.state.subscribed {
         Some(language.text(Text::WorkshopSubscribed).to_string())
     } else {
         None
@@ -393,24 +406,24 @@ fn workshop_card(
         );
     }
 
-    if item.state.subscribed || is_local {
-        actions = actions.push(
-            button(text(language.text(Text::WorkshopUnsubscribe)).size(12))
-                .on_press_maybe(
-                    (!busy).then_some(Message::Workshop(WorkshopMessage::UnsubscribePressed(id))),
-                )
-                .padding([5, 10])
-                .style(outlined_button_style),
-        );
+    let action_button = |label, action| {
+        button(text(language.text(label)).size(12))
+            .on_press_maybe((!busy).then_some(Message::Workshop(WorkshopMessage::ItemPressed(id, action))))
+            .padding([5, 10])
+    };
+    if item.state.is_busy() && backend == BackendMode::Standalone {
+        actions = actions.push(action_button(Text::WorkshopCancelDownload, ItemAction::Cancel)
+            .style(outlined_button_style));
+    } else if item.state.subscribed {
+        if !is_local && !item.state.is_busy() {
+            actions = actions.push(action_button(Text::WorkshopDownload, ItemAction::Download)
+                .style(primary_chip_style));
+        }
+        actions = actions.push(action_button(Text::WorkshopUnsubscribe, ItemAction::Unsubscribe)
+            .style(outlined_button_style));
     } else {
-        actions = actions.push(
-            button(text(language.text(Text::WorkshopSubscribe)).size(12))
-                .on_press_maybe(
-                    (!busy).then_some(Message::Workshop(WorkshopMessage::SubscribePressed(id))),
-                )
-                .padding([5, 10])
-                .style(primary_chip_style),
-        );
+        actions = actions.push(action_button(Text::WorkshopSubscribe, ItemAction::Subscribe)
+            .style(primary_chip_style));
     }
 
     let up_active = user_vote == Some(ItemVote::Up);

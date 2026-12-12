@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use we_core::wallpaper::WallpaperType;
 
+pub const PAGE_SIZE: usize = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkshopSort {
@@ -152,11 +154,73 @@ pub struct WorkshopPage {
     pub items: Vec<WorkshopItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendMode {
+    #[default]
+    SteamClient,
+    Standalone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AuthState {
+    #[default]
+    LoggedOut,
+    PendingQr {
+        challenge_url: String,
+        #[serde(default)]
+        remote_interaction: bool,
+    },
+    NeedGuardCode {
+        prompt: String,
+        #[serde(default)]
+        is_email: bool,
+        #[serde(default)]
+        waiting_device_confirmation: bool,
+    },
+    LoggedIn {
+        account_name: String,
+        #[serde(default)]
+        owns_wallpaper_engine: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AssetsSyncState {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub files_completed: usize,
+    #[serde(default)]
+    pub files_total: usize,
+    #[serde(default)]
+    pub bytes_downloaded: u64,
+    #[serde(default)]
+    pub bytes_total: u64,
+    #[serde(default)]
+    pub install_dir: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HelperStatus {
     pub steam_connected: bool,
     pub library_path: Option<String>,
     pub subscribed_count: u32,
+    #[serde(default)]
+    pub backend_mode: BackendMode,
+    #[serde(default)]
+    pub auth_state: AuthState,
+    #[serde(default)]
+    pub assets_ready: bool,
+    #[serde(default)]
+    pub assets_path: Option<String>,
+    #[serde(default)]
+    pub assets_sync: AssetsSyncState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +255,25 @@ pub enum WorkshopRequest {
     GetVote {
         id: u64,
     },
+    AuthStartQr,
+    AuthPoll,
+    AuthStartCredentials {
+        username: String,
+        password: String,
+    },
+    AuthSubmitGuardCode {
+        code: String,
+    },
+    AuthCancel,
+    AuthLogout,
+    SyncAssets,
+    CancelAssetsSync,
+    CancelDownload {
+        id: u64,
+    },
+    DeleteLocal {
+        id: u64,
+    },
     Shutdown,
 }
 
@@ -219,6 +302,8 @@ pub enum WorkshopResponse {
         id: u64,
         vote: ItemVote,
     },
+    AuthStatus(AuthState),
+    AssetsSyncStatus(AssetsSyncState),
     ShutdownOk,
     Error {
         code: String,
@@ -231,6 +316,7 @@ pub struct ItemStateSnapshot {
     pub id: u64,
     pub state: ItemDownloadState,
     pub install_folder: Option<String>,
+    pub error: Option<String>,
 }
 
 #[cfg(test)]

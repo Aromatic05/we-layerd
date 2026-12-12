@@ -5,6 +5,7 @@ use crate::{
         i18n::{Language, Localized, Text},
         runtime_status::RuntimeStatus,
         settings::{ScaleModeOption, UiSettings},
+        workshop::{WorkshopMessage, WorkshopState},
     },
     services::runtime::{DoctorEntry, DoctorSeverity},
     ui::theme::scrollbar,
@@ -30,6 +31,7 @@ pub fn build_settings_overlay<'a>(
     gui_autostart_enabled: bool,
     gui_autostart_pending: bool,
     gui_autostart_error: Option<&'a str>,
+    workshop: &'a WorkshopState,
 ) -> Element<'a, Message> {
     let assets_path_display = format_path_for_display(&ui_settings.assets_path, 64);
     let workshop_path_display = format_path_for_display(&ui_settings.workshop_path, 64);
@@ -140,6 +142,51 @@ pub fn build_settings_overlay<'a>(
         ]
         .spacing(10),
         text(workshop_path_display).size(12),
+        section_title(language.text(Text::SteamAccountSection)),
+        if workshop.backend_mode == we_workshop::protocol::BackendMode::SteamClient {
+            row![text(language.text(Text::SteamClientManaged)).size(13)].wrap()
+        } else {
+            let mut steam_row = row![].spacing(10).align_y(iced::alignment::Vertical::Center);
+            match &workshop.auth_state {
+                AuthState::LoggedIn { account_name, .. } => {
+                    steam_row = steam_row.push(
+                        text(format!("Steam: {account_name}"))
+                            .size(13)
+                            .color(colors().accent),
+                    );
+                    steam_row = steam_row.push(
+                        button(text(language.text(Text::SteamSignOut)).size(12))
+                            .on_press(Message::Workshop(WorkshopMessage::LogoutPressed))
+                            .padding([6, 12])
+                            .style(outlined_button_style),
+                    );
+                }
+                _ => {
+                    steam_row = steam_row.push(
+                        button(text(language.text(Text::SteamSignIn)).size(12))
+                            .on_press(Message::Workshop(WorkshopMessage::OpenAuthModal))
+                            .padding([6, 12])
+                            .style(outlined_button_style),
+                    );
+                }
+            }
+            if workshop.assets_sync.running {
+                steam_row = steam_row.push(
+                    button(text(language.text(Text::SteamAuthCancel)).size(12))
+                        .on_press(Message::Workshop(WorkshopMessage::CancelAssetsSync))
+                        .padding([6, 12])
+                        .style(outlined_button_style),
+                );
+            } else {
+                steam_row = steam_row.push(
+                    button(text(language.text(Text::SteamSyncAssetsButton)).size(12))
+                        .on_press(Message::Workshop(WorkshopMessage::StartAssetsSync))
+                        .padding([6, 12])
+                        .style(outlined_button_style),
+                );
+            }
+            steam_row.wrap().vertical_spacing(8)
+        },
         section_title(language.text(Text::Renderer)),
         text(language.text(Text::RendererLibrary)).size(14),
         text_input(language.text(Text::AutomaticSearch), &ui_settings.renderer_library_path)
@@ -724,3 +771,4 @@ fn md_menu_style(_theme: &Theme) -> iced::overlay::menu::Style {
         },
     }
 }
+use we_workshop::protocol::AuthState;

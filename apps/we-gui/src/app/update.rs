@@ -195,6 +195,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             app.show_settings = app.sidebar == Some(Sidebar::Settings);
             if app.show_settings {
                 let mut tasks = vec![
+                    Task::done(Message::Workshop(crate::domain::workshop::WorkshopMessage::RefreshStatus)),
                     Task::perform(runtime::fetch_status(), Message::StatusLoaded),
                     Task::perform(async { autostart::status() }, Message::AutostartStatusLoaded),
                 ];
@@ -1039,6 +1040,10 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::EscapePressed => {
             if app.aspect_confirm.is_some() {
                 app.aspect_confirm = None;
+            } else if app.workshop.auth_modal_open {
+                return Task::done(Message::Workshop(
+                    crate::domain::workshop::WorkshopMessage::CloseAuthModal,
+                ));
             } else if app.sidebar.is_some() {
                 app.sidebar = None;
                 app.show_settings = false;

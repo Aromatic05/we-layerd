@@ -278,10 +278,19 @@ impl SteamUgcSession {
 
     pub fn status(&self) -> HelperStatus {
         let subscribed_count = unsafe { (self.api.get_num_subscribed)(self.ugc) };
+        let discovered_assets = we_core::steam::discover_wallpaper_engine_path();
         HelperStatus {
             steam_connected: true,
             library_path: Some(self.library_path.display().to_string()),
             subscribed_count,
+            backend_mode: crate::protocol::BackendMode::SteamClient,
+            auth_state: crate::protocol::AuthState::LoggedIn {
+                account_name: "Steam Client".to_string(),
+                owns_wallpaper_engine: true,
+            },
+            assets_ready: discovered_assets.is_some(),
+            assets_path: discovered_assets.map(|p| p.display().to_string()),
+            assets_sync: crate::protocol::AssetsSyncState::default(),
         }
     }
 
@@ -334,6 +343,7 @@ impl SteamUgcSession {
 
         ItemStateSnapshot {
             id,
+            error: None,
             state: ItemDownloadState {
                 subscribed: (flags & ITEM_STATE_SUBSCRIBED) != 0,
                 installed: (flags & ITEM_STATE_INSTALLED) != 0,
@@ -470,7 +480,11 @@ impl SteamUgcSession {
                 items: Vec::new(),
             });
         }
-        let mut items = self.query_details(&ids)?;
+        Ok(Self::subscribed_page(query, self.query_details(&ids)?))
+    }
+
+    pub(crate) fn subscribed_page(query: &WorkshopQuery, mut items: Vec<WorkshopItem>) -> WorkshopPage {
+        let page = query.page.max(1);
         let needle = query.search_text.trim().to_ascii_lowercase();
         let type_tag = query.type_filter.steam_tag().map(|t| t.to_ascii_lowercase());
 
@@ -507,7 +521,7 @@ impl SteamUgcSession {
         });
 
         let total_matching = items.len() as u32;
-        let page_size = 50usize;
+        let page_size = crate::protocol::PAGE_SIZE;
         let start = ((page - 1) as usize).saturating_mul(page_size);
         let paged = if start < items.len() {
             items.into_iter().skip(start).take(page_size).collect()
@@ -515,12 +529,12 @@ impl SteamUgcSession {
             Vec::new()
         };
 
-        Ok(WorkshopPage {
+        WorkshopPage {
             page,
             total_matching,
             cached: false,
             items: paged,
-        })
+        }
     }
 
     pub fn query_details(&self, ids: &[u64]) -> Result<Vec<WorkshopItem>> {
