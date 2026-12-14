@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::Ordering,
     thread,
     time::{Duration, Instant},
@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use we_core::{
     config::OutputBinding,
     install_layout::{expand_tilde, resolve_renderer_library},
-    wallpaper::{settings::WallpaperFillMode, WallpaperType},
+    wallpaper::{scan_workshop_wallpaper_dir, settings::WallpaperFillMode, WallpaperType},
 };
 use we_renderer::{FillMode, InputEvent, RenderConfig, RuntimeSettings, Source};
 use windows_sys::Win32::{
@@ -30,6 +30,7 @@ use crate::{
                 WallpaperHostWindow,
             },
             outputs::{enumerate_outputs, WindowsOutputInfo},
+            video::WindowsVideoPlayer,
         },
     },
     config::Config,
@@ -86,7 +87,7 @@ impl WallpaperBackend for WindowsBackend {
                 host,
                 source: String::new(),
                 wallpaper_type: WallpaperType::Scene,
-                session: None,
+                player: None,
                 playlist: None,
                 paused: false,
                 configured_muted: ctx.cfg.renderer.muted,
@@ -253,7 +254,7 @@ impl WallpaperBackend for WindowsBackend {
                     .unwrap_or(base_fps);
                 if out.applied_fps != target_fps {
                     out.applied_fps = target_fps;
-                    if let Some(session) = out.session.as_mut() {
+                    if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
                         let _ = session.apply_runtime_settings(RuntimeSettings {
                             fps: Some(target_fps),
                             speed: None,
@@ -266,7 +267,7 @@ impl WallpaperBackend for WindowsBackend {
 
                 if snap.audio_generation != out.audio_generation {
                     out.audio_generation = snap.audio_generation;
-                    if let Some(session) = out.session.as_mut() {
+                    if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
                         if session.supports_audio_samples() {
                             let _ = session.push_audio_samples(&snap.audio);
                         }
@@ -275,7 +276,7 @@ impl WallpaperBackend for WindowsBackend {
 
                 if snap.media_generation != out.media_generation {
                     out.media_generation = snap.media_generation;
-                    if let Some(session) = out.session.as_mut() {
+                    if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
                         if session.supports_media_state() {
                             let _ = session.set_media_state(&snap.media);
                         }
@@ -296,8 +297,8 @@ impl WallpaperBackend for WindowsBackend {
                 let mut first_frame_presented = false;
                 for out in &mut outputs {
                     if !out.paused {
-                        if let Some(session) = out.session.as_mut() {
-                            match session.tick() {
+                        match out.player.as_mut() {
+                            Some(WindowsOutputPlayer::Scene(session)) => match session.tick() {
                                 Ok(()) => {
                                     if out.presented_frames == 0 {
                                         first_frame_presented = true;
@@ -307,7 +308,16 @@ impl WallpaperBackend for WindowsBackend {
                                 Err(err) => {
                                     warn!(output = %out.info.name, error = %err, "renderer tick error");
                                 }
+                            },
+                            Some(WindowsOutputPlayer::Video(video)) => {
+                                if video.is_ready() {
+                                    if out.presented_frames == 0 {
+                                        first_frame_presented = true;
+                                    }
+                                    out.presented_frames = out.presented_frames.saturating_add(1);
+                                }
                             }
+                            None => {}
                         }
                     }
                 }
@@ -327,12 +337,24 @@ impl WallpaperBackend for WindowsBackend {
         }
 
         for mut out in outputs {
-            if let Some(session) = out.session.take() {
-                session.stop();
+            if let Some(player) = out.player.take() {
+                stop_player(player);
             }
         }
 
         Ok(exit_reason)
+    }
+}
+
+enum WindowsOutputPlayer {
+    Scene(RendererSession),
+    Video(WindowsVideoPlayer),
+}
+
+fn stop_player(player: WindowsOutputPlayer) {
+    match player {
+        WindowsOutputPlayer::Scene(session) => session.stop(),
+        WindowsOutputPlayer::Video(video) => drop(video),
     }
 }
 
@@ -341,7 +363,7 @@ struct WindowsOutputSession {
     host: WallpaperHostWindow,
     source: String,
     wallpaper_type: WallpaperType,
-    session: Option<RendererSession>,
+    player: Option<WindowsOutputPlayer>,
     playlist: Option<PlaylistRuntime>,
     paused: bool,
     configured_muted: bool,
@@ -388,7 +410,7 @@ fn forward_cursor_position(outputs: &mut [WindowsOutputSession]) {
         {
             out.last_mouse_x = norm_x;
             out.last_mouse_y = norm_y;
-            if let Some(session) = out.session.as_mut() {
+            if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
                 let _ = session
                     .session
                     .send_input_event(InputEvent::PointerMove { x: norm_x, y: norm_y });
@@ -451,11 +473,30 @@ fn start_scene_session(
     raw_source: &str,
     cfg: &Config,
 ) -> Result<()> {
-    if let Some(old) = out.session.take() {
-        old.stop();
+    if let Some(old) = out.player.take() {
+        stop_player(old);
     }
 
     let source_path = expand_tilde(raw_source);
+    if let Some(video_path) = resolve_video_source_path(&source_path) {
+        let video = WindowsVideoPlayer::new(
+            out.host.hwnd_ptr() as isize,
+            &video_path,
+            cfg.renderer.volume,
+            out.configured_muted,
+            cfg.renderer.speed,
+        )?;
+        out.source = raw_source.to_string();
+        out.wallpaper_type = WallpaperType::Video;
+        out.applied_muted = out.configured_muted;
+        out.paused = false;
+        out.media_generation = 0;
+        out.audio_generation = 0;
+        out.presented_frames = 0;
+        out.player = Some(WindowsOutputPlayer::Video(video));
+        return Ok(());
+    }
+
     let assets_path = if cfg.renderer.assets_path.trim().is_empty() {
         we_core::steam::discover_wallpaper_engine_path()
             .map(|p| p.join("assets"))
@@ -510,8 +551,33 @@ fn start_scene_session(
     out.media_generation = 0;
     out.audio_generation = 0;
     out.presented_frames = 0;
-    out.session = Some(session);
+    out.player = Some(WindowsOutputPlayer::Scene(session));
     Ok(())
+}
+
+fn is_video_extension(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "wmv")
+    )
+}
+
+fn resolve_video_source_path(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        if let Ok(Some(entry)) = scan_workshop_wallpaper_dir(path) {
+            if entry.ty == WallpaperType::Video {
+                return entry.source_file.filter(|p| p.is_file());
+            }
+        }
+        return None;
+    }
+    if path.is_file() && is_video_extension(path) {
+        return Some(path.to_path_buf());
+    }
+    None
 }
 
 fn path_to_uri(path: &Path) -> String {
@@ -523,12 +589,16 @@ fn set_output_paused(out: &mut WindowsOutputSession, paused: bool) {
         return;
     }
     out.paused = paused;
-    if let Some(session) = out.session.as_mut() {
-        if paused {
-            session.pause();
-        } else {
-            session.resume();
+    match out.player.as_mut() {
+        Some(WindowsOutputPlayer::Scene(session)) => {
+            if paused {
+                session.pause();
+            } else {
+                session.resume();
+            }
         }
+        Some(WindowsOutputPlayer::Video(video)) => video.set_paused(paused),
+        None => {}
     }
 }
 
@@ -537,8 +607,12 @@ fn apply_output_mute(out: &mut WindowsOutputSession, muted: bool) {
         return;
     }
     out.applied_muted = muted;
-    if let Some(session) = out.session.as_mut() {
-        let _ = session.set_muted(muted);
+    match out.player.as_mut() {
+        Some(WindowsOutputPlayer::Scene(session)) => {
+            let _ = session.set_muted(muted);
+        }
+        Some(WindowsOutputPlayer::Video(video)) => video.set_muted(muted),
+        None => {}
     }
 }
 
@@ -568,11 +642,19 @@ fn apply_live_update(
         }
         out.configured_muted = cfg.renderer.muted;
         out.applied_muted = cfg.renderer.muted;
-        if let Some(session) = out.session.as_mut() {
-            let _ = session.apply_runtime_settings(settings);
-            if let Some(ref opts) = cfg.renderer.options_json {
-                let _ = session.set_user_properties_json(opts);
+        match out.player.as_mut() {
+            Some(WindowsOutputPlayer::Scene(session)) => {
+                let _ = session.apply_runtime_settings(settings);
+                if let Some(ref opts) = cfg.renderer.options_json {
+                    let _ = session.set_user_properties_json(opts);
+                }
             }
+            Some(WindowsOutputPlayer::Video(video)) => {
+                video.set_volume(cfg.renderer.volume);
+                video.set_muted(cfg.renderer.muted);
+                video.set_speed(cfg.renderer.speed);
+            }
+            None => {}
         }
     }
 }
@@ -641,7 +723,7 @@ fn publish_status(
 ) {
     for out in outputs {
         let mut presentation = PresentationStatus::default();
-        presentation.configured = out.session.is_some();
+        presentation.configured = out.player.is_some();
         presentation.logical_width = out.info.width;
         presentation.logical_height = out.info.height;
         presentation.render_width = out.info.width;
@@ -652,10 +734,14 @@ fn publish_status(
         presentation.paused = paused || out.paused;
         let mut runtime = RuntimeDiagnostics::default();
         runtime.options_json = OptionsJsonDiagnostics::default();
-        runtime.media_integration_supported =
-            out.session.as_ref().is_some_and(RendererSession::supports_media_state);
-        runtime.audio_integration_supported =
-            out.session.as_ref().is_some_and(RendererSession::supports_audio_samples);
+        runtime.media_integration_supported = match out.player.as_ref() {
+            Some(WindowsOutputPlayer::Scene(session)) => session.supports_media_state(),
+            _ => false,
+        };
+        runtime.audio_integration_supported = match out.player.as_ref() {
+            Some(WindowsOutputPlayer::Scene(session)) => session.supports_audio_samples(),
+            _ => false,
+        };
         (ctx.status_sink)(RuntimeStatusSnapshot {
             output_name: out.info.name.clone(),
             output_source: out.source.clone(),
