@@ -89,6 +89,7 @@ impl WallpaperBackend for WindowsBackend {
                 configured_muted: ctx.cfg.renderer.muted,
                 applied_muted: ctx.cfg.renderer.muted,
                 applied_fps: initial_fps,
+                audio_generation: 0,
                 last_mouse_x: -1.0,
                 last_mouse_y: -1.0,
             };
@@ -232,6 +233,15 @@ impl WallpaperBackend for WindowsBackend {
                         });
                     }
                 }
+
+                if snap.audio_generation != out.audio_generation {
+                    out.audio_generation = snap.audio_generation;
+                    if let Some(session) = out.session.as_mut() {
+                        if session.supports_audio_samples() {
+                            let _ = session.push_audio_samples(&snap.audio);
+                        }
+                    }
+                }
             }
             if status_dirty {
                 publish_status(&mut ctx, &outputs, manual_paused);
@@ -286,6 +296,7 @@ struct WindowsOutputSession {
     configured_muted: bool,
     applied_muted: bool,
     applied_fps: i32,
+    audio_generation: u64,
     last_mouse_x: f32,
     last_mouse_y: f32,
 }
@@ -585,6 +596,8 @@ fn publish_status(
         presentation.paused = paused || out.paused;
         let mut runtime = RuntimeDiagnostics::default();
         runtime.options_json = OptionsJsonDiagnostics::default();
+        runtime.audio_integration_supported =
+            out.session.as_ref().is_some_and(RendererSession::supports_audio_samples);
         (ctx.status_sink)(RuntimeStatusSnapshot {
             output_name: out.info.name.clone(),
             output_source: out.source.clone(),

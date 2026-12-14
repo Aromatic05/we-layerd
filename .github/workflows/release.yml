@@ -760,6 +760,106 @@ jobs:
           path: package/macos/out/we-layerd-*-macos-*.dmg
           if-no-files-found: error
 
+  windows:
+    name: Build and package Windows (${{ matrix.arch }} portable ZIP)
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            cmake_arch: x64
+          - arch: arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            cmake_arch: ARM64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      MAKEFLAGS: ""
+      RUSTC_WRAPPER: ""
+      CMAKE_C_COMPILER_LAUNCHER: ""
+      CMAKE_CXX_COMPILER_LAUNCHER: ""
+      SCCACHE_GHA_ENABLED: "false"
+      DXC_RELEASE_URL: "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip"
+    steps:
+      - name: Check out source and submodules
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Prepare DXC and Vulkan headers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $depsDir = Join-Path $PWD ".deps"
+          New-Item -ItemType Directory -Force -Path $depsDir | Out-Null
+
+          $dxcDir = Join-Path $depsDir "dxc"
+          if (-not (Test-Path (Join-Path $dxcDir "bin\${{ matrix.arch }}\dxcompiler.dll"))) {
+            $dxcZip = Join-Path $depsDir "dxc.zip"
+            Invoke-WebRequest -Uri $env:DXC_RELEASE_URL -OutFile $dxcZip
+            Expand-Archive -Path $dxcZip -DestinationPath $dxcDir -Force
+            Remove-Item -Force $dxcZip
+          }
+
+          $vkHeadersDir = Join-Path $depsDir "Vulkan-Headers"
+          if (-not (Test-Path (Join-Path $vkHeadersDir "include\vulkan\vulkan.h"))) {
+            git clone --depth 1 --branch v1.4.304 https://github.com/KhronosGroup/Vulkan-Headers.git $vkHeadersDir
+          }
+
+          "DXC_ROOT=$dxcDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VULKAN_HEADERS_INCLUDE=$(Join-Path $vkHeadersDir 'include')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure and build native renderer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $buildDir = Join-Path $PWD "target\windows-renderer-build-${{ matrix.arch }}"
+          cmake -S third_party/wallpaper-engine-renderer -B $buildDir `
+            -G "Visual Studio 17 2022" -A ${{ matrix.cmake_arch }} `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DVulkan_INCLUDE_DIR="$env:VULKAN_HEADERS_INCLUDE" `
+            -DVulkan_LIBRARY="opengl32.lib" `
+            -DHANABI_DXC_ROOT="$env:DXC_ROOT" `
+            -DHANABI_BUILD_VENDORED_DXC=OFF `
+            -DBUILD_TESTING=OFF `
+            -DBUILD_WEWEB=OFF `
+            -DBUILD_WEVIDEO=OFF
+          cmake --build $buildDir --target wallpaper-engine-renderer --config Release --parallel
+
+      - name: Build and package portable Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\package\windows\build.ps1 `
+            -Arch ${{ matrix.arch }} `
+            -Profile release `
+            -Target ${{ matrix.target }} `
+            -RendererBuildDir (Join-Path $PWD "target\windows-renderer-build-${{ matrix.arch }}") `
+            -DxcRoot $env:DXC_ROOT `
+            -Zip
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: we-layerd-${{ needs.validate.outputs.version }}-windows-${{ matrix.arch }}
+          path: package/windows/out/we-layerd-*-windows-*.zip
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     if: needs.validate.outputs.is_release == 'true'
@@ -770,6 +870,7 @@ jobs:
       - appimage
       - fedora
       - macos
+      - windows
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -811,6 +912,18 @@ jobs:
           name: we-layerd-${{ needs.validate.outputs.version }}-macos-arm64
           path: downloaded-artifacts/macos
 
+      - name: Download Windows x64 ZIP package
+        uses: actions/download-artifact@v7
+        with:
+          name: we-layerd-${{ needs.validate.outputs.version }}-windows-x64
+          path: downloaded-artifacts/windows-x64
+
+      - name: Download Windows ARM64 ZIP package
+        uses: actions/download-artifact@v7
+        with:
+          name: we-layerd-${{ needs.validate.outputs.version }}-windows-arm64
+          path: downloaded-artifacts/windows-arm64
+
       - name: Collect release assets
         shell: bash
         run: |
@@ -830,6 +943,8 @@ jobs:
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.x86_64.rpm' -print -quit)"
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.src.rpm' -print -quit)"
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.dmg' -print -quit)"
+          test -n "$(find release-assets -maxdepth 1 -type f -name '*-windows-x64.zip' -print -quit)"
+          test -n "$(find release-assets -maxdepth 1 -type f -name '*-windows-arm64.zip' -print -quit)"
           sha256sum release-assets/* > release-assets/SHA256SUMS
 
       - name: Create or update GitHub Release
