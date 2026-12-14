@@ -841,6 +841,30 @@ jobs:
             -DBUILD_WEVIDEO=OFF
           cmake --build $buildDir --target wallpaper-engine-renderer --config Release --parallel
 
+      - name: Ensure Clang is on PATH for ARM64
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Get-Command clang -ErrorAction SilentlyContinue) {
+            exit 0
+          }
+          $candidates = @(
+            "C:\Program Files\LLVM\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\ARM64\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\ARM64\bin",
+            "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\ARM64\bin"
+          )
+          $found = $candidates | Where-Object { Test-Path (Join-Path $_ "clang.exe") } | Select-Object -First 1
+          if (-not $found) {
+            choco install llvm -y --no-progress
+            $found = "C:\Program Files\LLVM\bin"
+          }
+          if (Test-Path (Join-Path $found "clang.exe")) {
+            $found | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
       - name: Build and package portable Windows ZIP
         shell: pwsh
         run: |

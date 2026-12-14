@@ -25,7 +25,10 @@ use crate::{
     backend::{
         traits::{BackendCapabilities, BackendContext, BackendKind, WallpaperBackend},
         windows::{
-            host::{discover_desktop_attachment_target, WallpaperHostWindow},
+            host::{
+                discover_desktop_attachment_target, take_display_changed, take_taskbar_created,
+                WallpaperHostWindow,
+            },
             outputs::{enumerate_outputs, WindowsOutputInfo},
         },
     },
@@ -90,6 +93,7 @@ impl WallpaperBackend for WindowsBackend {
                 applied_muted: ctx.cfg.renderer.muted,
                 applied_fps: initial_fps,
                 audio_generation: 0,
+                presented_frames: 0,
                 last_mouse_x: -1.0,
                 last_mouse_y: -1.0,
             };
@@ -113,6 +117,7 @@ impl WallpaperBackend for WindowsBackend {
         let mut manual_paused = false;
         let exit_reason;
         let mut last_tick = Instant::now();
+        let mut last_topology_check = Instant::now();
 
         loop {
             pump_win32_messages();
@@ -122,6 +127,30 @@ impl WallpaperBackend for WindowsBackend {
                 break;
             }
 
+            if take_taskbar_created() {
+                info!("Windows Explorer shell restarted; reattaching wallpaper host windows");
+                if let Ok(new_target) = discover_desktop_attachment_target() {
+                    for out in &mut outputs {
+                        out.host.reattach(&out.info, new_target);
+                    }
+                }
+            }
+
+            if take_display_changed() || last_topology_check.elapsed() >= Duration::from_secs(2) {
+                last_topology_check = Instant::now();
+                let current = enumerate_outputs();
+                let unchanged = current.len() == outputs.len()
+                    && current.iter().zip(outputs.iter()).all(|(a, b)| a == &b.info);
+                if !unchanged && !current.is_empty() {
+                    info!(
+                        old_count = outputs.len(),
+                        new_count = current.len(),
+                        "Windows display topology or resolution changed; reconfiguring outputs"
+                    );
+                    exit_reason = RuntimeLoopExit::Reconfigure;
+                    break;
+                }
+            }
             // Drain control commands
             let mut should_exit: Option<RuntimeLoopExit> = None;
             while let Ok(cmd) = ctx.control_rx.try_recv() {
@@ -254,14 +283,26 @@ impl WallpaperBackend for WindowsBackend {
 
             // Tick active renderer sessions
             if !manual_paused {
+                let mut first_frame_presented = false;
                 for out in &mut outputs {
                     if !out.paused {
                         if let Some(session) = out.session.as_mut() {
-                            if let Err(err) = session.tick() {
-                                warn!(output = %out.info.name, error = %err, "renderer tick error");
+                            match session.tick() {
+                                Ok(()) => {
+                                    if out.presented_frames == 0 {
+                                        first_frame_presented = true;
+                                    }
+                                    out.presented_frames = out.presented_frames.saturating_add(1);
+                                }
+                                Err(err) => {
+                                    warn!(output = %out.info.name, error = %err, "renderer tick error");
+                                }
                             }
                         }
                     }
+                }
+                if first_frame_presented {
+                    publish_status(&mut ctx, &outputs, manual_paused);
                 }
             }
 
@@ -297,6 +338,7 @@ struct WindowsOutputSession {
     applied_muted: bool,
     applied_fps: i32,
     audio_generation: u64,
+    presented_frames: u64,
     last_mouse_x: f32,
     last_mouse_y: f32,
 }
@@ -606,7 +648,10 @@ fn publish_status(
             remove_output: false,
             runtime,
             presentation,
-            frame_stats: FrameStats::default(),
+            frame_stats: FrameStats {
+                presented: out.presented_frames,
+                ..FrameStats::default()
+            },
         });
     }
 }

@@ -1,4 +1,11 @@
-use std::{ffi::c_void, mem::size_of, sync::Once};
+use std::{
+    ffi::c_void,
+    mem::size_of,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Once,
+    },
+};
 
 use anyhow::{anyhow, Result};
 use tracing::{info, warn};
@@ -8,16 +15,29 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, FindWindowW,
-        GetWindowLongW, RegisterClassExW, SendMessageTimeoutW, SetParent, SetWindowPos,
-        ShowWindow, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, GWL_EXSTYLE, SMTO_NORMAL, SWP_NOACTIVATE,
-        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-        WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_VISIBLE,
+        GetWindowLongW, RegisterClassExW, RegisterWindowMessageW, SendMessageTimeoutW, SetParent,
+        SetWindowPos, ShowWindow, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, GWL_EXSTYLE, SMTO_NORMAL,
+        SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_DISPLAYCHANGE, WNDCLASSEXW, WS_CHILD,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_VISIBLE,
     },
 };
 
 use super::outputs::{ensure_dpi_awareness, virtual_screen_origin, WindowsOutputInfo};
 
 const HOST_CLASS_NAME: &str = "WeLayerdWallpaperHostWindow\0";
+
+static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
+static TASKBAR_CREATED: AtomicBool = AtomicBool::new(false);
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn take_display_changed() -> bool {
+    DISPLAY_CHANGED.swap(false, Ordering::Relaxed)
+}
+
+pub(crate) fn take_taskbar_created() -> bool {
+    TASKBAR_CREATED.swap(false, Ordering::Relaxed)
+}
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -156,6 +176,8 @@ fn register_host_window_class(hinstance: HINSTANCE) {
             hIconSm: std::ptr::null_mut(),
         };
         let _ = RegisterClassExW(&wc);
+        let msg_name = to_wide("TaskbarCreated");
+        TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(msg_name.as_ptr()), Ordering::Relaxed);
     });
 }
 
@@ -165,6 +187,14 @@ unsafe extern "system" fn host_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_DISPLAYCHANGE {
+        DISPLAY_CHANGED.store(true, Ordering::Relaxed);
+    } else {
+        let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+        if taskbar_msg != 0 && msg == taskbar_msg {
+            TASKBAR_CREATED.store(true, Ordering::Relaxed);
+        }
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -248,6 +278,32 @@ impl WallpaperHostWindow {
 
     pub(crate) fn hinstance_ptr(&self) -> *mut c_void {
         self.hinstance as *mut c_void
+    }
+
+    pub(crate) fn reattach(
+        &mut self,
+        output: &WindowsOutputInfo,
+        target: DesktopAttachmentTarget,
+    ) {
+        let (vx, vy) = virtual_screen_origin();
+        let rel_x = output.left - vx;
+        let rel_y = output.top - vy;
+        let w = output.width as i32;
+        let h = output.height as i32;
+        unsafe {
+            SetParent(self.hwnd, target.parent);
+            SetWindowPos(
+                self.hwnd,
+                target.insert_after,
+                rel_x,
+                rel_y,
+                w,
+                h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        self.parent = target.parent;
     }
 }
 

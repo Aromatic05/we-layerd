@@ -133,6 +133,29 @@ pub fn discover_steam_api_candidates() -> Vec<PathBuf> {
             out.push(path);
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = Vec::new();
+        if let Some(managed) = managed_data_dir() {
+            candidates.push(managed.join("steam_api64.dll"));
+        }
+        if let Some(we_dir) = discover_wallpaper_engine_path() {
+            candidates.push(we_dir.join("bin").join("steam_api64.dll"));
+            candidates.push(we_dir.join("steam_api64.dll"));
+        }
+        for root in steam_common_roots() {
+            candidates.push(root.join("wallpaper_engine").join("bin").join("steam_api64.dll"));
+            candidates.push(root.join("wallpaper_engine").join("steam_api64.dll"));
+        }
+        for candidate in candidates {
+            if candidate.is_file() && seen.insert(candidate.clone()) {
+                out.push(candidate);
+            }
+        }
+        return out;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
     if let Some(home) = env::var_os("HOME") {
         for candidate in discover_steam_api_candidates_in(Path::new(&home)) {
             if seen.insert(candidate.clone()) {
@@ -141,6 +164,7 @@ pub fn discover_steam_api_candidates() -> Vec<PathBuf> {
         }
     }
     out
+    }
 }
 
 pub fn discover_steam_api_library_in(home: &Path) -> Option<PathBuf> {
@@ -273,6 +297,9 @@ fn steam_library_roots() -> Vec<PathBuf> {
         let mut roots = Vec::new();
         let mut seen = HashSet::new();
         let mut bases = Vec::new();
+        for reg_path in read_windows_steam_registry_paths() {
+            bases.push(reg_path);
+        }
         if let Some(pf86) = env::var_os("ProgramFiles(x86)").filter(|v| !v.is_empty()) {
             bases.push(PathBuf::from(pf86).join("Steam"));
         }
@@ -302,6 +329,56 @@ fn steam_library_roots() -> Vec<PathBuf> {
     };
     steam_library_roots_in(Path::new(&home))
     }
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_steam_registry_paths() -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+
+    fn query_reg_sz(hkey: HKEY, subkey: &str, value: &str) -> Option<PathBuf> {
+        let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let value_w: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut buf = [0u16; 512];
+        let mut bytes = (buf.len() * std::mem::size_of::<u16>()) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                hkey,
+                subkey_w.as_ptr(),
+                value_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != 0 || bytes < 2 {
+            return None;
+        }
+        let len = (bytes as usize / 2).min(buf.len());
+        let nul = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
+        let raw = String::from_utf16_lossy(&buf[..nul]).trim().to_string();
+        if raw.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(raw.replace('/', "\\")))
+        }
+    }
+
+    let mut out = Vec::new();
+    if let Some(p) = query_reg_sz(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") {
+        out.push(p);
+    }
+    if let Some(p) =
+        query_reg_sz(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath")
+    {
+        out.push(p);
+    }
+    if let Some(p) = query_reg_sz(HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath") {
+        out.push(p);
+    }
+    out
 }
 
 fn steam_library_roots_in(home: &Path) -> Vec<PathBuf> {
