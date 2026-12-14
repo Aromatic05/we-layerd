@@ -22,6 +22,7 @@
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
 
 // Adapted from the Mutter project.
 // See <https://gitlab.gnome.org/GNOME/mutter/-/blob/main/src/compositor/meta-background-content.c>.
@@ -119,104 +120,137 @@ function getFboOffset(actor) {
     return [Math.trunc(x1 - box.x1), Math.trunc(y1 - box.y1)];
 }
 
-export const RoundedClipEffect = GObject.registerClass(
-    // Clutter.ShaderEffect, not Shell.GLSLEffect: GNOME Shell 51 no longer
-    // ships Shell.GLSLEffect, and extending it threw at module load, which
-    // left the whole extension in the ERROR state.
-    class WeLayerdRoundedClipEffect extends Clutter.ShaderEffect {
-        constructor() {
-            super();
-            this._bounds = [0, 0, 0, 0];
-            this._clipRadius = 0;
-            this._uniformsDirty = true;
-            this._textureWidth = 0;
-            this._textureHeight = 0;
-            this._textureScale = 0;
-            this._textureOffsetX = 0;
-            this._textureOffsetY = 0;
-        }
+// GNOME Shell 45–50 ship Shell.GLSLEffect (vfunc_build_pipeline + uniform
+// locations), while their Clutter.ShaderEffect expects a full GLSL source
+// string via vfunc_get_static_shader_source and has no get_static_snippet.
+// GNOME Shell 51 removed Shell.GLSLEffect and moved snippet-based shaders and
+// name-based set_uniform_float onto Clutter.ShaderEffect.
+const USE_SHELL_GLSL_EFFECT = Boolean(Shell.GLSLEffect);
+const BaseShaderEffect = USE_SHELL_GLSL_EFFECT
+    ? Shell.GLSLEffect
+    : Clutter.ShaderEffect;
 
-        vfunc_get_static_snippet() {
-            return Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, DECLARATIONS, CODE);
-        }
-
-        // The shader compares texture coordinates (converted to texture pixels
-        // via pixel_step) against bounds/clip_radius, so those uniforms must be
-        // expressed in pixels of the offscreen texture this effect renders
-        // into. Mutter sizes that texture from the actor's paint box, not its
-        // allocation, and the relation between the two varies across Mutter
-        // versions and monitor scales. Instead of predicting the size, read
-        // the actual texture at paint time and mirror Mutter's actor-to-texture
-        // mapping: texture_px = (logical_px - fbo_offset) * resource_scale.
-        vfunc_paint_target(node, paintContext) {
-            this._updateUniforms();
-            super.vfunc_paint_target(node, paintContext);
-        }
-
-        _updateUniforms() {
-            const texture = this.get_texture();
-            const actor = this.get_actor();
-            if (!texture || !actor)
-                return;
-
-            const width = texture.get_width();
-            const height = texture.get_height();
-            if (width <= 0 || height <= 0)
-                return;
-
-            const scale = actor.get_resource_scale();
-            const [offsetX, offsetY] = getFboOffset(actor);
-
-            if (!this._uniformsDirty &&
-                width === this._textureWidth &&
-                height === this._textureHeight &&
-                scale === this._textureScale &&
-                offsetX === this._textureOffsetX &&
-                offsetY === this._textureOffsetY)
-                return;
-
-            this._uniformsDirty = false;
-            this._textureWidth = width;
-            this._textureHeight = height;
-            this._textureScale = scale;
-            this._textureOffsetX = offsetX;
-            this._textureOffsetY = offsetY;
-
-            this.set_uniform_float(
-                'pixel_step',
-                2,
-                [1.0 / width, 1.0 / height]
-            );
-            const [x1, y1, x2, y2] = this._bounds;
-            this.set_uniform_float(
-                'bounds',
-                4,
-                [
-                    (x1 - offsetX) * scale,
-                    (y1 - offsetY) * scale,
-                    (x2 - offsetX) * scale,
-                    (y2 - offsetY) * scale,
-                ]
-            );
-            this.set_uniform_float(
-                'clip_radius',
-                1,
-                [this._clipRadius * scale]
-            );
-        }
-
-        // Bounds are actor-local logical pixels: [x1, y1, x2, y2].
-        setBounds(bounds) {
-            this._bounds = bounds;
-            this._uniformsDirty = true;
-        }
-
-        setClipRadius(radius) {
-            this._clipRadius = radius;
-            this._uniformsDirty = true;
-        }
+class WeLayerdRoundedClipEffect extends BaseShaderEffect {
+    constructor() {
+        super();
+        this._bounds = [0, 0, 0, 0];
+        this._clipRadius = 0;
+        this._uniformsDirty = true;
+        this._textureWidth = 0;
+        this._textureHeight = 0;
+        this._textureScale = 0;
+        this._textureOffsetX = 0;
+        this._textureOffsetY = 0;
     }
-);
+
+    _setUniformFloat(name, nComponents, values) {
+        if (USE_SHELL_GLSL_EFFECT)
+            this.set_uniform_float(this.get_uniform_location(name), nComponents, values);
+        else
+            this.set_uniform_float(name, nComponents, values);
+    }
+
+    // The shader compares texture coordinates (converted to texture pixels
+    // via pixel_step) against bounds/clip_radius, so those uniforms must be
+    // expressed in pixels of the offscreen texture this effect renders
+    // into. Mutter sizes that texture from the actor's paint box, not its
+    // allocation, and the relation between the two varies across Mutter
+    // versions and monitor scales. Instead of predicting the size, read
+    // the actual texture at paint time and mirror Mutter's actor-to-texture
+    // mapping: texture_px = (logical_px - fbo_offset) * resource_scale.
+    vfunc_paint_target(node, paintContext) {
+        this._updateUniforms();
+        super.vfunc_paint_target(node, paintContext);
+    }
+
+    _updateUniforms() {
+        const texture = this.get_texture();
+        const actor = this.get_actor();
+        if (!texture || !actor)
+            return;
+
+        const width = texture.get_width();
+        const height = texture.get_height();
+        if (width <= 0 || height <= 0)
+            return;
+
+        const scale = actor.get_resource_scale();
+        const [offsetX, offsetY] = getFboOffset(actor);
+
+        if (!this._uniformsDirty &&
+            width === this._textureWidth &&
+            height === this._textureHeight &&
+            scale === this._textureScale &&
+            offsetX === this._textureOffsetX &&
+            offsetY === this._textureOffsetY)
+            return;
+
+        this._uniformsDirty = false;
+        this._textureWidth = width;
+        this._textureHeight = height;
+        this._textureScale = scale;
+        this._textureOffsetX = offsetX;
+        this._textureOffsetY = offsetY;
+
+        this._setUniformFloat(
+            'pixel_step',
+            2,
+            [1.0 / width, 1.0 / height]
+        );
+        const [x1, y1, x2, y2] = this._bounds;
+        this._setUniformFloat(
+            'bounds',
+            4,
+            [
+                (x1 - offsetX) * scale,
+                (y1 - offsetY) * scale,
+                (x2 - offsetX) * scale,
+                (y2 - offsetY) * scale,
+            ]
+        );
+        this._setUniformFloat(
+            'clip_radius',
+            1,
+            [this._clipRadius * scale]
+        );
+    }
+
+    // Bounds are actor-local logical pixels: [x1, y1, x2, y2].
+    setBounds(bounds) {
+        this._bounds = bounds;
+        this._uniformsDirty = true;
+    }
+
+    setClipRadius(radius) {
+        this._clipRadius = radius;
+        this._uniformsDirty = true;
+    }
+}
+
+if (USE_SHELL_GLSL_EFFECT) {
+    Object.defineProperty(WeLayerdRoundedClipEffect.prototype, 'vfunc_build_pipeline', {
+        value() {
+            this.add_glsl_snippet(
+                Cogl.SnippetHook.FRAGMENT,
+                DECLARATIONS,
+                CODE,
+                false
+            );
+        },
+        writable: true,
+        configurable: true,
+    });
+} else {
+    Object.defineProperty(WeLayerdRoundedClipEffect.prototype, 'vfunc_get_static_snippet', {
+        value() {
+            return Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, DECLARATIONS, CODE);
+        },
+        writable: true,
+        configurable: true,
+    });
+}
+
+export const RoundedClipEffect = GObject.registerClass(WeLayerdRoundedClipEffect);
 
 // Rounded clip bounds GNOME assigned to each background content, keyed by the
 // content object. Meta.BackgroundContent has a setter but no readable property.

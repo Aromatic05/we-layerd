@@ -103,7 +103,8 @@ jobs:
         run: |
           node --experimental-vm-modules --test \
             contrib/gnome-shell-extension/tests/window-states.test.cjs \
-            contrib/gnome-shell-extension/tests/windowManager.test.mjs
+            contrib/gnome-shell-extension/tests/windowManager.test.mjs \
+            contrib/gnome-shell-extension/tests/roundedClipEffect.test.mjs
 
   scripts:
     name: Shell script checks
