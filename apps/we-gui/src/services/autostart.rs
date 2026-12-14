@@ -1,4 +1,4 @@
-#![cfg_attr(target_os = "macos", allow(dead_code))]
+#![cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
 
 use std::{
     env, fs,
@@ -23,7 +23,11 @@ pub fn status() -> Result<AutostartStatus, String> {
     {
         return macos::status();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::status();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     let unit = systemctl(&["cat", UNIT_NAME])?;
     let system_managed = if unit.status.success() {
@@ -56,7 +60,11 @@ pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
     {
         return macos::set_enabled(enabled, config_path);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::set_enabled(enabled, config_path);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     if status()?.system_managed {
         return Err("we-layerd autostart is managed by the system configuration".to_string());
@@ -75,11 +83,11 @@ pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
 }
 
 pub fn restart_if_active() -> Result<bool, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         return Ok(false);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     if !is_active()? {
         return Ok(false);
@@ -96,7 +104,11 @@ pub fn gui_status() -> Result<bool, String> {
     {
         return macos::gui_status();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::gui_status();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     let output = systemctl(&["is-enabled", GUI_UNIT_NAME])?;
     if output.status.success() {
@@ -117,7 +129,11 @@ pub fn gui_set_enabled(enabled: bool) -> Result<(), String> {
     {
         return macos::gui_set_enabled(enabled);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        return windows::gui_set_enabled(enabled);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     if enabled {
         if !packaged_gui_unit_available()? {
@@ -146,6 +162,126 @@ pub fn gui_set_enabled(enabled: bool) -> Result<(), String> {
         }
         remove_managed_unit_named(GUI_UNIT_NAME)
     }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::{env, path::Path};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+        System::Registry::{
+            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+            HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+        },
+    };
+    use super::AutostartStatus;
+
+    const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0";
+    const DAEMON_VALUE: &str = "we-layerd\0";
+    const GUI_VALUE: &str = "we-gui\0";
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn has_run_value(value_name: &str) -> Result<bool, String> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let name = to_wide(value_name);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let open_res = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey)
+        };
+        if open_res != ERROR_SUCCESS {
+            return Ok(false);
+        }
+        let mut size: u32 = 0;
+        let query_res = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        unsafe { RegCloseKey(hkey) };
+        Ok(query_res == ERROR_SUCCESS && size > 2)
+    }
+
+    fn set_run_value(value_name: &str, command_line: Option<String>) -> Result<(), String> {
+        let subkey = to_wide(RUN_SUBKEY);
+        let name = to_wide(value_name);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let open_res = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey)
+        };
+        if open_res != ERROR_SUCCESS {
+            return Err(format!("failed to open HKCU Run registry key (win32 error {open_res})"));
+        }
+        let res = match command_line {
+            Some(cmd) => {
+                let mut wide: Vec<u16> = cmd.encode_utf16().collect();
+                wide.push(0);
+                let byte_len = (wide.len() * std::mem::size_of::<u16>()) as u32;
+                let status = unsafe {
+                    RegSetValueExW(
+                        hkey,
+                        name.as_ptr(),
+                        0,
+                        REG_SZ,
+                        wide.as_ptr().cast::<u8>(),
+                        byte_len,
+                    )
+                };
+                if status == ERROR_SUCCESS {
+                    Ok(())
+                } else {
+                    Err(format!("failed to write HKCU Run value (win32 error {status})"))
+                }
+            }
+            None => {
+                let status = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
+                if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(format!("failed to remove HKCU Run value (win32 error {status})"))
+                }
+            }
+        };
+        unsafe { RegCloseKey(hkey) };
+        res
+    }
+
+    pub fn status() -> Result<AutostartStatus, String> {
+        Ok(AutostartStatus { enabled: has_run_value(DAEMON_VALUE)?, system_managed: false })
+    }
+
+    pub fn set_enabled(enabled: bool, config_path: &Path) -> Result<(), String> {
+        if enabled {
+            let exe = crate::services::runtime::layerd_executable()
+                .ok_or_else(|| "we-layerd.exe was not found".to_string())?;
+            let cmd = format!("\"{}\" run --config \"{}\"", exe.display(), config_path.display());
+            set_run_value(DAEMON_VALUE, Some(cmd))
+        } else {
+            set_run_value(DAEMON_VALUE, None)
+        }
+    }
+
+    pub fn gui_status() -> Result<bool, String> {
+        has_run_value(GUI_VALUE)
+    }
+
+    pub fn gui_set_enabled(enabled: bool) -> Result<(), String> {
+        if enabled {
+            let exe = env::current_exe()
+                .map_err(|err| format!("failed to locate we-gui executable: {err}"))?;
+            let cmd = format!("\"{}\" --tray", exe.display());
+            set_run_value(GUI_VALUE, Some(cmd))
+        } else {
+            set_run_value(GUI_VALUE, None)
+        }
     }
 }
 

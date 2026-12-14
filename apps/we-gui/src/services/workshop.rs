@@ -341,6 +341,30 @@ fn fetch_preview_blocking(id: u64, url: &str) -> Result<image::Handle, String> {
 
 pub fn open_in_steam(id: u64) {
     let url = steam::workshop_item_steam_url(id);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open")
+            .arg(&url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        return;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let _ = Command::new("xdg-open")
         .arg(&url)
         .stdin(Stdio::null())
@@ -350,6 +374,12 @@ pub fn open_in_steam(id: u64) {
 }
 
 fn preview_cache_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local).join("we-layerd").join("workshop_previews"));
+        }
+    }
     if let Some(xdg) = env::var_os("XDG_CACHE_HOME") {
         let path = PathBuf::from(xdg);
         if !path.as_os_str().is_empty() {

@@ -6,6 +6,7 @@
 //! later launch now connects to that socket, asks the running instance to show
 //! its window, and exits.
 
+#[cfg(not(windows))]
 use std::path::PathBuf;
 
 /// Outcome of trying to become the primary instance.
@@ -144,6 +145,7 @@ mod imp {
     }
 }
 
+#[cfg(not(windows))]
 fn socket_path() -> PathBuf {
     #[cfg(unix)]
     {
@@ -210,12 +212,140 @@ fn user_id() -> u32 {
         .unwrap_or(0)
 }
 
+#[cfg(windows)]
+mod win_imp {
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex, OnceLock,
+        },
+        thread,
+    };
+    use windows_sys::Win32::{
+        Foundation::{
+            CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GENERIC_WRITE,
+            HANDLE, INVALID_HANDLE_VALUE,
+        },
+        Storage::FileSystem::{CreateFileW, WriteFile, OPEN_EXISTING, PIPE_ACCESS_INBOUND},
+        System::{
+            Pipes::{
+                ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+                PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+            },
+            Threading::CreateMutexW,
+        },
+    };
+    use super::Startup;
+
+    struct WinHandle(HANDLE);
+    unsafe impl Send for WinHandle {}
+    unsafe impl Sync for WinHandle {}
+
+    static MUTEX: OnceLock<Mutex<Option<WinHandle>>> = OnceLock::new();
+    static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    fn pipe_name_utf16() -> Vec<u16> {
+        let user = std::env::var("USERNAME")
+            .unwrap_or_else(|_| "default".to_string())
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect::<String>()
+            .to_ascii_lowercase();
+        format!("\\\\.\\pipe\\we-gui-single-instance-{user}\0").encode_utf16().collect()
+    }
+
+    fn signal_existing() {
+        let pipe_name = pipe_name_utf16();
+        let handle = unsafe {
+            CreateFileW(
+                pipe_name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            let msg = b"show";
+            let mut written: u32 = 0;
+            unsafe {
+                WriteFile(handle, msg.as_ptr(), msg.len() as u32, &mut written, std::ptr::null_mut());
+                CloseHandle(handle);
+            }
+        }
+    }
+
+    pub fn acquire() -> Startup {
+        let mutex_name: Vec<u16> = "Local\\we-gui-instance-lock\0".encode_utf16().collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
+        if handle.is_null() {
+            return Startup::Primary;
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(handle) };
+            signal_existing();
+            return Startup::AlreadyRunning;
+        }
+        let slot = MUTEX.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(WinHandle(handle));
+        }
+        let pipe_name = pipe_name_utf16();
+        let _ = thread::Builder::new().name("we-gui-single-instance".to_string()).spawn(move || {
+            let pipe = unsafe {
+                CreateNamedPipeW(
+                    pipe_name.as_ptr(),
+                    PIPE_ACCESS_INBOUND,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                    PIPE_UNLIMITED_INSTANCES,
+                    256,
+                    256,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if pipe == INVALID_HANDLE_VALUE {
+                return;
+            }
+            loop {
+                let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0
+                    || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                if connected {
+                    SHOW_REQUESTED.store(true, Ordering::Release);
+                    unsafe { DisconnectNamedPipe(pipe) };
+                }
+            }
+        });
+        Startup::Primary
+    }
+
+    pub fn take_show_request() -> bool {
+        SHOW_REQUESTED.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn release() {
+        if let Some(slot) = MUTEX.get() {
+            if let Ok(mut guard) = slot.lock() {
+                if let Some(h) = guard.take() {
+                    unsafe { CloseHandle(h.0) };
+                }
+            }
+        }
+    }
+}
+
 pub fn acquire() -> Startup {
     #[cfg(unix)]
     {
         imp::acquire(&socket_path())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        win_imp::acquire()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = socket_path();
         Startup::Primary
@@ -228,7 +358,11 @@ pub fn take_show_request() -> bool {
     {
         imp::take_show_request()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        win_imp::take_show_request()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }
@@ -237,6 +371,8 @@ pub fn take_show_request() -> bool {
 pub fn release() {
     #[cfg(unix)]
     imp::release();
+    #[cfg(windows)]
+    win_imp::release();
 }
 
 #[cfg(all(test, unix))]

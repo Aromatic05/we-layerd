@@ -84,6 +84,23 @@ impl Language {
             }
         }
 
+        #[cfg(target_os = "windows")]
+        {
+            let mut buf = [0u16; 85];
+            let len = unsafe {
+                windows_sys::Win32::Globalization::GetUserDefaultLocaleName(
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                )
+            };
+            if len > 1 {
+                let locale = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+                if let Some(language) = Self::from_locale(&locale) {
+                    return language;
+                }
+            }
+        }
+
         for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
             if let Ok(value) = std::env::var(key) {
                 for candidate in value.split(':') {
