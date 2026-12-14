@@ -1,0 +1,58 @@
+name: Update flake.lock
+
+on:
+  schedule:
+    # Run every Monday at 02:00 UTC.
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: update-flake-lock
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    name: Update nixpkgs in flake.lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Update nixpkgs input
+        id: update
+        run: |
+          nix flake update nixpkgs
+          if git diff --quiet flake.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify updated flake
+        if: steps.update.outputs.changed == 'true'
+        run: nix flake check -L
+
+      - name: Create Pull Request
+        if: steps.update.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/update-flake-lock
+          base: main
+          delete-branch: true
+          commit-message: 'chore(nix): update nixpkgs in flake.lock'
+          title: 'chore(nix): update nixpkgs in flake.lock'
+          body: |
+            Automated update of the `nixpkgs` input in `flake.lock`.
+
+            Verified with `nix flake check -L` in this workflow before opening the PR.
