@@ -182,6 +182,8 @@ type WeSessionSetRenderConfig =
 type WeSessionSetDmabufFormats =
     unsafe extern "C" fn(*mut we_session_t, *const u32, *const u64, u32) -> i32;
 type WeSessionSetMetalLayer = unsafe extern "C" fn(*mut we_session_t, *mut c_void) -> i32;
+type WeSessionSetWin32Window =
+    unsafe extern "C" fn(*mut we_session_t, *mut c_void, *mut c_void) -> i32;
 type WeSessionResizeOutput = unsafe extern "C" fn(*mut we_session_t, u32, u32) -> i32;
 type WeSessionSetUserPropertiesJson = unsafe extern "C" fn(*mut we_session_t, *const c_char) -> i32;
 type WeSessionApplyRuntimeSettings =
@@ -213,6 +215,7 @@ pub struct RendererLibrary {
     we_session_set_render_config: WeSessionSetRenderConfig,
     we_session_set_dmabuf_formats: WeSessionSetDmabufFormats,
     we_session_set_metal_layer: Option<WeSessionSetMetalLayer>,
+    we_session_set_win32_window: Option<WeSessionSetWin32Window>,
     we_session_resize_output: WeSessionResizeOutput,
     we_session_set_user_properties_json: WeSessionSetUserPropertiesJson,
     we_session_apply_runtime_settings: WeSessionApplyRuntimeSettings,
@@ -254,6 +257,12 @@ impl RendererLibrary {
         let we_session_set_metal_layer = unsafe {
             library
                 .get::<WeSessionSetMetalLayer>(b"we_session_set_metal_layer\0")
+                .ok()
+                .map(|symbol| *symbol)
+        };
+        let we_session_set_win32_window = unsafe {
+            library
+                .get::<WeSessionSetWin32Window>(b"we_session_set_win32_window\0")
                 .ok()
                 .map(|symbol| *symbol)
         };
@@ -306,6 +315,7 @@ impl RendererLibrary {
             we_session_set_render_config,
             we_session_set_dmabuf_formats,
             we_session_set_metal_layer,
+            we_session_set_win32_window,
             we_session_resize_output,
             we_session_set_user_properties_json,
             we_session_apply_runtime_settings,
@@ -333,6 +343,10 @@ impl RendererLibrary {
 
     pub fn supports_metal_layer(&self) -> bool {
         self.we_session_set_metal_layer.is_some()
+    }
+
+    pub fn supports_win32_window(&self) -> bool {
+        self.we_session_set_win32_window.is_some()
     }
 
     /// # Safety
@@ -393,6 +407,19 @@ impl RendererLibrary {
         ca_metal_layer: *mut c_void,
     ) -> Option<i32> {
         self.we_session_set_metal_layer.map(|function| function(session, ca_metal_layer))
+    }
+
+    /// # Safety
+    ///
+    /// `hwnd` must be a valid Win32 `HWND` (or null to detach) and `hinstance` a valid `HINSTANCE`
+    /// (or null).
+    pub unsafe fn session_set_win32_window(
+        &self,
+        session: *mut we_session_t,
+        hwnd: *mut c_void,
+        hinstance: *mut c_void,
+    ) -> Option<i32> {
+        self.we_session_set_win32_window.map(|function| function(session, hwnd, hinstance))
     }
 
     /// # Safety

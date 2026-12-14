@@ -1,16 +1,18 @@
+#[cfg(unix)]
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::{
     ffi::{c_void, CString},
-    os::fd::{FromRawFd, OwnedFd, RawFd},
     path::Path,
     sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(unix)]
+use we_renderer_sys::we_frame_kind_v1;
 use we_renderer_sys::{
-    self as sys, we_fill_mode_v1, we_frame_kind_v1, we_input_event_type_v2, we_media_state_v1,
-    we_render_config_v1, we_runtime_settings_v1, we_session_t, we_source_v1,
-    RendererLibrary as SysRendererLibrary,
+    self as sys, we_fill_mode_v1, we_input_event_type_v2, we_media_state_v1, we_render_config_v1,
+    we_runtime_settings_v1, we_session_t, we_source_v1, RendererLibrary as SysRendererLibrary,
 };
 
 #[derive(Debug, Clone)]
@@ -155,6 +157,7 @@ pub struct Session {
     source_state: Option<OwnedSourceState>,
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct DmabufPlane {
     pub fd: OwnedFd,
@@ -162,6 +165,7 @@ pub struct DmabufPlane {
     pub stride: u32,
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct DmabufFrame {
     pub width: u32,
@@ -176,6 +180,7 @@ pub struct DmabufFrame {
     pub planes: Vec<DmabufPlane>,
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct ShmFrame {
     pub width: u32,
@@ -187,6 +192,7 @@ pub struct ShmFrame {
     pub fd: OwnedFd,
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub enum Frame {
     Dmabuf(DmabufFrame),
@@ -256,6 +262,8 @@ pub enum Error {
     InvalidAudioSamples,
     #[error("loaded renderer library does not expose macOS CAMetalLayer presentation")]
     MetalLayerUnavailable,
+    #[error("loaded renderer library does not expose Win32 HWND presentation")]
+    Win32WindowUnavailable,
 }
 
 impl RendererLibrary {
@@ -270,6 +278,14 @@ impl RendererLibrary {
 
     pub fn supports_audio_samples(&self) -> bool {
         self.inner.supports_audio_samples()
+    }
+
+    pub fn supports_metal_layer(&self) -> bool {
+        self.inner.supports_metal_layer()
+    }
+
+    pub fn supports_win32_window(&self) -> bool {
+        self.inner.supports_win32_window()
     }
 
     pub fn create_session(&self, cache_path: Option<&Path>) -> Result<Session, Error> {
@@ -336,6 +352,7 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub fn frame_ready_fd(&self) -> Result<RawFd, Error> {
         let fd = unsafe { self.library.session_get_frame_ready_fd(self.raw) };
         if fd < 0 {
@@ -456,6 +473,22 @@ impl Session {
         self.check_status(status, "we_session_set_metal_layer")
     }
 
+    /// # Safety
+    ///
+    /// `hwnd` must be a valid Win32 `HWND` (or null to detach) that remains alive for the
+    /// duration of direct surface rendering on this session, and `hinstance` a valid `HINSTANCE`
+    /// (or null).
+    pub unsafe fn set_win32_window(
+        &mut self,
+        hwnd: *mut c_void,
+        hinstance: *mut c_void,
+    ) -> Result<(), Error> {
+        let Some(status) = self.library.session_set_win32_window(self.raw, hwnd, hinstance) else {
+            return Err(Error::Win32WindowUnavailable);
+        };
+        self.check_status(status, "we_session_set_win32_window")
+    }
+
     pub fn push_audio_samples(&mut self, samples: &[f32]) -> Result<(), Error> {
         if samples.is_empty()
             || samples.len() > 4096
@@ -488,10 +521,12 @@ impl Session {
         self.check_status(unsafe { self.library.session_tick(self.raw) }, "we_session_tick")
     }
 
+    #[cfg(unix)]
     pub fn acquire_frame(&mut self) -> Result<Option<Frame>, Error> {
         self.acquire_frame_with_reusable_buffers(0)
     }
 
+    #[cfg(unix)]
     pub fn acquire_frame_with_reusable_buffers(
         &mut self,
         reusable_buffer_mask: u32,
@@ -770,6 +805,7 @@ fn to_raw_input_event(event: InputEvent) -> sys::we_input_event_v2 {
     raw
 }
 
+#[cfg(unix)]
 fn frame_from_raw(raw: &sys::we_frame_v1) -> Result<Frame, Error> {
     match raw.kind {
         value if value == we_frame_kind_v1::WE_FRAME_KIND_DMABUF as u32 => {
@@ -814,6 +850,7 @@ fn frame_from_raw(raw: &sys::we_frame_v1) -> Result<Frame, Error> {
     }
 }
 
+#[cfg(unix)]
 fn duplicate_fd(fd: i32) -> Result<OwnedFd, Error> {
     let dup_fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
     if dup_fd < 0 {
@@ -824,12 +861,16 @@ fn duplicate_fd(fd: i32) -> Result<OwnedFd, Error> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::fd::AsRawFd;
 
+    #[cfg(unix)]
+    use super::{frame_from_raw, Frame};
     use super::{
-        encode_media_state, frame_from_raw, parse_diagnostics_json, to_raw_input_event,
-        DiagnosticSeverity, Frame, InputEvent, MediaImage, MediaPlaybackState, MediaState,
+        encode_media_state, parse_diagnostics_json, to_raw_input_event, DiagnosticSeverity,
+        InputEvent, MediaImage, MediaPlaybackState, MediaState,
     };
+    #[cfg(unix)]
     use we_renderer_sys::{we_dmabuf_plane_v1, we_frame_kind_v1, we_frame_v1};
 
     #[test]
@@ -842,6 +883,7 @@ mod tests {
         assert_eq!(raw.button, 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn dmabuf_frame_conversion_rejects_invalid_plane_count() {
         let raw = we_frame_v1 {
