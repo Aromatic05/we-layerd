@@ -7304,6 +7304,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "we-core",
  "we-renderer",
+ "windows 0.58.0",
  "windows-sys 0.59.0",
  "zbus 5.16.0",
 ]

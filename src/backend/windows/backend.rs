@@ -92,6 +92,7 @@ impl WallpaperBackend for WindowsBackend {
                 configured_muted: ctx.cfg.renderer.muted,
                 applied_muted: ctx.cfg.renderer.muted,
                 applied_fps: initial_fps,
+                media_generation: 0,
                 audio_generation: 0,
                 presented_frames: 0,
                 last_mouse_x: -1.0,
@@ -271,6 +272,15 @@ impl WallpaperBackend for WindowsBackend {
                         }
                     }
                 }
+
+                if snap.media_generation != out.media_generation {
+                    out.media_generation = snap.media_generation;
+                    if let Some(session) = out.session.as_mut() {
+                        if session.supports_media_state() {
+                            let _ = session.set_media_state(&snap.media);
+                        }
+                    }
+                }
             }
             if status_dirty {
                 publish_status(&mut ctx, &outputs, manual_paused);
@@ -337,6 +347,7 @@ struct WindowsOutputSession {
     configured_muted: bool,
     applied_muted: bool,
     applied_fps: i32,
+    media_generation: u64,
     audio_generation: u64,
     presented_frames: u64,
     last_mouse_x: f32,
@@ -496,6 +507,9 @@ fn start_scene_session(
     out.wallpaper_type = WallpaperType::Scene;
     out.applied_muted = out.configured_muted;
     out.paused = false;
+    out.media_generation = 0;
+    out.audio_generation = 0;
+    out.presented_frames = 0;
     out.session = Some(session);
     Ok(())
 }
@@ -638,6 +652,8 @@ fn publish_status(
         presentation.paused = paused || out.paused;
         let mut runtime = RuntimeDiagnostics::default();
         runtime.options_json = OptionsJsonDiagnostics::default();
+        runtime.media_integration_supported =
+            out.session.as_ref().is_some_and(RendererSession::supports_media_state);
         runtime.audio_integration_supported =
             out.session.as_ref().is_some_and(RendererSession::supports_audio_samples);
         (ctx.status_sink)(RuntimeStatusSnapshot {
