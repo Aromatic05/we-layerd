@@ -543,7 +543,9 @@ fn windows_pipe_name_utf16() -> Vec<u16> {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect::<String>();
-    format!(r"\\.\pipe\we-layerd-control-{user}\0").encode_utf16().collect()
+    format!("\\\\.\\pipe\\we-layerd-control-{}\0", user.to_ascii_lowercase())
+        .encode_utf16()
+        .collect()
 }
 
 #[cfg(windows)]
@@ -592,8 +594,8 @@ fn run_windows_pipe_server<F, H, S, P, R>(
         },
     };
 
-    loop {
-        let pipe = unsafe {
+    let pipe = loop {
+        let handle = unsafe {
             CreateNamedPipeW(
                 pipe_name.as_ptr(),
                 PIPE_ACCESS_DUPLEX,
@@ -605,10 +607,13 @@ fn run_windows_pipe_server<F, H, S, P, R>(
                 std::ptr::null(),
             )
         };
-        if pipe == INVALID_HANDLE_VALUE {
-            thread::sleep(std::time::Duration::from_millis(100));
-            continue;
+        if handle != INVALID_HANDLE_VALUE {
+            break handle;
         }
+        thread::sleep(std::time::Duration::from_millis(100));
+    };
+
+    loop {
         let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0
             || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
         if connected {
@@ -661,7 +666,10 @@ fn run_windows_pipe_server<F, H, S, P, R>(
             }
             unsafe { DisconnectNamedPipe(pipe) };
         }
-        unsafe { CloseHandle(pipe) };
+    }
+    #[allow(unreachable_code)]
+    unsafe {
+        CloseHandle(pipe);
     }
 }
 

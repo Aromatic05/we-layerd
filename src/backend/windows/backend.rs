@@ -364,20 +364,6 @@ fn start_scene_session(
         session.set_win32_window(out.host.hwnd_ptr(), out.host.hinstance_ptr())?;
     }
 
-    let fill_mode = fill_mode_from_config(cfg.renderer.fill_mode);
-    let render_width = cfg.renderer.render_width.unwrap_or(out.info.width).max(1);
-    let render_height = cfg.renderer.render_height.unwrap_or(out.info.height).max(1);
-    session.configure(RenderConfig {
-        width: render_width,
-        height: render_height,
-        enable_valid_layer: false,
-        prefer_dmabuf: false,
-        allow_shm_fallback: false,
-        msaa_samples: cfg.renderer.msaa_samples.max(1),
-        fill_mode,
-        rotation_degrees: 0,
-    })?;
-
     let source_uri = path_to_uri(&source_path);
     let assets_uri = if assets_path.as_os_str().is_empty() {
         String::new()
@@ -393,6 +379,20 @@ fn start_scene_session(
         volume: cfg.renderer.volume,
         muted: out.configured_muted,
         options_json: cfg.renderer.options_json.clone(),
+    })?;
+
+    let fill_mode = fill_mode_from_config(cfg.renderer.fill_mode);
+    let render_width = cfg.renderer.render_width.unwrap_or(out.info.width).max(1);
+    let render_height = cfg.renderer.render_height.unwrap_or(out.info.height).max(1);
+    session.configure(RenderConfig {
+        width: render_width,
+        height: render_height,
+        enable_valid_layer: false,
+        prefer_dmabuf: false,
+        allow_shm_fallback: false,
+        msaa_samples: cfg.renderer.msaa_samples.max(1),
+        fill_mode,
+        rotation_degrees: 0,
     })?;
     session.play()?;
 
