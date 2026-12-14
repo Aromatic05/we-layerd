@@ -7278,6 +7278,7 @@ dependencies = [
  "tray-icon",
  "we-core",
  "we-workshop",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7302,6 +7303,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "we-core",
  "we-renderer",
+ "windows-sys 0.59.0",
  "zbus 5.16.0",
 ]
 

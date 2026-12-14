@@ -11,19 +11,14 @@ pub const RENDERER_LIBRARY_NAME: &str = "libwallpaper-engine-renderer.so";
 pub const RENDERER_LIBRARY_OVERRIDE_ENV: &str = "WE_LAYERD_RENDERER_LIBRARY_PATH";
 
 fn user_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            #[cfg(target_os = "windows")]
-            {
-                std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                None
-            }
-        })
-        .map(PathBuf::from)
+    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(profile));
+    }
+    None
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {

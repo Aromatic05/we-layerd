@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feat/macos
+      - feat/windows
   pull_request:
 
 concurrency:
@@ -86,6 +87,37 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build daemon and GUI
+        run: cargo build --locked --target ${{ matrix.target }} -p we-layerd -p we-gui
+
+      - name: Run workspace tests
+        run: cargo test --locked --target ${{ matrix.target }} -p we-core -p we-renderer-sys -p we-renderer -p we-layerd -p we-gui
 
   gnome-extension:
     name: GNOME Shell extension tests

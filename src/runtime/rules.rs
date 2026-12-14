@@ -648,6 +648,204 @@ impl GnomeToplevelMonitor {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) struct WindowsToplevelMonitor;
+
+#[cfg(target_os = "windows")]
+impl WindowsToplevelMonitor {
+    pub(crate) fn connect() -> Result<Self> {
+        Ok(Self)
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<(Vec<String>, Vec<ToplevelActivity>)> {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+        use std::path::Path;
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, HWND, LPARAM, RECT},
+            Graphics::{
+                Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+                Gdi::{
+                    GetMonitorInfoW, MonitorFromWindow, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+                },
+            },
+            System::Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+                GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            },
+        };
+
+        std::thread::sleep(timeout);
+
+        let mut outputs: BTreeSet<String> = crate::backend::windows::outputs::enumerate_outputs()
+            .into_iter()
+            .map(|o| o.name)
+            .collect();
+
+        struct EnumCtx {
+            foreground: HWND,
+            outputs: BTreeSet<String>,
+            activities: Vec<ToplevelActivity>,
+        }
+
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+            let ctx = &mut *(lparam as *mut EnumCtx);
+            if hwnd.is_null() || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if (ex_style & WS_EX_TOOLWINDOW) != 0 && (ex_style & WS_EX_APPWINDOW) == 0 {
+                return 1;
+            }
+
+            let mut cloaked: u32 = 0;
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            ) == 0
+                && cloaked != 0
+            {
+                return 1;
+            }
+
+            let mut class_buf = [0u16; 128];
+            let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+            let class_name = if class_len > 0 {
+                String::from_utf16_lossy(&class_buf[..class_len as usize])
+            } else {
+                String::new()
+            };
+            if should_ignore_windows_class(&class_name) {
+                return 1;
+            }
+
+            let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let got_dwm_rect = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut rect as *mut RECT).cast::<c_void>(),
+                size_of::<RECT>() as u32,
+            ) == 0;
+            if !got_dwm_rect && GetWindowRect(hwnd, &mut rect) == 0 {
+                return 1;
+            }
+            if rect.right <= rect.left || rect.bottom <= rect.top {
+                return 1;
+            }
+
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if hmon.is_null() {
+                return 1;
+            }
+            let mut mon_info: MONITORINFOEXW = std::mem::zeroed();
+            mon_info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(hmon, (&mut mon_info as *mut MONITORINFOEXW).cast()) == 0 {
+                return 1;
+            }
+            let nul = mon_info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(mon_info.szDevice.len());
+            let raw_dev = String::from_utf16_lossy(&mon_info.szDevice[..nul]);
+            let output_name = crate::backend::windows::outputs::normalize_device_name(&raw_dev, 0);
+            ctx.outputs.insert(output_name.clone());
+
+            let mrc = mon_info.monitorInfo.rcMonitor;
+            let activated = hwnd == ctx.foreground;
+            let maximized = IsZoomed(hwnd) != 0;
+            let fullscreen = is_rect_covering_monitor(
+                (rect.left, rect.top, rect.right, rect.bottom),
+                (mrc.left, mrc.top, mrc.right, mrc.bottom),
+            );
+
+            let mut title_buf = [0u16; 256];
+            let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+            let title = if title_len > 0 {
+                String::from_utf16_lossy(&title_buf[..title_len as usize])
+            } else {
+                String::new()
+            };
+
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let app_id = query_process_stem(pid).unwrap_or(class_name);
+
+            ctx.activities.push(ToplevelActivity {
+                outputs: vec![output_name],
+                app_id,
+                title,
+                activated,
+                maximized,
+                fullscreen,
+            });
+            1
+        }
+
+        unsafe fn query_process_stem(pid: u32) -> Option<String> {
+            if pid == 0 {
+                return None;
+            }
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+            CloseHandle(handle);
+            if ok == 0 || len == 0 {
+                return None;
+            }
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            Path::new(&full)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        }
+
+        let mut ctx = EnumCtx {
+            foreground: unsafe { GetForegroundWindow() },
+            outputs: std::mem::take(&mut outputs),
+            activities: Vec::new(),
+        };
+        unsafe {
+            EnumWindows(Some(enum_proc), (&mut ctx as *mut EnumCtx) as LPARAM);
+        }
+        Ok((ctx.outputs.into_iter().collect(), ctx.activities))
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn is_rect_covering_monitor(win: (i32, i32, i32, i32), mon: (i32, i32, i32, i32)) -> bool {
+    let (wl, wt, wr, wb) = win;
+    let (ml, mt, mr, mb) = mon;
+    wr > wl && wb > wt && wl <= ml && wt <= mt && wr >= mr && wb >= mb
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn should_ignore_windows_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "WeLayerdWallpaperHostWindow"
+            | "Windows.UI.Core.CoreWindow"
+    )
+}
+
 fn gnome_activities(
     states: Vec<(String, String, String, bool, bool, bool)>,
 ) -> (Vec<String>, Vec<ToplevelActivity>) {
@@ -707,8 +905,9 @@ mod tests {
     use super::foreign_toplevel_poll_disconnect;
     use super::{
         decode_toplevel_states, gnome_activities,
-        policies_for_outputs, ForeignToplevelProbe, PauseState, RuleAction, RuleSet, RuntimePolicy,
-        ToplevelActivity, ToplevelRecord,
+        is_rect_covering_monitor, policies_for_outputs, should_ignore_windows_class,
+        ForeignToplevelProbe, PauseState, RuleAction, RuleSet, RuntimePolicy, ToplevelActivity,
+        ToplevelRecord,
     };
 
     #[test]
@@ -756,6 +955,20 @@ mod tests {
     fn foreign_toplevel_state_array_decodes_protocol_values() {
         let raw = [0_u32, 2, 3].into_iter().flat_map(u32::to_ne_bytes).collect::<Vec<_>>();
         assert_eq!(decode_toplevel_states(&raw), (true, true, true));
+    }
+
+    #[test]
+    fn windows_fullscreen_rect_and_shell_class_filters_behave_as_expected() {
+        assert!(is_rect_covering_monitor((0, 0, 1920, 1080), (0, 0, 1920, 1080)));
+        assert!(is_rect_covering_monitor((-8, -8, 1928, 1088), (0, 0, 1920, 1080)));
+        assert!(!is_rect_covering_monitor((0, 0, 1920, 1040), (0, 0, 1920, 1080)));
+        assert!(!is_rect_covering_monitor((0, 0, 0, 0), (0, 0, 1920, 1080)));
+
+        assert!(should_ignore_windows_class("Progman"));
+        assert!(should_ignore_windows_class("WorkerW"));
+        assert!(should_ignore_windows_class("Shell_TrayWnd"));
+        assert!(should_ignore_windows_class("WeLayerdWallpaperHostWindow"));
+        assert!(!should_ignore_windows_class("Chrome_WidgetWin_1"));
     }
 
     #[test]

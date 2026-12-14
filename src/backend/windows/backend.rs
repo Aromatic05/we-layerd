@@ -77,6 +77,7 @@ impl WallpaperBackend for WindowsBackend {
         let mut outputs: Vec<WindowsOutputSession> = Vec::new();
         for mon in monitors {
             let host = WallpaperHostWindow::create(&mon, target)?;
+            let initial_fps = effective_fps(ctx.cfg);
             let mut output_session = WindowsOutputSession {
                 info: mon,
                 host,
@@ -87,6 +88,7 @@ impl WallpaperBackend for WindowsBackend {
                 paused: false,
                 configured_muted: ctx.cfg.renderer.muted,
                 applied_muted: ctx.cfg.renderer.muted,
+                applied_fps: initial_fps,
                 last_mouse_x: -1.0,
                 last_mouse_y: -1.0,
             };
@@ -140,23 +142,29 @@ impl WallpaperBackend for WindowsBackend {
                         for out in &mut outputs {
                             set_output_paused(out, true);
                         }
+                        publish_status(&mut ctx, &outputs, manual_paused);
                     }
                     ControlCommand::Resume => {
                         manual_paused = false;
                         for out in &mut outputs {
-                            set_output_paused(out, false);
+                            let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+                            set_output_paused(out, snap.policy.pause);
                         }
+                        publish_status(&mut ctx, &outputs, manual_paused);
                     }
                     ControlCommand::Mute => {
+                        ctx.host_integrations.set_manual_muted(true);
                         for out in &mut outputs {
                             out.configured_muted = true;
                             apply_output_mute(out, true);
                         }
                     }
                     ControlCommand::Unmute => {
+                        ctx.host_integrations.set_manual_muted(false);
                         for out in &mut outputs {
                             out.configured_muted = false;
-                            apply_output_mute(out, false);
+                            let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+                            apply_output_mute(out, snap.policy.mute);
                         }
                     }
                     ControlCommand::LiveUpdate => {
@@ -180,19 +188,53 @@ impl WallpaperBackend for WindowsBackend {
 
             // Check playlist timers
             let now = Instant::now();
-            if let Ok(desired) = ctx.desired_cfg.lock().map(|g| g.clone()) {
-                for out in &mut outputs {
-                    if let Some(pl) = out.playlist.as_mut() {
-                        if let Some(selection) = pl.due_selection(now, |_| true) {
-                            let src = selection.source.clone();
-                            if let Err(err) =
-                                start_scene_session(out, &library_path, &src, &desired)
-                            {
-                                warn!(output = %out.info.name, error = %err, "playlist switch failed");
-                            }
+            let desired_snapshot =
+                ctx.desired_cfg.lock().map(|g| g.clone()).unwrap_or_else(|_| ctx.cfg.clone());
+            for out in &mut outputs {
+                if let Some(pl) = out.playlist.as_mut() {
+                    if let Some(selection) = pl.due_selection(now, |_| true) {
+                        let src = selection.source.clone();
+                        if let Err(err) =
+                            start_scene_session(out, &library_path, &src, &desired_snapshot)
+                        {
+                            warn!(output = %out.info.name, error = %err, "playlist switch failed");
                         }
                     }
                 }
+            }
+
+            // Apply host integration policies (window rules, session lock/idle, battery adaptive FPS/pause/mute)
+            let base_fps = effective_fps(&desired_snapshot);
+            let mut status_dirty = false;
+            for out in &mut outputs {
+                let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+                let effective_paused = manual_paused || snap.policy.pause;
+                if out.paused != effective_paused {
+                    set_output_paused(out, effective_paused);
+                    status_dirty = true;
+                }
+                let effective_muted = out.configured_muted || snap.policy.mute;
+                apply_output_mute(out, effective_muted);
+
+                let target_fps = snap
+                    .fps_limit
+                    .map(|cap| base_fps.min(cap.max(1) as i32))
+                    .unwrap_or(base_fps);
+                if out.applied_fps != target_fps {
+                    out.applied_fps = target_fps;
+                    if let Some(session) = out.session.as_mut() {
+                        let _ = session.apply_runtime_settings(RuntimeSettings {
+                            fps: Some(target_fps),
+                            speed: None,
+                            volume: None,
+                            muted: None,
+                            fill_mode: None,
+                        });
+                    }
+                }
+            }
+            if status_dirty {
+                publish_status(&mut ctx, &outputs, manual_paused);
             }
 
             // Forward mouse cursor if interactive
@@ -243,6 +285,7 @@ struct WindowsOutputSession {
     paused: bool,
     configured_muted: bool,
     applied_muted: bool,
+    applied_fps: i32,
     last_mouse_x: f32,
     last_mouse_y: f32,
 }

@@ -88,7 +88,7 @@ pub(crate) fn enumerate_outputs() -> Vec<WindowsOutputInfo> {
     outputs
 }
 
-fn normalize_device_name(raw: &str, index: usize) -> String {
+pub(crate) fn normalize_device_name(raw: &str, index: usize) -> String {
     let trimmed = raw.trim().trim_start_matches(r"\\.\").trim_start_matches(r"\\?\");
     if trimmed.is_empty() {
         format!("DISPLAY{}", index + 1)
