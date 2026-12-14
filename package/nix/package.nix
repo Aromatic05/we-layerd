@@ -3,6 +3,7 @@
   stdenv,
   rustPlatform,
   rendererSrc,
+  aws-lc,
   cmake,
   cudaSupport ? false,
   cudaPackages,
@@ -108,6 +109,7 @@ rustPlatform.buildRustPackage {
   ];
 
   buildInputs = [
+    aws-lc
     cef-binary
     directx-shader-compiler
     fontconfig
