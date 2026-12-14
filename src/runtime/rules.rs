@@ -688,6 +688,7 @@ fn decode_toplevel_states(raw: &[u8]) -> (bool, bool, bool) {
     (maximized, activated, fullscreen)
 }
 
+#[cfg(target_os = "linux")]
 fn foreign_toplevel_poll_disconnect(revents: libc::c_short) -> Option<&'static str> {
     if (revents & libc::POLLNVAL) != 0 {
         Some("invalid fd")
@@ -702,8 +703,10 @@ fn foreign_toplevel_poll_disconnect(revents: libc::c_short) -> Option<&'static s
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use super::foreign_toplevel_poll_disconnect;
     use super::{
-        decode_toplevel_states, foreign_toplevel_poll_disconnect, gnome_activities,
+        decode_toplevel_states, gnome_activities,
         policies_for_outputs, ForeignToplevelProbe, PauseState, RuleAction, RuleSet, RuntimePolicy,
         ToplevelActivity, ToplevelRecord,
     };
@@ -787,6 +790,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn poll_hangup_error_and_invalid_fd_are_disconnects() {
         for revents in [libc::POLLHUP, libc::POLLERR, libc::POLLNVAL] {
             assert!(foreign_toplevel_poll_disconnect(revents).is_some());

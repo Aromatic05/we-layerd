@@ -1,11 +1,15 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::ffi::c_void;
-use std::{os::fd::RawFd, path::Path};
+#[cfg(unix)]
+use std::os::fd::RawFd;
+use std::path::Path;
 
 use anyhow::{Context, Result};
+#[cfg(unix)]
+use we_renderer::Frame;
 use we_renderer::{
-    Frame, MediaState, RenderConfig, RendererDiagnostics, RendererLibrary, RuntimeSettings,
-    Session, Source,
+    MediaState, RenderConfig, RendererDiagnostics, RendererLibrary, RuntimeSettings, Session,
+    Source,
 };
 
 pub(crate) struct RendererSession {
@@ -35,6 +39,7 @@ impl RendererSession {
         self.session.set_source(&source).context("failed to set renderer source")
     }
 
+    #[cfg(unix)]
     pub(crate) fn frame_ready_fd(&self) -> Result<RawFd> {
         self.session.frame_ready_fd().context("failed to get renderer frame-ready fd")
     }
@@ -48,6 +53,17 @@ impl RendererSession {
         self.session
             .set_metal_layer(ca_metal_layer)
             .context("failed to bind CAMetalLayer to renderer session")
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) unsafe fn set_win32_window(
+        &mut self,
+        hwnd: *mut c_void,
+        hinstance: *mut c_void,
+    ) -> Result<()> {
+        self.session
+            .set_win32_window(hwnd, hinstance)
+            .context("failed to bind Win32 HWND to renderer session")
     }
 
     pub(crate) fn configure(&mut self, config: RenderConfig) -> Result<()> {
@@ -108,6 +124,7 @@ impl RendererSession {
         self.session.tick().context("renderer tick failed")
     }
 
+    #[cfg(unix)]
     pub(crate) fn acquire_frame(&mut self, reusable_buffer_mask: u32) -> Result<Option<Frame>> {
         self.session
             .acquire_frame_with_reusable_buffers(reusable_buffer_mask)

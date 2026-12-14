@@ -31,6 +31,8 @@ fn main() -> Result<()> {
             let names = backend::wayland_common::outputs::list_output_names()?;
             #[cfg(target_os = "macos")]
             let names = backend::macos::outputs::list_output_names()?;
+            #[cfg(target_os = "windows")]
+            let names = backend::windows::outputs::list_output_names()?;
             println!(
                 "{}",
                 serde_json::to_string(&names)?
@@ -42,6 +44,8 @@ fn main() -> Result<()> {
             let geometry = backend::wayland_common::outputs::list_output_geometry()?;
             #[cfg(target_os = "macos")]
             let geometry = backend::macos::outputs::list_output_geometry()?;
+            #[cfg(target_os = "windows")]
+            let geometry = backend::windows::outputs::list_output_geometry()?;
             println!(
                 "{}",
                 serde_json::to_string(&geometry)?

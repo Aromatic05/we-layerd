@@ -23,6 +23,8 @@ pub(crate) struct LocalTime {
 impl LocalTime {
     pub(crate) fn now() -> Option<Self> {
         // The clock is consulted only by the policy scheduler, never on the render path.
+        #[cfg(unix)]
+        {
         let mut seconds: libc::time_t = 0;
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         if unsafe { libc::time(&mut seconds) } < 0
@@ -36,6 +38,42 @@ impl LocalTime {
             day_of_year: (tm.tm_yday.max(0) as u16).saturating_add(1),
             utc_offset_minutes: (tm.tm_gmtoff / 60) as i32,
         })
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::{
+                Foundation::SYSTEMTIME,
+                System::{
+                    SystemInformation::GetLocalTime,
+                    Time::{
+                        GetTimeZoneInformation, TIME_ZONE_INFORMATION,
+                    },
+                },
+            };
+            const TIME_ZONE_ID_STANDARD: u32 = 1;
+            const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+            let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+            unsafe { GetLocalTime(&mut st) };
+            let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+            let tz_id = unsafe { GetTimeZoneInformation(&mut tzi) };
+            let bias = match tz_id {
+                TIME_ZONE_ID_DAYLIGHT => tzi.Bias + tzi.DaylightBias,
+                TIME_ZONE_ID_STANDARD => tzi.Bias + tzi.StandardBias,
+                _ => tzi.Bias,
+            };
+            let is_leap =
+                (st.wYear % 4 == 0 && st.wYear % 100 != 0) || (st.wYear % 400 == 0);
+            const MONTH_STARTS: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+            let month_idx = (st.wMonth.saturating_sub(1) as usize).min(11);
+            let leap_bonus = if is_leap && st.wMonth > 2 { 1 } else { 0 };
+            let day_of_year = MONTH_STARTS[month_idx] + leap_bonus + st.wDay;
+            Some(Self {
+                minute: st.wHour * 60 + st.wMinute,
+                weekday: (st.wDayOfWeek % 7) as u8,
+                day_of_year,
+                utc_offset_minutes: -bias,
+            })
+        }
     }
 }
 

@@ -909,6 +909,7 @@ mod tests {
         assert!(err.to_string().contains("exceeds the ABI limit"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn dmabuf_frame_conversion_accepts_omitted_reusable_fds() {
         let raw = we_frame_v1 {
@@ -939,6 +940,7 @@ mod tests {
         assert!(frame.planes.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn shm_frame_conversion_duplicates_fd() {
         let file = std::fs::File::open("/dev/null").expect("open /dev/null");
@@ -977,6 +979,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn unknown_frame_kind_returns_error() {
         let raw = we_frame_v1 {

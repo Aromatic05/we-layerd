@@ -27,9 +27,20 @@ pub const STEAM_API_ENV_VAR: &str = "WE_STEAM_API_PATH";
 pub const WALLPAPER_ENGINE_APP_ID: u32 = 431960;
 
 pub fn managed_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local_app_data) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local_app_data).join("we-layerd"));
+        }
+        let profile = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))?;
+        return Some(PathBuf::from(profile).join("AppData/Local/we-layerd"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
     let home = env::var_os("HOME")?;
     let xdg = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     Some(managed_data_dir_in(Path::new(&home), xdg.as_deref()))
+    }
 }
 
 pub fn managed_data_dir_in(home: &Path, xdg_data_home: Option<&Path>) -> PathBuf {
@@ -38,7 +49,12 @@ pub fn managed_data_dir_in(home: &Path, xdg_data_home: Option<&Path>) -> PathBuf
         let _ = xdg_data_home;
         home.join("Library/Application Support/we-layerd")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = xdg_data_home;
+        home.join("AppData/Local/we-layerd")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         if let Some(xdg) = xdg_data_home.filter(|p| !p.as_os_str().is_empty()) {
             xdg.join("we-layerd")
@@ -222,8 +238,19 @@ pub fn workshop_item_web_url(published_file_id: u64) -> String {
 }
 
 pub fn default_config_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(app_data) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(app_data).join("we-layerd").join("config.toml"));
+        }
+        let profile = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))?;
+        return Some(PathBuf::from(profile).join("AppData/Roaming/we-layerd/config.toml"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
     let home = env::var_os("HOME")?;
     Some(PathBuf::from(home).join(".config/we-layerd/config.toml"))
+    }
 }
 
 fn steam_common_roots() -> Vec<PathBuf> {
@@ -241,10 +268,40 @@ fn steam_workshop_roots() -> Vec<PathBuf> {
 }
 
 fn steam_library_roots() -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut roots = Vec::new();
+        let mut seen = HashSet::new();
+        let mut bases = Vec::new();
+        if let Some(pf86) = env::var_os("ProgramFiles(x86)").filter(|v| !v.is_empty()) {
+            bases.push(PathBuf::from(pf86).join("Steam"));
+        }
+        if let Some(pf) = env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+            bases.push(PathBuf::from(pf).join("Steam"));
+        }
+        for fallback in [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam", r"D:\Steam"] {
+            bases.push(PathBuf::from(fallback));
+        }
+        for base in bases {
+            if base.is_dir() && seen.insert(base.clone()) {
+                roots.push(base.clone());
+                let vdf = base.join("steamapps/libraryfolders.vdf");
+                for extra in parse_library_folder_paths(&vdf) {
+                    if extra.is_dir() && seen.insert(extra.clone()) {
+                        roots.push(extra);
+                    }
+                }
+            }
+        }
+        return roots;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
     let Some(home) = env::var_os("HOME") else {
         return Vec::new();
     };
     steam_library_roots_in(Path::new(&home))
+    }
 }
 
 fn steam_library_roots_in(home: &Path) -> Vec<PathBuf> {
@@ -359,7 +416,12 @@ mod tests {
             managed_data_dir_in(home, None),
             home.join("Library/Application Support/we-layerd")
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            managed_data_dir_in(home, None),
+            home.join("AppData/Local/we-layerd")
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             assert_eq!(
                 managed_data_dir_in(home, None),

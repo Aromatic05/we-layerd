@@ -20,7 +20,7 @@ use super::{
     appearance::detect_desktop_appearance,
     audio::{PulseAudioCapture, AUDIO_SPECTRUM_BINS},
     media::{self, MediaBridgeState},
-    power::{detect_power_reading, PowerReading, PowerState},
+    power::{detect_system_power_reading, PowerReading, PowerState},
     rules::{
         policies_for_outputs, ForeignToplevelMonitor, GnomeToplevelMonitor, RuleSet, RuntimePolicy,
         ToplevelActivity,
@@ -1076,7 +1076,7 @@ fn spawn_power_collector(
         .spawn(move || {
             while !shutdown.load(Ordering::Relaxed) {
                 let adaptive = desired_cfg.lock().map(|cfg| cfg.adaptive).unwrap_or_default();
-                let reading = detect_power_reading(std::path::Path::new("/sys/class/power_supply"));
+                let reading = detect_system_power_reading();
                 shared.update_power(reading, adaptive);
                 shared.update_appearance(detect_desktop_appearance());
                 for _ in 0..20 {

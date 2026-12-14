@@ -1188,7 +1188,10 @@ mod tests {
         let cfg = build_config(&settings, Path::new("/tmp/item/project.json"));
 
         assert_eq!(cfg.renderer.source, "/tmp/item");
-        assert_eq!(cfg.renderer.assets_path, "/steam/steamapps/common/wallpaper_engine/assets");
+        assert_eq!(
+            Path::new(&cfg.renderer.assets_path),
+            Path::new("/steam/steamapps/common/wallpaper_engine").join("assets")
+        );
         assert_eq!(cfg.renderer.fps, 144);
         assert_eq!(cfg.renderer.options_json.as_deref(), Some("{\"demo\":true}"));
         assert!(!cfg.general.interactive);

@@ -17,6 +17,8 @@ pub enum BackendKind {
     Gnome,
     #[cfg(target_os = "macos")]
     Macos,
+    #[cfg(target_os = "windows")]
+    Windows,
 }
 
 impl BackendKind {
@@ -26,6 +28,8 @@ impl BackendKind {
             Self::Gnome => "gnome",
             #[cfg(target_os = "macos")]
             Self::Macos => "macos",
+            #[cfg(target_os = "windows")]
+            Self::Windows => "windows",
         }
     }
 
@@ -36,6 +40,8 @@ impl BackendKind {
             Self::LayerShell | Self::Gnome => true,
             #[cfg(target_os = "macos")]
             Self::Macos => true,
+            #[cfg(target_os = "windows")]
+            Self::Windows => true,
         }
     }
 }
