@@ -15,11 +15,13 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, FindWindowW,
-        GetWindowLongW, RegisterClassExW, RegisterWindowMessageW, SendMessageTimeoutW, SetParent,
-        SetWindowPos, ShowWindow, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, GWL_EXSTYLE, SMTO_NORMAL,
-        SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_DISPLAYCHANGE, WNDCLASSEXW, WS_CHILD,
-        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-        WS_EX_TOOLWINDOW, WS_VISIBLE,
+        GetWindowLongW, RegisterClassExW, RegisterWindowMessageW, SendMessageTimeoutW,
+        SetLayeredWindowAttributes, SetParent, SetWindowPos, ShowWindow, CS_HREDRAW, CS_OWNDC,
+        CS_VREDRAW, GWL_EXSTYLE, HWND_BOTTOM, LWA_ALPHA, SMTO_NORMAL, SWP_NOACTIVATE,
+        SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_DISPLAYCHANGE,
+        WM_WINDOWPOSCHANGING, WINDOWPOS, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
     },
 };
 
@@ -49,6 +51,9 @@ pub(crate) struct DesktopAttachmentTarget {
     /// If non-null (Windows 11 24H2+ raised desktop), insert our window right behind this
     /// `SHELLDLL_DefView` child so desktop icons stay on top while Vulkan renders behind them.
     pub(crate) insert_after: HWND,
+    /// On Windows 11 24H2+ raised desktop, the `WorkerW` child inside `Progman` that hosts the
+    /// static system wallpaper and must be kept behind our layered host window.
+    pub(crate) workerw: HWND,
     pub(crate) is_raised_desktop_24h2: bool,
 }
 
@@ -87,14 +92,25 @@ pub(crate) fn discover_desktop_attachment_target() -> Result<DesktopAttachmentTa
                 std::ptr::null(),
             )
         };
+        let workerw_cls = to_wide("WorkerW");
+        let workerw = unsafe {
+            FindWindowExW(
+                progman,
+                std::ptr::null_mut(),
+                workerw_cls.as_ptr(),
+                std::ptr::null(),
+            )
+        };
         info!(
             progman = ?progman,
             defview = ?defview,
+            workerw = ?workerw,
             "detected Windows 11 24H2+ raised desktop (WS_EX_NOREDIRECTIONBITMAP); attaching inside Progman behind SHELLDLL_DefView"
         );
         return Ok(DesktopAttachmentTarget {
             parent: progman,
             insert_after: defview,
+            workerw,
             is_raised_desktop_24h2: true,
         });
     }
@@ -145,6 +161,7 @@ pub(crate) fn discover_desktop_attachment_target() -> Result<DesktopAttachmentTa
         return Ok(DesktopAttachmentTarget {
             parent: state.found_workerw,
             insert_after: std::ptr::null_mut(),
+            workerw: std::ptr::null_mut(),
             is_raised_desktop_24h2: false,
         });
     }
@@ -153,6 +170,7 @@ pub(crate) fn discover_desktop_attachment_target() -> Result<DesktopAttachmentTa
     Ok(DesktopAttachmentTarget {
         parent: progman,
         insert_after: std::ptr::null_mut(),
+        workerw: std::ptr::null_mut(),
         is_raised_desktop_24h2: false,
     })
 }
@@ -187,7 +205,10 @@ unsafe extern "system" fn host_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_DISPLAYCHANGE {
+    if msg == WM_WINDOWPOSCHANGING && lparam != 0 {
+        let wp = &mut *(lparam as *mut WINDOWPOS);
+        wp.hwndInsertAfter = HWND_BOTTOM;
+    } else if msg == WM_DISPLAYCHANGE {
         DISPLAY_CHANGED.store(true, Ordering::Relaxed);
     } else {
         let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
@@ -202,6 +223,7 @@ pub(crate) struct WallpaperHostWindow {
     hwnd: HWND,
     hinstance: HINSTANCE,
     parent: HWND,
+    hidden_workerw: HWND,
 }
 
 impl WallpaperHostWindow {
@@ -221,20 +243,44 @@ impl WallpaperHostWindow {
 
         let cls_name: Vec<u16> = HOST_CLASS_NAME.encode_utf16().collect();
         let title = to_wide(&format!("we-layerd ({})", output.name));
-        let style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-        let ex_style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        // Windows 11 24H2+ raised desktop (`Progman` with `WS_EX_NOREDIRECTIONBITMAP`):
+        // `Progman` itself has no GDI surface and `SHELLDLL_DefView` is a transparent
+        // `WS_EX_LAYERED` child holding only the desktop icons, while `WorkerW` draws the static
+        // wallpaper. Cross-process `SetParent` into `Progman` breaks Vulkan WSI (`vkCreateWin32SurfaceKHR`
+        // flip-model swapchains) on Intel/DXGI drivers, so we keep a top-level `WS_POPUP |
+        // WS_EX_LAYERED` window anchored at `HWND_BOTTOM` right behind `Progman` and hide
+        // `WorkerW` while active (restoring it on drop). This works uniformly for Vulkan Scenes,
+        // Media Foundation DirectComposition Videos, and Edge WebView2.
+        let (create_x, create_y, create_style, create_ex_style, create_parent) =
+            if target.is_raised_desktop_24h2 {
+                (
+                    output.left,
+                    output.top,
+                    WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                    std::ptr::null_mut(),
+                )
+            } else {
+                (
+                    rel_x,
+                    rel_y,
+                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    target.parent,
+                )
+            };
 
         let hwnd = unsafe {
             CreateWindowExW(
-                ex_style,
+                create_ex_style,
                 cls_name.as_ptr(),
                 title.as_ptr(),
-                style,
-                rel_x,
-                rel_y,
+                create_style,
+                create_x,
+                create_y,
                 w,
                 h,
-                target.parent,
+                create_parent,
                 std::ptr::null_mut(),
                 hinstance,
                 std::ptr::null(),
@@ -244,18 +290,37 @@ impl WallpaperHostWindow {
             return Err(anyhow!("CreateWindowExW failed for output {}", output.name));
         }
 
+        let mut hidden_workerw: HWND = std::ptr::null_mut();
         unsafe {
-            SetParent(hwnd, target.parent);
-            SetWindowPos(
-                hwnd,
-                target.insert_after,
-                rel_x,
-                rel_y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            if target.is_raised_desktop_24h2 {
+                let _ = SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                SetWindowPos(
+                    hwnd,
+                    HWND_BOTTOM,
+                    output.left,
+                    output.top,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                if !target.workerw.is_null() {
+                    ShowWindow(target.workerw, SW_HIDE);
+                    hidden_workerw = target.workerw;
+                }
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                SetParent(hwnd, target.parent);
+                SetWindowPos(
+                    hwnd,
+                    target.insert_after,
+                    rel_x,
+                    rel_y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
         }
 
         info!(
@@ -269,7 +334,7 @@ impl WallpaperHostWindow {
             "created Windows wallpaper host window"
         );
 
-        Ok(Self { hwnd, hinstance, parent: target.parent })
+        Ok(Self { hwnd, hinstance, parent: target.parent, hidden_workerw })
     }
 
     pub(crate) fn hwnd_ptr(&self) -> *mut c_void {
@@ -291,17 +356,35 @@ impl WallpaperHostWindow {
         let w = output.width as i32;
         let h = output.height as i32;
         unsafe {
-            SetParent(self.hwnd, target.parent);
-            SetWindowPos(
-                self.hwnd,
-                target.insert_after,
-                rel_x,
-                rel_y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            if target.is_raised_desktop_24h2 {
+                let _ = SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA);
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_BOTTOM,
+                    output.left,
+                    output.top,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                if !target.workerw.is_null() {
+                    ShowWindow(target.workerw, SW_HIDE);
+                    self.hidden_workerw = target.workerw;
+                }
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                SetParent(self.hwnd, target.parent);
+                SetWindowPos(
+                    self.hwnd,
+                    target.insert_after,
+                    rel_x,
+                    rel_y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
         }
         self.parent = target.parent;
     }
@@ -310,6 +393,10 @@ impl WallpaperHostWindow {
 impl Drop for WallpaperHostWindow {
     fn drop(&mut self) {
         unsafe {
+            if !self.hidden_workerw.is_null() {
+                ShowWindow(self.hidden_workerw, SW_SHOW);
+                self.hidden_workerw = std::ptr::null_mut();
+            }
             if !self.hwnd.is_null() {
                 DestroyWindow(self.hwnd);
                 self.hwnd = std::ptr::null_mut();

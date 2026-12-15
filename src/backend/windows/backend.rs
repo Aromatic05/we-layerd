@@ -121,6 +121,7 @@ impl WallpaperBackend for WindowsBackend {
         let exit_reason;
         let mut last_tick = Instant::now();
         let mut last_topology_check = Instant::now();
+        let mut last_status_publish = Instant::now();
 
         loop {
             pump_win32_messages();
@@ -334,7 +335,8 @@ impl WallpaperBackend for WindowsBackend {
                         }
                     }
                 }
-                if first_frame_presented {
+                if first_frame_presented || last_status_publish.elapsed() >= Duration::from_secs(1) {
+                    last_status_publish = Instant::now();
                     publish_status(&mut ctx, &outputs, manual_paused);
                 }
             }
