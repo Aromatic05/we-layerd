@@ -18,6 +18,10 @@ pub(crate) struct ScanCompletion {
 }
 
 impl LibraryScanScheduler {
+    pub(crate) fn is_scanning(&self) -> bool {
+        self.active_generation.is_some() || self.pending.is_some()
+    }
+
     pub(crate) fn request(&mut self, workshop_path: String) -> Option<ScanRequest> {
         self.generation = self.generation.wrapping_add(1);
         let request = ScanRequest { generation: self.generation, workshop_path };

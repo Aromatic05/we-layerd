@@ -38,12 +38,32 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         .map(|p| p.total_matching)
         .unwrap_or(0);
 
-    let search_bar = text_input(language.text(Text::SearchWorkshop), search_text)
+    let search_input = crate::ui::search_input::clearable(
+        text_input(language.text(Text::SearchWorkshop), search_text)
             .id("workshop.search")
             .on_input(|val| Message::Workshop(WorkshopMessage::SearchTextChanged(val)))
             .on_submit(Message::Workshop(WorkshopMessage::SubmitSearch))
             .padding(12)
-            .style(search_style);
+            .width(Fill)
+            .style(search_style),
+        Message::Workshop(WorkshopMessage::SearchTextChanged(String::new())),
+    );
+    let search_bar: Element<'_, Message> = if search_text.is_empty() {
+        container(search_input).width(Fill).into()
+    } else {
+        row![
+            container(search_input).width(Fill),
+            crate::ui::close_button_sized(
+                Message::Workshop(WorkshopMessage::SearchTextChanged(String::new())),
+                34.0,
+                15.0,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Vertical::Center)
+        .width(Fill)
+        .into()
+    };
     let filter_bar = row![
         sort_chips(sort, language).wrap().vertical_spacing(8),
         type_chips(type_filter, language),

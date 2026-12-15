@@ -202,7 +202,7 @@ pub(crate) fn view<'a>(
             content = content.push(iced::widget::tooltip(
                 text(key).size(11).style(text::secondary),
                 container(text(&property.key).size(12))
-                    .width(400)
+                    .max_width(300)
                     .padding(8)
                     .style(detail::section_style),
                 iced::widget::tooltip::Position::Top,

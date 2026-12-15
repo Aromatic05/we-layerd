@@ -283,7 +283,8 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::PaneResized(event) => {
             let ratio = clamp_library_ratio(app.viewport_width, event.ratio);
             app.panes.resize(event.split, ratio);
-            app.library_viewport_width = (app.viewport_width * ratio).max(MIN_LIBRARY_WIDTH);
+            app.library_viewport_width =
+                (app.viewport_width * ratio - 48.0).max(MIN_LIBRARY_WIDTH - 48.0);
             refresh_visible_gif_previews(app)
         }
         Message::AssetsPathChanged(value) => {
@@ -1081,10 +1082,11 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             if let pane_grid::Node::Split { id, ratio, .. } = app.panes.layout() {
                 let (id, ratio) = (*id, clamp_library_ratio(size.width, *ratio));
                 app.panes.resize(id, ratio);
-                app.library_viewport_width = (size.width * ratio).max(MIN_LIBRARY_WIDTH);
+                app.library_viewport_width =
+                    (size.width * ratio - 48.0).max(MIN_LIBRARY_WIDTH - 48.0);
             }
             if app.sidebar.is_none() {
-                app.library_viewport_width = size.width.max(180.0);
+                app.library_viewport_width = (size.width - 48.0).max(180.0);
             }
             refresh_visible_gif_previews(app)
         }
@@ -1099,6 +1101,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.animated_previews.clear();
                 app.gif_preview_desired.clear();
                 app.gif_preview_loading.clear();
+                app.workshop.clear_preview_handles();
                 super::workshop_update::maybe_disconnect_helper(app);
             }
             Task::none()

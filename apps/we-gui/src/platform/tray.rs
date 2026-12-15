@@ -1,7 +1,7 @@
 use std::sync::mpsc::{self, Receiver};
 
 use tray_icon::{
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, TrayIcon, TrayIconBuilder,
 };
 
@@ -108,12 +108,15 @@ impl TrayItems {
 
     fn append_to(&self, menu: &Menu) -> Result<(), tray_icon::menu::Error> {
         menu.append(&self.show)?;
+        menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&self.play)?;
         menu.append(&self.next_playlist)?;
-        menu.append(&self.stop)?;
         menu.append(&self.pause)?;
         menu.append(&self.resume)?;
+        menu.append(&self.stop)?;
+        menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&self.mute)?;
+        menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&self.quit)
     }
 
@@ -142,15 +145,18 @@ fn new_linux(
 ) -> Result<TrayController, Box<dyn std::error::Error + Send + Sync>> {
     let (tx, rx) = mpsc::channel::<TrayAction>();
     let (command_tx, command_rx) = mpsc::channel::<TrayCommand>();
+    let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     std::thread::spawn(move || {
-        if gtk::init().is_err() {
+        if let Err(err) = gtk::init() {
+            let _ = init_tx.send(Err(format!("gtk::init failed: {err}")));
             return;
         }
 
         let menu = Menu::new();
         let items = TrayItems::new(language);
 
-        if items.append_to(&menu).is_err() {
+        if let Err(err) = items.append_to(&menu) {
+            let _ = init_tx.send(Err(format!("tray menu build failed: {err}")));
             return;
         }
 
@@ -189,17 +195,27 @@ fn new_linux(
             }
         }));
 
-        let Ok(icon) = simple_icon() else {
-            return;
+        let icon = match simple_icon() {
+            Ok(icon) => icon,
+            Err(err) => {
+                let _ = init_tx.send(Err(format!("tray icon render failed: {err}")));
+                return;
+            }
         };
-        let Ok(_tray) = TrayIconBuilder::new()
-            .with_tooltip("we-gui")
+        let _tray = match TrayIconBuilder::new()
+            .with_tooltip("WE Layerd")
             .with_menu(Box::new(menu))
             .with_icon(icon)
             .build()
-        else {
-            return;
+        {
+            Ok(tray) => tray,
+            Err(err) => {
+                let _ = init_tx.send(Err(format!("tray icon creation failed: {err}")));
+                return;
+            }
         };
+
+        let _ = init_tx.send(Ok(()));
 
         gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
             while let Ok(command) = command_rx.try_recv() {
@@ -222,7 +238,11 @@ fn new_linux(
         gtk::main();
     });
 
-    Ok(TrayController { _tray: None, rx, command_tx })
+    match init_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(Ok(())) => Ok(TrayController { _tray: None, rx, command_tx }),
+        Ok(Err(err)) => Err(err.into()),
+        Err(err) => Err(format!("tray initialization timed out: {err}").into()),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -235,7 +255,7 @@ fn new_other(
 
     let icon = simple_icon()?;
     let tray = TrayIconBuilder::new()
-        .with_tooltip("we-gui")
+        .with_tooltip("WE Layerd")
         .with_menu(Box::new(menu))
         .with_icon(icon)
         .build()?;

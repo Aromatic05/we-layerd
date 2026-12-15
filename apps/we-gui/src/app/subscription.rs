@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use iced::{window, Subscription};
 
-use crate::domain::{library_grid::gif_tick_needed, workshop::WorkshopMessage};
+use crate::domain::{
+    library_grid::gif_tick_needed, ui_state::MainView, workshop::WorkshopMessage,
+};
 
 use super::{App, Message};
 
@@ -16,8 +18,11 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
         Duration::from_secs(10)
     };
     let mut subscriptions = vec![
-        iced::keyboard::listen().filter_map(|event| {
-            let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        iced::event::listen_with(|event, status, _window| {
+            let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key, modifiers, ..
+            }) = event
+            else {
                 return None;
             };
             match key {
@@ -26,7 +31,9 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
                 {
                     Some(Message::FocusSearch)
                 }
-                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+                    if status == iced::event::Status::Ignored =>
+                {
                     Some(Message::EscapePressed)
                 }
                 _ => None,
@@ -41,7 +48,7 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
     ];
     if window_open {
         subscriptions.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::ThemeTick));
-        if gif_tick_needed(app.animated_previews.len()) {
+        if app.main_view == MainView::Library && gif_tick_needed(app.animated_previews.len()) {
             subscriptions.push(iced::time::every(GIF_TICK_INTERVAL).map(|_| Message::GifTick));
         }
     }

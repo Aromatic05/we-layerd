@@ -137,14 +137,13 @@ fn sidebar_view(app: &App, sidebar: Sidebar) -> Element<'_, Message> {
             .selected_id
             .as_deref()
             .and_then(|id| app.entries.iter().find(|entry| entry.id == id))
+            .and_then(|entry| {
+                app.launch_settings.wallpapers.get(&entry.id).map(|settings| (entry, settings))
+            })
         {
-            Some(entry) => detail::view(detail::DetailViewState {
+            Some((entry, settings)) => detail::view(detail::DetailViewState {
                 entry,
-                settings: app
-                    .launch_settings
-                    .wallpapers
-                    .get(&entry.id)
-                    .expect("selected wallpaper must have a profile"),
+                settings,
                 schema: &app.selected_schema,
                 property_filter: &app.property_filter,
                 fps_input: &app.fps_input,

@@ -128,7 +128,7 @@ pub(crate) fn update(app: &mut App, message: WorkshopMessage) -> Task<Message> {
             app.workshop.preview_loading.remove(&id);
             match result {
                 Ok(handle) => {
-                    app.workshop.preview_handles.insert(id, handle);
+                    app.workshop.insert_preview_handle(id, handle);
                     app.workshop.preview_failed.remove(&id);
                 }
                 Err(_) => {
@@ -632,10 +632,7 @@ fn open_auth_modal(app: &mut App) -> Task<Message> {
     app.workshop.auth_modal_open = true;
     app.workshop.auth_use_credentials = false;
     reset_auth_form(app);
-    Task::batch([
-        auth_request(app, workshop_service::auth_start_qr()),
-        iced::widget::operation::focus("steam.modal"),
-    ])
+    auth_request(app, workshop_service::auth_start_qr())
 }
 
 fn reset_auth_form(app: &mut App) {

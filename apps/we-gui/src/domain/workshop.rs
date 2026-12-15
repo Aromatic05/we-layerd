@@ -1,7 +1,9 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
 };
+
+const MAX_WORKSHOP_PREVIEW_HANDLES: usize = 96;
 
 use iced::widget::image;
 use we_core::wallpaper::WallpaperEntry;
@@ -113,6 +115,7 @@ pub(crate) struct WorkshopState {
     pub cache: WorkshopCache,
     pub cache_path: Option<PathBuf>,
     pub preview_handles: HashMap<u64, image::Handle>,
+    pub preview_order: VecDeque<u64>,
     pub preview_loading: HashSet<u64>,
     pub preview_failed: HashSet<u64>,
     pub pending_actions: HashSet<u64>,
@@ -154,6 +157,7 @@ impl Default for WorkshopState {
             cache,
             cache_path,
             preview_handles: HashMap::new(),
+            preview_order: VecDeque::new(),
             preview_loading: HashSet::new(),
             preview_failed: HashSet::new(),
             pending_actions: HashSet::new(),
@@ -200,9 +204,49 @@ impl WorkshopState {
         }
     }
 
+    pub fn insert_preview_handle(&mut self, id: u64, handle: image::Handle) {
+        self.preview_order.retain(|existing| *existing != id);
+        self.preview_order.push_back(id);
+        self.preview_handles.insert(id, handle);
+        while self.preview_handles.len() > MAX_WORKSHOP_PREVIEW_HANDLES {
+            let Some(oldest) = self.preview_order.pop_front() else {
+                break;
+            };
+            self.preview_handles.remove(&oldest);
+        }
+    }
+
+    pub fn clear_preview_handles(&mut self) {
+        self.preview_handles.clear();
+        self.preview_order.clear();
+        self.preview_loading.clear();
+    }
+
     pub fn cached_items(&self) -> Vec<we_workshop::protocol::WorkshopItem> {
         let mut items: Vec<_> = self.cache.items.values().cloned().collect();
         items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
         items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_handles_evict_oldest_entries_at_capacity() {
+        let mut ws = WorkshopState::default();
+        for id in 1..=(MAX_WORKSHOP_PREVIEW_HANDLES as u64 + 10) {
+            ws.insert_preview_handle(id, image::Handle::from_bytes(vec![0u8]));
+        }
+        assert_eq!(ws.preview_handles.len(), MAX_WORKSHOP_PREVIEW_HANDLES);
+        assert!(!ws.preview_handles.contains_key(&1));
+        assert!(!ws.preview_handles.contains_key(&10));
+        assert!(ws.preview_handles.contains_key(&11));
+        assert!(ws.preview_handles.contains_key(&(MAX_WORKSHOP_PREVIEW_HANDLES as u64 + 10)));
+
+        ws.clear_preview_handles();
+        assert!(ws.preview_handles.is_empty());
+        assert!(ws.preview_order.is_empty());
     }
 }

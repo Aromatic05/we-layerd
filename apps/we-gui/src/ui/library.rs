@@ -38,11 +38,21 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         HashSet::new()
     };
     let playback_paused = app.playback_paused;
-    let library_empty = entries.is_empty() && app.search_query.trim().is_empty();
+    let is_scanning = app.library_scan.is_scanning();
+    let library_empty = entries.is_empty() && app.search_query.trim().is_empty() && !is_scanning;
     let scroll_y = app.library_scroll_y;
     let viewport_height = app.library_viewport_height;
     let grid = responsive(move |size| {
         if filtered_entry_indices.is_empty() {
+            if entries.is_empty() && is_scanning {
+                return container(
+                    text(language.text(Text::WorkshopLoading)).size(15).color(colors().fg_dim),
+                )
+                .width(Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .padding(48)
+                .into();
+            }
             if library_empty {
                 return container(
                     column![
@@ -96,16 +106,32 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let search_query = app.search_query.as_str();
     let type_filter = app.type_filter;
     let search = responsive(move |size| {
-        let input = text_input(language.text(Text::SearchWallpapers), search_query)
-            .id("library.search")
-            .on_input(Message::SearchChanged)
-            .padding(12)
-            .style(search_style);
+        let input = crate::ui::search_input::clearable(
+            text_input(language.text(Text::SearchWallpapers), search_query)
+                .id("library.search")
+                .on_input(Message::SearchChanged)
+                .padding(12)
+                .width(Fill)
+                .style(search_style),
+            Message::SearchChanged(String::new()),
+        );
+        let search_row: Element<'_, Message> = if search_query.is_empty() {
+            container(input).width(Fill).into()
+        } else {
+            row![
+                container(input).width(Fill),
+                crate::ui::close_button_sized(Message::SearchChanged(String::new()), 34.0, 15.0),
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center)
+            .width(Fill)
+            .into()
+        };
         let filters = filter_chips(type_filter, language);
         if size.width >= 620.0 {
-            row![input.width(Fill), filters].spacing(12).align_y(Vertical::Center).into()
+            row![search_row, filters].spacing(12).align_y(Vertical::Center).into()
         } else {
-            column![input, filters.wrap().vertical_spacing(8)].spacing(8).into()
+            column![search_row, filters.wrap().vertical_spacing(8)].spacing(8).into()
         }
     })
     .height(Length::Shrink);
