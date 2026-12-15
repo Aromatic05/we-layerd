@@ -4,7 +4,16 @@ pub(super) fn text(key: Text) -> &'static str {
     match key {
         Text::RefreshLibrary => "Refresh",
         Text::SearchWallpapers => "Search wallpapers",
-        Text::SearchProperties => "Search properties…  Ctrl+F",
+        Text::SearchProperties => {
+            #[cfg(target_os = "macos")]
+            {
+                "Search properties…  ⌘F"
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "Search properties…  Ctrl+F"
+            }
+        }
         Text::ClearSearch => "Clear",
         Text::ModifiedProperties => "Modified only",
         Text::ShowInternalProperties => "Show internal properties",
@@ -79,13 +88,13 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::SceneAnyDisplay => "Any display setup",
         Text::SceneAddDisplay => "Add display name",
         Text::SceneInvalidDisplay => {
-            #[cfg(target_os = "macos")]
-            {
-                "Enter a valid display name."
-            }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             {
                 "Enter a valid Wayland display name, e.g. DP-1."
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                "Enter a valid display name."
             }
         }
         Text::SceneBatteryFps => "Battery FPS cap (blank = unlimited)",
@@ -145,9 +154,13 @@ pub(super) fn text(key: Text) -> &'static str {
             {
                 "Launches WE Layerd in the menu bar on login and restores your saved wallpaper configuration. Quitting the menu bar app also stops wallpapers."
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
             {
-            "Enables the systemd user service for future graphical logins and applies the saved wallpaper configuration."
+                "Starts we-layerd automatically when you sign in to Windows and restores your saved wallpaper configuration."
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                "Enables the systemd user service for future graphical logins and applies the saved wallpaper configuration."
             }
         }
         Text::StartOnLoginManagedDescription => "Managed by system configuration.",
@@ -167,7 +180,16 @@ pub(super) fn text(key: Text) -> &'static str {
             "Loops visible, automatically started scene sounds authored as single; start-silent sounds are unchanged."
         }
         Text::HostIntegrations => "Host integrations",
-        Text::MediaIntegration => "Expose MPRIS media state to scene wallpapers",
+        Text::MediaIntegration => {
+            #[cfg(target_os = "windows")]
+            {
+                "Expose Windows media state to scene wallpapers"
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                "Expose MPRIS media state to scene wallpapers"
+            }
+        }
         Text::MediaIntegrationDescription => {
             "Shares playback state and track metadata with compatible SceneScript wallpapers."
         }
@@ -177,9 +199,13 @@ pub(super) fn text(key: Text) -> &'static str {
             {
                 "Captures desktop audio via CoreAudio Process Tap and sends a 64-bin stereo spectrum to compatible wallpapers."
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
             {
-            "Captures the selected PulseAudio/PipeWire monitor and sends a 64-bin stereo spectrum to compatible wallpapers."
+                "Captures desktop audio via WASAPI loopback and sends a 64-bin stereo spectrum to compatible wallpapers."
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                "Captures the selected PulseAudio/PipeWire monitor and sends a 64-bin stereo spectrum to compatible wallpapers."
             }
         }
         Text::AudioMonitorSource => "Audio monitor source",
@@ -209,13 +235,13 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::Display => "Display",
         Text::ApplyToDisplays => "Apply to displays",
         Text::NoWaylandDisplaysDetected => {
-            #[cfg(target_os = "macos")]
-            {
-                "No displays detected."
-            }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             {
                 "No Wayland displays detected."
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                "No displays detected."
             }
         }
         Text::RenderResolution => "Render resolution",
@@ -242,9 +268,13 @@ pub(super) fn text(key: Text) -> &'static str {
             {
                 "Run diagnostics to inspect macOS backend capabilities, renderer library, and paths."
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
             {
-            "Run diagnostics to inspect Wayland protocols, renderer library, and paths."
+                "Run diagnostics to inspect Windows backend capabilities, renderer library, and paths."
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                "Run diagnostics to inspect Wayland protocols, renderer library, and paths."
             }
         }
         Text::DiagnosticsCopied => "Diagnostic report copied to clipboard.",

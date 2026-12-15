@@ -24,7 +24,7 @@ use we_core::config::{InputMode, RuntimeRuleAction};
 use we_workshop::protocol::AuthState;
 
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(target_os = "macos", allow(unused_variables))]
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub fn build_settings_overlay<'a>(
     ui_settings: &'a UiSettings,
     language: Language,
@@ -126,7 +126,7 @@ pub fn build_settings_overlay<'a>(
         )
         .id("settings.wallpaper-input"),
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         behaviour_section = behaviour_section
             .push(text(language.text(Text::WallpaperInputMode)).size(14))
@@ -171,7 +171,7 @@ pub fn build_settings_overlay<'a>(
             )
             .id("settings.show-fps"),
         );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         behaviour_section = behaviour_section
             .push(
@@ -229,7 +229,7 @@ pub fn build_settings_overlay<'a>(
                 .size(12)
                 .color(colors().fg_dim),
         );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         integrations_section = integrations_section
             .push(text(language.text(Text::AudioMonitorSource)).size(14))

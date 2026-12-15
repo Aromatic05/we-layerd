@@ -235,6 +235,7 @@ fn workshop_card(
     language: Language,
     ws: &WorkshopState,
 ) -> Element<'static, Message> {
+    let type_label = localized_workshop_type(&item.wallpaper_type, language);
     let id = item.id;
     let thumb: Element<'static, Message> = if let Some(handle) = preview {
         container(
@@ -247,31 +248,25 @@ fn workshop_card(
         .height(Length::Fixed(140.0))
         .into()
     } else {
-        container(
-            text(item.wallpaper_type.to_uppercase())
-                .size(12)
-                .color(colors().fg_dim),
-        )
-        .width(Fill)
-        .height(Length::Fixed(140.0))
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .style(|_| container::Style {
-            background: Some(Background::Color(colors().window_bg)),
-            border: Border {
-                radius: 8.0.into(),
+        container(text(type_label).size(12).color(colors().fg_dim))
+            .width(Fill)
+            .height(Length::Fixed(140.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center)
+            .style(|_| container::Style {
+                background: Some(Background::Color(colors().window_bg)),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        })
-        .into()
+            })
+            .into()
     };
 
     let size_label = format_bytes(item.file_size);
     let meta = row![
-        text(item.wallpaper_type.to_uppercase())
-            .size(11)
-            .color(colors().accent),
+        text(type_label).size(11).color(colors().accent),
         text(format!("·  {size_label}  ·  ▲ {}", item.votes_up))
             .size(11)
             .color(colors().fg_dim),
@@ -608,6 +603,15 @@ fn primary_chip_style(_theme: &Theme, status: button::Status) -> button::Style {
             color: bg,
         },
         ..Default::default()
+    }
+}
+
+fn localized_workshop_type(raw: &str, language: Language) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "scene" => language.text(Text::FilterScene),
+        "video" => language.text(Text::FilterVideo),
+        "web" => language.text(Text::FilterWeb),
+        _ => language.text(Text::TypeUnknown),
     }
 }
 
