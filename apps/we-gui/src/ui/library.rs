@@ -19,6 +19,13 @@ use crate::{
     },
 };
 
+const ICON_DOWNLOAD: &[u8] = include_bytes!("../../assets/icons/download.svg");
+const ICON_REFRESH: &[u8] = include_bytes!("../../assets/icons/refresh.svg");
+const ICON_PLAYLIST: &[u8] = include_bytes!("../../assets/icons/playlist.svg");
+const ICON_PROFILE: &[u8] = include_bytes!("../../assets/icons/profile.svg");
+const ICON_SCENES: &[u8] = include_bytes!("../../assets/icons/scenes.svg");
+const ICON_SETTINGS: &[u8] = include_bytes!("../../assets/icons/settings.svg");
+
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let language = app.language;
     let entries = &app.entries;
@@ -148,7 +155,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .height(Length::Shrink);
     container(
         {
-            let mut col = column![toolbar(app)].spacing(16);
+            let mut col = column![].spacing(16);
             if !library_empty || type_filter.is_some() {
                 col = col.push(search);
             }
@@ -168,10 +175,24 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             )
         },
     )
-    .padding(24)
+    .padding(iced::Padding { top: 16.0, right: 24.0, bottom: 24.0, left: 24.0 })
     .width(Fill)
     .height(Fill)
     .style(library_style)
+    .into()
+}
+
+fn nav_icon_label<'a>(icon: &'static [u8], label: impl Into<String>, active: bool) -> Element<'a, Message> {
+    let icon_color = if active { colors().on_accent_container } else { colors().fg_dim };
+    row![
+        iced::widget::svg(iced::widget::svg::Handle::from_memory(icon))
+            .width(16)
+            .height(16)
+            .style(move |_theme, _status| iced::widget::svg::Style { color: Some(icon_color) }),
+        crate::ui::pill_text(label.into(), 14.0),
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center)
     .into()
 }
 
@@ -188,7 +209,8 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
     } else {
         Message::RefreshLibrary
     };
-    let count = app.workshop.active_downloads.len() + usize::from(app.workshop.assets_sync.running || app.workshop.assets_busy);
+    let count = app.workshop.active_downloads.len()
+        + usize::from(app.workshop.assets_sync.running || app.workshop.assets_busy);
     let mut downloads = language.text(Text::Downloads).to_string();
     if count > 0 {
         downloads.push_str(&format!(" ({count})"));
@@ -196,69 +218,119 @@ pub(crate) fn toolbar(app: &App) -> Element<'_, Message> {
         downloads.push_str(" !");
     }
     let tabs = row![
-        button(crate::ui::pill_text(language.text(Text::WorkshopBackToLibrary), 16.0))
+        button(crate::ui::pill_text(language.text(Text::WorkshopBackToLibrary), 15.0))
             .on_press_maybe(workshop_active.then_some(Message::Workshop(WorkshopMessage::Close)))
             .padding([7, 14])
             .style(move |theme, status| top_bar_nav_style(theme, status, !workshop_active)),
         container(
-            button(crate::ui::pill_text(language.text(Text::Workshop), 16.0))
+            button(crate::ui::pill_text(language.text(Text::Workshop), 15.0))
                 .on_press_maybe((!workshop_active).then_some(Message::Workshop(WorkshopMessage::Open)))
                 .padding([7, 14])
                 .style(move |theme, status| top_bar_nav_style(theme, status, workshop_active)),
         )
         .id("library.workshop"),
-        button(crate::ui::pill_text(format!("↓  {downloads}"), 14.0))
+        button(nav_icon_label(ICON_DOWNLOAD, downloads, false))
             .on_press(Message::Workshop(WorkshopMessage::ShowDownloads))
             .padding([7, 12])
             .style(top_bar_button_style),
-    ].spacing(6).align_y(Vertical::Center);
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center);
+
+    let (status_label, status_dot_color) = if app.playback_running {
+        (language.text(Text::StatusPlaying), colors().accent)
+    } else if app.playback_paused {
+        (language.text(Text::StatusPaused), colors().warning)
+    } else {
+        (language.text(Text::DaemonStatusOffline), colors().fg_dim)
+    };
+    let status_pill = container(
+        button(
+            row![
+                container(text(""))
+                    .width(8)
+                    .height(8)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(status_dot_color)),
+                        border: Border { radius: 4.0.into(), ..Default::default() },
+                        ..Default::default()
+                    }),
+                crate::ui::pill_text(status_label, 12.0),
+            ]
+            .spacing(6)
+            .align_y(Vertical::Center),
+        )
+        .on_press(Message::OpenDiagnostics)
+        .padding([6, 10])
+        .style(top_bar_button_style),
+    )
+    .id("header.daemon-status");
+
     let context: Element<'_, Message> = if workshop_active {
         crate::ui::steam_auth::steam_account_pill(app)
     } else {
         text(language.item_count(app.entries.len())).size(13).color(colors().fg_dim).into()
     };
     let tools = row![
+        status_pill,
+        context,
         container(
-            button(crate::ui::pill_text(format!("↻  {}", language.text(Text::RefreshLibrary)), 16.0))
+            button(nav_icon_label(ICON_REFRESH, language.text(Text::RefreshLibrary), false))
                 .on_press(refresh_msg)
                 .padding([6, 10])
                 .style(|theme, status| top_bar_nav_style(theme, status, false)),
         )
         .id("library.refresh"),
         container(
-            button(crate::ui::pill_text(format!("☷  {}", language.text(Text::Playlists)), 16.0))
+            button(nav_icon_label(ICON_PLAYLIST, language.text(Text::Playlists), playlists_active))
                 .on_press(Message::PlaylistsPressed)
                 .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, playlists_active)),
         )
         .id("library.playlists"),
         container(
-            button(crate::ui::pill_text(format!("▦  {}", language.text(Text::Profiles)), 16.0))
+            button(nav_icon_label(ICON_PROFILE, language.text(Text::Profiles), profiles_active))
                 .on_press(Message::ProfilesPressed)
                 .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, profiles_active)),
         )
         .id("library.profiles"),
         container(
-            button(crate::ui::pill_text(format!("◷  {}", language.text(Text::SmartScenes)), 16.0))
+            button(nav_icon_label(ICON_SCENES, language.text(Text::SmartScenes), scenes_active))
                 .on_press(Message::ScenesPressed)
                 .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, scenes_active)),
         )
         .id("library.scenes"),
         container(
-            button(crate::ui::pill_text(format!("⚙  {}", language.text(Text::OpenSettings)), 16.0))
+            button(nav_icon_label(ICON_SETTINGS, language.text(Text::OpenSettings), settings_active))
                 .on_press(Message::SettingsPressed)
                 .padding([6, 10])
                 .style(move |theme, status| top_bar_nav_style(theme, status, settings_active)),
         )
         .id("library.settings"),
-    ].wrap().vertical_spacing(4);
-    column![
-        row![container(tabs.wrap().vertical_spacing(4)).width(Fill), context]
-            .spacing(6).align_y(Vertical::Center),
-        tools,
-    ].spacing(8).into()
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center)
+    .wrap()
+    .vertical_spacing(6);
+
+    container(
+        row![
+            container(tabs.wrap().vertical_spacing(4)).width(Length::Shrink),
+            container(tools).width(Fill).align_x(iced::alignment::Horizontal::Right),
+        ]
+        .spacing(12)
+        .align_y(Vertical::Center),
+    )
+    .width(Fill)
+    .padding([10, 20])
+    .style(|_theme| container::Style {
+        background: Some(Background::Color(colors().sidebar_bg)),
+        border: Border { width: 1.0, color: colors().border, ..Default::default() },
+        ..Default::default()
+    })
+    .into()
 }
 
 fn filter_chips(type_filter: Option<WallpaperType>, language: Language) -> Row<'static, Message> {

@@ -397,5 +397,6 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::ConfirmDeleteSceneRuleTitle => "删除场景规则？",
         Text::ConfirmDeleteSceneRuleBody => "从编辑器中移除当前选中的智能场景规则。",
         Text::ConfirmActionProceed => "确认",
+        Text::DaemonStatusOffline => "未运行",
     }
 }

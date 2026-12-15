@@ -401,5 +401,6 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::ConfirmDeleteSceneRuleTitle => "Delete scene rule?",
         Text::ConfirmDeleteSceneRuleBody => "Remove the selected Smart Scene rule from the editor.",
         Text::ConfirmActionProceed => "Confirm",
+        Text::DaemonStatusOffline => "Offline",
     }
 }

@@ -183,7 +183,7 @@ impl App {
     }
 
     pub(crate) fn set_notice(&mut self, level: NoticeLevel, message: impl Into<String>) {
-        self.notice = Some(UiNotice { level, message: message.into() });
+        self.notice = Some(UiNotice::new(level, message));
     }
 
     pub(crate) fn set_status_notice(&mut self, level: NoticeLevel, status: RuntimeStatus) {
@@ -341,6 +341,7 @@ pub(crate) enum Message {
     },
     PlaylistActionCompleted(Result<PlaylistActionOutcome, String>),
     SettingsTabSelected(SettingsTab),
+    OpenDiagnostics,
     ConfirmRequested(PendingConfirm),
     ConfirmAccepted,
     ConfirmCancelled,

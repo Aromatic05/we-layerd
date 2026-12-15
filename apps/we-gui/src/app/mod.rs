@@ -408,13 +408,12 @@ mod tests {
             Message::PreferencesSaved { generation: 2, result: Err("disk full".to_string()) },
         );
         assert_eq!(app.runtime_status, RuntimeStatus::DaemonNotRunning);
+        let notice = app.notice.as_ref().expect("preferences save error notice");
+        assert_eq!(notice.level, crate::domain::runtime_status::NoticeLevel::Error);
         assert_eq!(
-            app.notice,
-            Some(crate::domain::runtime_status::UiNotice {
-                level: crate::domain::runtime_status::NoticeLevel::Error,
-                message: Language::English
-                    .runtime_status(&RuntimeStatus::PreferencesSaveFailed("disk full".to_string())),
-            })
+            notice.message,
+            Language::English
+                .runtime_status(&RuntimeStatus::PreferencesSaveFailed("disk full".to_string()))
         );
     }
 
@@ -1238,6 +1237,38 @@ mod tests {
         );
         assert!(!app.playback_running);
         assert_eq!(app.notice.as_ref().map(|n| n.level), Some(NoticeLevel::Error));
+
+        let _ = std::fs::remove_dir_all(app.config_path.parent().unwrap());
+    }
+
+    #[test]
+    fn open_diagnostics_switches_to_settings_diagnostics_and_info_notices_auto_expire() {
+        use crate::domain::runtime_status::{NoticeLevel, UiNotice};
+        use crate::domain::ui_state::{SettingsTab, Sidebar};
+        let mut app = property_test_app();
+        app.layerd_available = false;
+
+        let _ = update::update(&mut app, Message::OpenDiagnostics);
+        assert_eq!(app.sidebar, Some(Sidebar::Settings));
+        assert!(app.show_settings);
+        assert_eq!(app.settings_tab, SettingsTab::Diagnostics);
+
+        // Expired Info notice is auto-cleared on StatusTick, while Error notice stays sticky.
+        app.notice = Some(UiNotice {
+            level: NoticeLevel::Info,
+            message: "saved".into(),
+            created_at: std::time::Instant::now() - std::time::Duration::from_secs(10),
+        });
+        let _ = update::update(&mut app, Message::StatusTick);
+        assert!(app.notice.is_none());
+
+        app.notice = Some(UiNotice {
+            level: NoticeLevel::Error,
+            message: "failed".into(),
+            created_at: std::time::Instant::now() - std::time::Duration::from_secs(10),
+        });
+        let _ = update::update(&mut app, Message::StatusTick);
+        assert!(app.notice.is_some());
 
         let _ = std::fs::remove_dir_all(app.config_path.parent().unwrap());
     }

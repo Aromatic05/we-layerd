@@ -18,7 +18,7 @@ use crate::{
         workshop::{ItemAction, WorkshopMessage, WorkshopState},
     },
     ui::{
-        library::{library_style, search_style, toolbar},
+        library::{library_style, search_style},
         sidebar::detail::outlined_button_style,
         theme::colors,
     },
@@ -188,14 +188,13 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
     container(
         column![
-            toolbar(app),
             search_bar,
             scrollable(column![filter_bar, body].spacing(14).padding(iced::Padding::default().right(12)))
                 .id("workshop.results").width(Fill).height(Fill),
         ]
         .spacing(14),
     )
-    .padding(24)
+    .padding(iced::Padding { top: 16.0, right: 24.0, bottom: 24.0, left: 24.0 })
     .width(Fill)
     .height(Fill)
     .style(library_style)

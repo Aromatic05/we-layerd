@@ -36,15 +36,6 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         primary_view()
     };
 
-    let content: Element<'_, Message> = match &app.aspect_confirm {
-        Some(warnings) => stack![content, aspect_confirm_dialog(app, warnings)].into(),
-        None => content,
-    };
-    let content: Element<'_, Message> = match &app.pending_confirm {
-        Some(action) => stack![content, destructive_confirm_dialog(app, action)].into(),
-        None => content,
-    };
-
     let mut banners = column![].spacing(6);
     let mut has_banner = false;
     if !app.layerd_available {
@@ -60,8 +51,9 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         banners = banners.push(notice_banner(notice.level, notice.message.clone(), true));
     }
 
-    let content: Element<'_, Message> = if has_banner {
-        column![
+    let mut root = column![crate::ui::library::toolbar(app)].width(Fill).height(Fill);
+    if has_banner {
+        root = root.push(
             container(banners)
                 .width(Fill)
                 .padding(iced::Padding { top: 10.0, right: 16.0, bottom: 0.0, left: 16.0 })
@@ -69,13 +61,16 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                     background: Some(Background::Color(colors().window_bg)),
                     ..Default::default()
                 }),
-            content,
-        ]
-        .width(Fill)
-        .height(Fill)
-        .into()
-    } else {
-        content
+        );
+    }
+    let content: Element<'_, Message> = root.push(content).into();
+    let content: Element<'_, Message> = match &app.aspect_confirm {
+        Some(warnings) => stack![content, aspect_confirm_dialog(app, warnings)].into(),
+        None => content,
+    };
+    let content: Element<'_, Message> = match &app.pending_confirm {
+        Some(action) => stack![content, destructive_confirm_dialog(app, action)].into(),
+        None => content,
     };
     match crate::ui::steam_auth::modal(app) {
         Some(modal) => stack![content, modal].into(),

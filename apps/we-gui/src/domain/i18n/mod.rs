@@ -603,6 +603,7 @@ pub(crate) enum Text {
     ConfirmDeleteSceneRuleTitle,
     ConfirmDeleteSceneRuleBody,
     ConfirmActionProceed,
+    DaemonStatusOffline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

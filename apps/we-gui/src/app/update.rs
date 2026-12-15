@@ -1150,6 +1150,9 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::StatusTick => {
+            if app.notice.as_ref().is_some_and(crate::domain::runtime_status::UiNotice::should_auto_dismiss) {
+                app.notice = None;
+            }
             if let Some(crash) = runtime::inspect_exited_child_shared(&app.runtime_child) {
                 app.clear_playback_state();
                 app.set_status_notice(NoticeLevel::Error, RuntimeStatus::StartFailed(crash));
@@ -1199,6 +1202,23 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::SettingsTabSelected(tab) => {
             app.settings_tab = tab;
             Task::none()
+        }
+        Message::OpenDiagnostics => {
+            app.sidebar = Some(Sidebar::Settings);
+            app.show_settings = true;
+            app.settings_tab = crate::domain::ui_state::SettingsTab::Diagnostics;
+            let mut tasks = vec![
+                Task::perform(runtime::fetch_status(), Message::StatusLoaded),
+            ];
+            if app.doctor_entries.is_empty() && !app.doctor_pending && app.layerd_available {
+                app.doctor_pending = true;
+                app.doctor_error = None;
+                tasks.push(Task::perform(
+                    runtime::run_doctor(app.config_path.clone()),
+                    Message::DoctorLoaded,
+                ));
+            }
+            Task::batch(tasks)
         }
         Message::ConfirmRequested(action) => {
             app.pending_confirm = Some(action);
