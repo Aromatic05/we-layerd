@@ -133,6 +133,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
         row![
             container(icon_action(
                 include_bytes!("../../../assets/icons/check.svg"),
+                colors().on_accent,
                 language.text(Text::ApplyAndPlay),
                 DetailMessage::Apply,
                 primary_button_style,
@@ -144,6 +145,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
                 } else {
                     include_bytes!("../../../assets/icons/pause.svg")
                 },
+                colors().on_accent_container,
                 if !is_running || is_paused {
                     language.text(Text::Play)
                 } else {
@@ -155,6 +157,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
             .id("detail.toggle-playback"),
             container(icon_action(
                 include_bytes!("../../../assets/icons/stop.svg"),
+                colors().accent,
                 language.text(Text::Stop),
                 DetailMessage::Stop,
                 outlined_button_style,
@@ -386,28 +389,35 @@ fn output_chips<'a>(
             let active = selected.contains(output);
             row.push(
                 container(
-                    button(crate::ui::pill_text(output, 13.0))
-                        .on_press(DetailMessage::ToggleOutput(output_name))
-                        .padding([8, 12])
-                        .style(move |_theme, status| {
-                            let background = if active {
-                                colors().accent_container
-                            } else if matches!(status, button::Status::Hovered) {
-                                colors().hover
+                    button(crate::ui::pill_text(
+                        if active { format!("✓ {output}") } else { output.clone() },
+                        13.0,
+                    ))
+                    .on_press(DetailMessage::ToggleOutput(output_name))
+                    .padding([8, 12])
+                    .style(move |_theme, status| {
+                        let background = if active {
+                            colors().accent_container
+                        } else if matches!(status, button::Status::Hovered) {
+                            colors().hover
+                        } else {
+                            colors().field_bg
+                        };
+                        button::Style {
+                            background: Some(Background::Color(background)),
+                            text_color: if active {
+                                colors().on_accent_container
                             } else {
-                                colors().field_bg
-                            };
-                            button::Style {
-                                background: Some(Background::Color(background)),
-                                text_color: colors().on_accent_container,
-                                border: Border {
-                                    radius: 18.0.into(),
-                                    width: 1.0,
-                                    color: colors().outline,
-                                },
-                                ..Default::default()
-                            }
-                        }),
+                                colors().fg
+                            },
+                            border: Border {
+                                radius: 18.0.into(),
+                                width: 1.0,
+                                color: if active { colors().accent } else { colors().outline },
+                            },
+                            ..Default::default()
+                        }
+                    }),
                 )
                 .id(format!("detail.output.{output}")),
             )
@@ -468,6 +478,7 @@ fn tab_button<'a>(
 
 fn icon_action<'a>(
     icon: &'static [u8],
+    icon_color: Color,
     label: &'a str,
     message: DetailMessage,
     style: fn(&Theme, button::Status) -> button::Style,
@@ -477,7 +488,10 @@ fn icon_action<'a>(
             row![
                 iced::widget::svg(iced::widget::svg::Handle::from_memory(icon))
                     .width(22)
-                    .height(22),
+                    .height(22)
+                    .style(move |_theme, _status| iced::widget::svg::Style {
+                        color: Some(icon_color),
+                    }),
                 crate::ui::pill_text(label, 13.0),
             ]
             .spacing(6)
@@ -509,33 +523,78 @@ pub(crate) fn section_style(_theme: &Theme) -> container::Style {
 }
 
 pub(crate) fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
-    let background = if matches!(status, button::Status::Hovered) {
-        colors().accent_bg_hover
-    } else {
-        colors().accent_bg
-    };
-    button::Style {
-        background: Some(Background::Color(background)),
-        text_color: colors().on_accent,
-        border: Border { radius: 24.0.into(), ..Default::default() },
-        ..Default::default()
+    let palette = colors();
+    match status {
+        button::Status::Disabled => button::Style {
+            background: Some(Background::Color(Color { a: 0.35, ..palette.accent_bg })),
+            text_color: Color { a: 0.55, ..palette.on_accent },
+            border: Border { radius: 24.0.into(), ..Default::default() },
+            ..Default::default()
+        },
+        button::Status::Hovered | button::Status::Pressed => button::Style {
+            background: Some(Background::Color(palette.accent_bg_hover)),
+            text_color: palette.on_accent,
+            border: Border { radius: 24.0.into(), ..Default::default() },
+            ..Default::default()
+        },
+        button::Status::Active => button::Style {
+            background: Some(Background::Color(palette.accent_bg)),
+            text_color: palette.on_accent,
+            border: Border { radius: 24.0.into(), ..Default::default() },
+            ..Default::default()
+        },
     }
 }
 
-fn tonal_button_style(_theme: &Theme, _status: button::Status) -> button::Style {
-    button::Style {
-        background: Some(Background::Color(colors().accent_container)),
-        text_color: colors().on_accent_container,
-        border: Border { radius: 24.0.into(), ..Default::default() },
-        ..Default::default()
+fn tonal_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let palette = colors();
+    match status {
+        button::Status::Disabled => button::Style {
+            background: Some(Background::Color(Color { a: 0.4, ..palette.accent_container })),
+            text_color: Color { a: 0.45, ..palette.on_accent_container },
+            border: Border { radius: 24.0.into(), ..Default::default() },
+            ..Default::default()
+        },
+        button::Status::Hovered | button::Status::Pressed => button::Style {
+            background: Some(Background::Color(palette.hover)),
+            text_color: palette.on_accent_container,
+            border: Border { radius: 24.0.into(), width: 1.0, color: palette.accent },
+            ..Default::default()
+        },
+        button::Status::Active => button::Style {
+            background: Some(Background::Color(palette.accent_container)),
+            text_color: palette.on_accent_container,
+            border: Border { radius: 24.0.into(), ..Default::default() },
+            ..Default::default()
+        },
     }
 }
 
-pub(crate) fn outlined_button_style(_theme: &Theme, _status: button::Status) -> button::Style {
-    button::Style {
-        text_color: colors().accent,
-        border: Border { radius: 24.0.into(), width: 1.0, color: colors().outline },
-        ..Default::default()
+pub(crate) fn outlined_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let palette = colors();
+    match status {
+        button::Status::Disabled => button::Style {
+            background: None,
+            text_color: Color { a: 0.42, ..palette.fg_dim },
+            border: Border {
+                radius: 24.0.into(),
+                width: 1.0,
+                color: Color { a: 0.35, ..palette.border },
+            },
+            ..Default::default()
+        },
+        button::Status::Hovered | button::Status::Pressed => button::Style {
+            background: Some(Background::Color(palette.hover)),
+            text_color: palette.accent,
+            border: Border { radius: 24.0.into(), width: 1.0, color: palette.accent },
+            ..Default::default()
+        },
+        button::Status::Active => button::Style {
+            background: None,
+            text_color: palette.accent,
+            border: Border { radius: 24.0.into(), width: 1.0, color: palette.outline },
+            ..Default::default()
+        },
     }
 }
 
@@ -562,25 +621,42 @@ pub(crate) fn md_checkbox_style(
     _theme: &Theme,
     status: iced::widget::checkbox::Status,
 ) -> iced::widget::checkbox::Style {
-    let checked = matches!(
-        status,
-        iced::widget::checkbox::Status::Active { is_checked: true }
-            | iced::widget::checkbox::Status::Hovered { is_checked: true }
-            | iced::widget::checkbox::Status::Disabled { is_checked: true }
-    );
-    iced::widget::checkbox::Style {
-        background: Background::Color(if checked {
-            colors().accent_bg
+    let palette = colors();
+    let (checked, disabled, hovered) = match status {
+        iced::widget::checkbox::Status::Active { is_checked } => (is_checked, false, false),
+        iced::widget::checkbox::Status::Hovered { is_checked } => (is_checked, false, true),
+        iced::widget::checkbox::Status::Disabled { is_checked } => (is_checked, true, false),
+    };
+    let bg = if checked {
+        if disabled {
+            Color { a: 0.4, ..palette.accent_bg }
+        } else if hovered {
+            palette.accent_bg_hover
         } else {
-            colors().field_bg
-        }),
-        icon_color: colors().on_accent,
+            palette.accent_bg
+        }
+    } else if disabled {
+        Color { a: 0.4, ..palette.field_bg }
+    } else if hovered {
+        palette.hover
+    } else {
+        palette.field_bg
+    };
+    iced::widget::checkbox::Style {
+        background: Background::Color(bg),
+        icon_color: if disabled { Color { a: 0.6, ..palette.on_accent } } else { palette.on_accent },
         border: Border {
-            radius: 2.0.into(),
+            radius: 3.0.into(),
             width: if checked { 0.0 } else { 2.0 },
-            color: colors().fg_dim,
+            color: if disabled {
+                Color { a: 0.4, ..palette.fg_dim }
+            } else if hovered {
+                palette.accent
+            } else {
+                palette.fg_dim
+            },
         },
-        text_color: Some(colors().fg),
+        text_color: Some(if disabled { Color { a: 0.5, ..palette.fg_dim } } else { palette.fg }),
     }
 }
 
@@ -623,22 +699,28 @@ pub(crate) fn md_menu_style(_theme: &Theme) -> iced::overlay::menu::Style {
 
 pub(crate) fn md_slider_style(
     _theme: &Theme,
-    _status: iced::widget::slider::Status,
+    status: iced::widget::slider::Status,
 ) -> iced::widget::slider::Style {
+    let palette = colors();
+    let (handle_bg, radius, border_width) = match status {
+        iced::widget::slider::Status::Active => (palette.accent_bg, 9.0, 0.0),
+        iced::widget::slider::Status::Hovered => (palette.accent_bg_hover, 10.5, 2.0),
+        iced::widget::slider::Status::Dragged => (palette.accent_bg_hover, 11.0, 2.0),
+    };
     iced::widget::slider::Style {
         rail: iced::widget::slider::Rail {
             backgrounds: (
-                Background::Color(colors().accent_bg),
-                Background::Color(colors().track),
+                Background::Color(palette.accent_bg),
+                Background::Color(palette.track),
             ),
             width: 4.0,
-            border: Border::default(),
+            border: Border { radius: 2.0.into(), ..Default::default() },
         },
         handle: iced::widget::slider::Handle {
-            shape: iced::widget::slider::HandleShape::Circle { radius: 10.0 },
-            background: Background::Color(colors().accent_bg),
-            border_width: 0.0,
-            border_color: Color::TRANSPARENT,
+            shape: iced::widget::slider::HandleShape::Circle { radius },
+            background: Background::Color(handle_bg),
+            border_width,
+            border_color: palette.on_accent,
         },
     }
 }

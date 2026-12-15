@@ -404,7 +404,6 @@ pub(crate) enum Text {
     TypeUnknown,
     Settings,
     SettingsSubtitle,
-    CloseSettings,
     Language,
     WallpaperEngine,
     AssetsPath,

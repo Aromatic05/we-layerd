@@ -124,7 +124,6 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::TypeUnknown => "未知",
         Text::Settings => "设置",
         Text::SettingsSubtitle => "渲染器和壁纸库偏好设置",
-        Text::CloseSettings => "关闭设置",
         Text::Language => "语言",
         Text::WallpaperEngine => "Wallpaper Engine",
         Text::AssetsPath => "Wallpaper Engine 安装路径",

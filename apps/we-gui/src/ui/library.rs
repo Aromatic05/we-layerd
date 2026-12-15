@@ -334,12 +334,12 @@ fn make_wallpaper_card<'a>(
         .align_y(Vertical::Center)
         .style(|_theme: &Theme| container::Style {
             text_color: Some(Color::WHITE),
-            background: Some(Background::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 })),
+            background: Some(Background::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.68 })),
             border: Border { radius: 10.0.into(), ..Default::default() },
             ..Default::default()
         });
     let title = container(
-        text(truncate_title(&entry.title, 26))
+        text(crate::ui::truncate_display_width(&entry.title, 26))
             .size(13)
             .line_height(1.1)
             .color(Color::WHITE)
@@ -350,7 +350,7 @@ fn make_wallpaper_card<'a>(
         .padding([4, 8])
         .align_y(Vertical::Center)
         .style(|_theme: &Theme| container::Style {
-            background: Some(Background::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 })),
+            background: Some(Background::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.68 })),
             border: Border { radius: 10.0.into(), ..Default::default() },
             ..Default::default()
         });
@@ -367,9 +367,13 @@ fn make_wallpaper_card<'a>(
         } else {
             format!("⏸ {}", language.text(Text::StatusPaused))
         };
-        let badge_bg = if is_playing { colors().accent_bg } else { colors().warning };
+        let (badge_bg, badge_fg) = if is_playing {
+            (colors().accent_bg, colors().on_accent)
+        } else {
+            (colors().warning, colors().on_warning)
+        };
         let badge = container(
-            container(crate::ui::pill_text(badge_text, 11.0).color(colors().on_accent))
+            container(crate::ui::pill_text(badge_text, 11.0).color(badge_fg))
                 .padding([4, 8])
                 .align_x(iced::alignment::Horizontal::Center)
                 .align_y(Vertical::Center)
@@ -433,22 +437,25 @@ fn wallpaper_type_name(ty: WallpaperType, language: Language) -> &'static str {
     }
 }
 
-fn truncate_title(title: &str, max_chars: usize) -> String {
-    let mut chars = title.chars();
-    let taken: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{taken}…")
-    } else {
-        taken
-    }
-}
-
-fn image_card_button_style(_theme: &Theme, _status: button::Status) -> button::Style {
+fn image_card_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
         background: None,
         text_color: Color::WHITE,
-        border: Border::default(),
-        shadow: iced::Shadow::default(),
+        border: Border {
+            radius: 16.0.into(),
+            width: if hovered { 2.0 } else { 0.0 },
+            color: if hovered { colors().accent } else { Color::TRANSPARENT },
+        },
+        shadow: if hovered {
+            iced::Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.30),
+                blur_radius: 10.0,
+                offset: iced::Vector::new(0.0, 2.0),
+            }
+        } else {
+            iced::Shadow::default()
+        },
         ..Default::default()
     }
 }

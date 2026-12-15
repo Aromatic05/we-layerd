@@ -14,6 +14,13 @@ use crate::{
         playlist_editor::MoveDirection,
         runtime_status::RuntimeStatus,
     },
+    ui::{
+        sidebar::detail::{
+            md_checkbox_style, md_menu_style, md_pick_list_style, md_text_input_style,
+            outlined_button_style, primary_button_style, sidebar_style,
+        },
+        theme::scrollbar,
+    },
 };
 
 const DAYS: [SceneDay; 7] = [
@@ -59,17 +66,21 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let language = app.language;
     let editor = &app.scene_editor;
     let dirty = editor.is_dirty(&app.launch_settings);
-    let save_button = button(text(language.text(Text::SceneSave)).size(13));
-    let discard_button = button(text(language.text(Text::SceneDiscard)).size(13));
+    let save_button = button(text(language.text(Text::SceneSave)).size(13))
+        .padding([8, 14])
+        .style(primary_button_style);
+    let discard_button = button(text(language.text(Text::SceneDiscard)).size(13))
+        .padding([8, 14])
+        .style(outlined_button_style);
     let save_button = if dirty { save_button.on_press(Message::SceneSave) } else { save_button };
     let discard_button =
         if dirty { discard_button.on_press(Message::SceneDiscard) } else { discard_button };
 
-    let header = column![
+    let mut header = column![
         row![
             column![
                 text(language.text(Text::SmartScenes)).size(25),
-                text(language.text(Text::ScenesSubtitle)).size(12),
+                text(language.text(Text::ScenesSubtitle)).size(12).color(colors().fg_dim),
             ]
             .spacing(4)
             .width(Fill),
@@ -79,22 +90,36 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         row![save_button, discard_button].spacing(8),
         checkbox(editor.rules.enabled)
             .label(language.text(Text::SceneEnabled))
-            .on_toggle(Message::SceneEnabledToggled),
+            .on_toggle(Message::SceneEnabledToggled)
+            .style(md_checkbox_style),
     ]
     .spacing(10);
+    if dirty {
+        header = header.push(text(language.text(Text::SceneUnsaved)).size(13).color(colors().warning));
+    }
+    if let Some(error) = &editor.error {
+        header = header.push(text(error.clone()).size(13).color(colors().error));
+    }
+    if let Some(notice) = &editor.notice {
+        header = header.push(text(notice.clone()).size(13).color(colors().success));
+    }
 
-    let mut rules = column![text(language.text(Text::ScenePriority)).size(12),].spacing(7);
+    let mut rules = column![text(language.text(Text::ScenePriority)).size(12).color(colors().fg_dim)].spacing(7);
     let profiles = app.launch_settings.profiles.definitions.keys().cloned().collect::<Vec<_>>();
     if profiles.is_empty() {
-        rules = rules.push(text(language.text(Text::SceneNoProfiles)).size(13));
+        rules = rules.push(text(language.text(Text::SceneNoProfiles)).size(13).color(colors().fg_dim));
         rules = rules.push(
             button(text(language.text(Text::CreateProfile)).size(13))
-                .on_press(Message::ProfilesPressed),
+                .on_press(Message::ProfilesPressed)
+                .padding([8, 14])
+                .style(outlined_button_style),
         );
     } else {
         rules = rules.push(
-            button(text(format!("+  {}", language.text(Text::SceneAddRule))))
-                .on_press(Message::SceneAdd),
+            button(text(format!("+  {}", language.text(Text::SceneAddRule))).size(13))
+                .on_press(Message::SceneAdd)
+                .padding([8, 14])
+                .style(outlined_button_style),
         );
     }
 
@@ -105,12 +130,13 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         rules = rules.push(
             button(text(title).size(13))
                 .on_press(Message::SceneSelect(index))
+                .padding([8, 12])
                 .width(Fill)
-                .style(if selected { button::primary } else { button::secondary }),
+                .style(if selected { primary_button_style } else { outlined_button_style }),
         );
     }
     if editor.rules.rules.is_empty() {
-        rules = rules.push(text(language.text(Text::SceneNoRules)).size(13));
+        rules = rules.push(text(language.text(Text::SceneNoRules)).size(13).color(colors().fg_dim));
     }
 
     let mut content =
@@ -120,7 +146,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         if let Some(rule) = editor.rules.rules.get(index) {
             let options = profiles;
             let selected_profile = options.iter().find(|name| *name == &rule.profile).cloned();
-            let mut days = column![text(language.text(Text::SceneDays)).size(12)].spacing(6);
+            let mut days = column![text(language.text(Text::SceneDays)).size(12).color(colors().fg_dim)].spacing(6);
             for chunk in DAYS.chunks(4) {
                 let mut group = row!().spacing(8);
                 for &day in chunk {
@@ -128,38 +154,45 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                     group = group.push(
                         checkbox(active)
                             .label(language.scene_day(day))
-                            .on_toggle(move |value| Message::SceneDayToggled(day, value)),
+                            .on_toggle(move |value| Message::SceneDayToggled(day, value))
+                            .style(md_checkbox_style),
                     );
                 }
                 days = days.push(group);
             }
             if rule.days.is_empty() {
-                days = days.push(text(language.text(Text::SceneEveryDay)).size(12));
+                days = days.push(text(language.text(Text::SceneEveryDay)).size(12).color(colors().fg_dim));
             }
 
             let outputs = known_outputs(app);
             let mut display_conditions =
-                column![text(language.text(Text::SceneDisplays)).size(13)].spacing(7);
+                column![text(language.text(Text::SceneDisplays)).size(13).color(colors().fg_dim)].spacing(7);
             if outputs.is_empty() {
                 display_conditions =
-                    display_conditions.push(text(language.text(Text::SceneAnyDisplay)).size(12));
+                    display_conditions.push(text(language.text(Text::SceneAnyDisplay)).size(12).color(colors().fg_dim));
             }
             for output in outputs {
                 let checked = rule.outputs.contains(&output);
-                display_conditions =
-                    display_conditions.push(checkbox(checked).label(output.clone()).on_toggle(
-                        move |value| Message::SceneOutputToggled(output.clone(), value),
-                    ));
+                display_conditions = display_conditions.push(
+                    checkbox(checked)
+                        .label(output.clone())
+                        .on_toggle(move |value| Message::SceneOutputToggled(output.clone(), value))
+                        .style(md_checkbox_style),
+                );
             }
             let output_name = text_input("DP-1", &editor.output_name_input)
                 .on_input(Message::SceneOutputNameChanged)
                 .on_submit(Message::SceneAddOutput)
+                .padding([10, 10])
+                .style(md_text_input_style)
                 .width(Fill);
             display_conditions = display_conditions.push(
                 row![
                     output_name,
                     button(text(language.text(Text::SceneAddDisplay)).size(12))
-                        .on_press(Message::SceneAddOutput),
+                        .on_press(Message::SceneAddOutput)
+                        .padding([8, 12])
+                        .style(outlined_button_style),
                 ]
                 .spacing(8),
             );
@@ -169,54 +202,89 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             let appearances = appearance_options(language);
             let selected_appearance =
                 appearances.iter().find(|option| option.value == rule.appearance).cloned();
+            let can_move_up = index > 0;
+            let can_move_down = index + 1 < editor.rules.rules.len();
+            let move_up_btn = button(text(language.text(Text::SceneMoveUp)).size(12))
+                .padding([6, 10])
+                .style(outlined_button_style);
+            let move_up_btn = if can_move_up {
+                move_up_btn.on_press(Message::SceneMove(MoveDirection::Up))
+            } else {
+                move_up_btn
+            };
+            let move_down_btn = button(text(language.text(Text::SceneMoveDown)).size(12))
+                .padding([6, 10])
+                .style(outlined_button_style);
+            let move_down_btn = if can_move_down {
+                move_down_btn.on_press(Message::SceneMove(MoveDirection::Down))
+            } else {
+                move_down_btn
+            };
             let mut editor_panel = column![
                 row![
                     text(language.text(Text::SceneProfile)).size(15).width(Fill),
-                    button(text(language.text(Text::SceneMoveUp)).size(12))
-                        .on_press(Message::SceneMove(MoveDirection::Up)),
-                    button(text(language.text(Text::SceneMoveDown)).size(12))
-                        .on_press(Message::SceneMove(MoveDirection::Down)),
+                    move_up_btn,
+                    move_down_btn,
                 ]
                 .spacing(5)
                 .align_y(iced::Alignment::Center),
-                pick_list(options, selected_profile, Message::SceneProfileSelected).width(Fill),
+                pick_list(options, selected_profile, Message::SceneProfileSelected)
+                    .padding([10, 10])
+                    .style(md_pick_list_style)
+                    .menu_style(md_menu_style)
+                    .width(Fill),
                 text(language.text(Text::SceneTime)).size(15),
                 row![
                     column![
-                        text(language.text(Text::SceneStart)).size(12),
+                        text(language.text(Text::SceneStart)).size(12).color(colors().fg_dim),
                         text_input("09:00", rule.start.as_deref().unwrap_or(""))
                             .on_input(Message::SceneStartChanged)
+                            .padding([10, 10])
+                            .style(md_text_input_style)
                             .width(Fill),
                     ]
                     .spacing(3),
                     column![
-                        text(language.text(Text::SceneEnd)).size(12),
+                        text(language.text(Text::SceneEnd)).size(12).color(colors().fg_dim),
                         text_input("18:00", rule.end.as_deref().unwrap_or(""))
                             .on_input(Message::SceneEndChanged)
+                            .padding([10, 10])
+                            .style(md_text_input_style)
                             .width(Fill),
                     ]
                     .spacing(3),
                 ]
                 .spacing(9),
                 button(text(language.text(Text::SceneAllDay)).size(12))
-                    .on_press(Message::SceneAllDay),
+                    .on_press(Message::SceneAllDay)
+                    .padding([6, 12])
+                    .style(outlined_button_style),
                 days,
-                text(language.text(Text::ScenePower)).size(13),
+                text(language.text(Text::ScenePower)).size(13).color(colors().fg_dim),
                 pick_list(powers, selected_power, |option| Message::ScenePowerSelected(
                     option.value
                 ))
+                .padding([10, 10])
+                .style(md_pick_list_style)
+                .menu_style(md_menu_style)
                 .width(Fill),
-                text(language.text(Text::SceneAppearance)).size(13),
+                text(language.text(Text::SceneAppearance)).size(13).color(colors().fg_dim),
                 pick_list(appearances, selected_appearance, |option| {
                     Message::SceneAppearanceSelected(option.value)
                 })
+                .padding([10, 10])
+                .style(md_pick_list_style)
+                .menu_style(md_menu_style)
                 .width(Fill),
                 display_conditions,
                 row![
                     button(text(language.text(Text::SceneDuplicate)).size(13))
-                        .on_press(Message::SceneDuplicate),
+                        .on_press(Message::SceneDuplicate)
+                        .padding([8, 12])
+                        .style(outlined_button_style),
                     button(text(language.text(Text::SceneDelete)).size(13))
                         .on_press(Message::SceneDelete)
+                        .padding([8, 12])
                         .style(button::danger),
                 ]
                 .spacing(8),
@@ -240,14 +308,19 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         container(
             column![
                 text(language.text(Text::SceneBattery)).size(17),
-                text(language.text(Text::SceneBatteryFps)).size(13),
+                text(language.text(Text::SceneBatteryFps)).size(13).color(colors().fg_dim),
                 text_input("24", &editor.battery_fps)
                     .on_input(Message::SceneBatteryFpsChanged)
+                    .padding([10, 10])
+                    .style(md_text_input_style)
                     .width(Fill),
-                text(language.text(Text::SceneBatteryAction)).size(13),
+                text(language.text(Text::SceneBatteryAction)).size(13).color(colors().fg_dim),
                 pick_list(actions, selected_action, |option| Message::SceneBatteryActionSelected(
                     option.value
                 ))
+                .padding([10, 10])
+                .style(md_pick_list_style)
+                .menu_style(md_menu_style)
                 .width(Fill),
             ]
             .spacing(9),
@@ -257,22 +330,25 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     );
 
     content = content.push(divider()).push(preview(app));
-    if dirty {
-        content =
-            content.push(text(language.text(Text::SceneUnsaved)).size(13).color(colors().warning));
-    }
-    if let Some(error) = &editor.error {
-        content = content.push(text(error.clone()).size(13).color(colors().error));
-    }
-    if let Some(notice) = &editor.notice {
-        content = content.push(text(notice.clone()).size(13).color(colors().success));
-    }
 
-    container(scrollable(content.spacing(14)).height(Fill))
-        .width(Fill)
+    container(
+        scrollable(container(content.spacing(14)).padding(iced::Padding {
+            top: 0.0,
+            right: 18.0,
+            bottom: 0.0,
+            left: 0.0,
+        }))
         .height(Fill)
-        .padding(18)
-        .into()
+        .direction(iced::widget::scrollable::Direction::Vertical(
+            iced::widget::scrollable::Scrollbar::new().width(12).margin(6).scroller_width(6),
+        ))
+        .style(scrollbar::md_style),
+    )
+    .width(Fill)
+    .height(Fill)
+    .padding(18)
+    .style(sidebar_style)
+    .into()
 }
 
 fn preview(app: &App) -> Element<'_, Message> {
@@ -339,39 +415,51 @@ fn preview(app: &App) -> Element<'_, Message> {
         }
         None => language.text(Text::SceneNoUpcomingSwitch).to_string(),
     };
-    let mut outputs = column![text(language.text(Text::SceneDisplays)).size(12)].spacing(6);
+    let mut outputs = column![text(language.text(Text::SceneDisplays)).size(12).color(colors().fg_dim)].spacing(6);
     for output in known_outputs(app) {
         let checked = editor.preview_outputs.contains(&output);
         outputs = outputs.push(
             checkbox(checked)
                 .label(output.clone())
-                .on_toggle(move |value| Message::ScenePreviewOutputToggled(output.clone(), value)),
+                .on_toggle(move |value| Message::ScenePreviewOutputToggled(output.clone(), value))
+                .style(md_checkbox_style),
         );
     }
     container(
         column![
             text(language.text(Text::ScenePreview)).size(17),
-            text(language.text(Text::ScenePreviewHint)).size(12),
+            text(language.text(Text::ScenePreviewHint)).size(12).color(colors().fg_dim),
             row![
                 text_input("HH:MM", &editor.preview_time)
                     .on_input(Message::ScenePreviewTimeChanged)
+                    .padding([10, 10])
+                    .style(md_text_input_style)
                     .width(Fill),
                 pick_list(days, selected_day, |day| Message::ScenePreviewDaySelected(day.value))
+                    .padding([10, 10])
+                    .style(md_pick_list_style)
+                    .menu_style(md_menu_style)
                     .width(Fill),
             ]
             .spacing(8),
             pick_list(powers, selected_power, |power| Message::ScenePreviewPowerSelected(
                 power.value
             ))
+            .padding([10, 10])
+            .style(md_pick_list_style)
+            .menu_style(md_menu_style)
             .width(Fill),
             pick_list(appearances, selected_appearance, |appearance| {
                 Message::ScenePreviewAppearanceSelected(appearance.value)
             })
+            .padding([10, 10])
+            .style(md_pick_list_style)
+            .menu_style(md_menu_style)
             .width(Fill),
             outputs,
             text(matching).size(13),
-            text(why).size(11),
-            text(forecast).size(12),
+            text(why).size(11).color(colors().fg_dim),
+            text(forecast).size(12).color(colors().fg_dim),
         ]
         .spacing(9),
     )

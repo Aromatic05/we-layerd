@@ -52,6 +52,8 @@ pub struct Colors {
 
     pub error: Color,
     pub warning: Color,
+    /// Text/icons drawn on `warning` fills (e.g., paused badge).
+    pub on_warning: Color,
     pub success: Color,
 }
 
@@ -89,6 +91,18 @@ fn contrast(a: Color, b: Color) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+fn best_on_color(bg: Color) -> Color {
+    let white = rgb(0xff, 0xff, 0xff);
+    let dark_ink = rgb(0x18, 0x18, 0x1a);
+    let white_contrast = contrast(bg, white);
+    let dark_contrast = contrast(bg, dark_ink);
+    if white_contrast >= 4.5 || white_contrast >= dark_contrast {
+        white
+    } else {
+        dark_ink
+    }
+}
+
 impl Colors {
     pub fn from_appearance(appearance: Appearance) -> Self {
         let dark = appearance.dark;
@@ -111,7 +125,7 @@ impl Colors {
 
         let white = rgb(0xff, 0xff, 0xff);
         let black = rgb(0, 0, 0);
-        let on_accent = if contrast(accent_bg, white) >= 3.0 { white } else { mix(white, black, 0.8) };
+        let on_accent = best_on_color(accent_bg);
         let accent_bg_hover = mix(accent_bg, on_accent, 0.10);
 
         // Standalone accent: nudge towards fg until it reads on the window.
@@ -132,6 +146,7 @@ impl Colors {
         } else {
             (rgb(0xc3, 0x00, 0x00), rgb(0x9c, 0x6e, 0x03), rgb(0x1b, 0x85, 0x53))
         };
+        let on_warning = best_on_color(warning);
 
         Self {
             dark,
@@ -156,6 +171,7 @@ impl Colors {
             outline,
             error,
             warning,
+            on_warning,
             success,
         }
     }
@@ -290,5 +306,15 @@ mod tests {
         let colors = Colors::from_appearance(Appearance { dark: false, accent: None });
         assert_eq!(colors.accent_bg, ADWAITA_BLUE);
         assert!(!colors.dark);
+    }
+
+    #[test]
+    fn warning_and_bright_accent_text_stay_wcag_aa_readable() {
+        let yellow = rgb(0xf8, 0xe4, 0x5c);
+        for dark in [true, false] {
+            let colors = Colors::from_appearance(Appearance { dark, accent: Some(yellow) });
+            assert!(contrast(colors.on_warning, colors.warning) >= 4.5);
+            assert!(contrast(colors.on_accent, colors.accent_bg) >= 4.5);
+        }
     }
 }

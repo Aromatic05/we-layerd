@@ -124,7 +124,6 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::TypeUnknown => "unknown",
         Text::Settings => "Settings",
         Text::SettingsSubtitle => "Renderer and library preferences",
-        Text::CloseSettings => "Close settings",
         Text::Language => "Language",
         Text::WallpaperEngine => "Wallpaper Engine",
         Text::AssetsPath => "Wallpaper Engine Installation Path",

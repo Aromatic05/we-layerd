@@ -611,14 +611,8 @@ fn primary_chip_style(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
-    let mut chars = title.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
+pub(super) fn truncate_title(title: &str, max_columns: usize) -> String {
+    crate::ui::truncate_display_width(title, max_columns)
 }
 
 pub(super) fn format_bytes(bytes: u64) -> String {

@@ -203,17 +203,21 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         .style(button::danger),
                 ]
                 .spacing(6),
-                text(language.text(Text::PlaylistMode)).size(13),
+                text(language.text(Text::PlaylistMode)).size(13).color(colors().fg_dim),
                 pick_list(mode_options, selected_mode, |option| Message::PlaylistModeSelected(
                     option.value
                 ))
-                .padding([10, 10]),
-                text(language.text(Text::PlaylistDefaultDuration)).size(13),
+                .padding([10, 10])
+                .width(Fill)
+                .style(super::detail::md_pick_list_style)
+                .menu_style(super::detail::md_menu_style),
+                text(language.text(Text::PlaylistDefaultDuration)).size(13).color(colors().fg_dim),
                 row![
                     text_input("1800000", &app.playlist_default_duration_input)
                         .on_input(Message::PlaylistDefaultDurationChanged)
                         .on_submit(Message::PlaylistDefaultDurationApply)
                         .padding([10, 10])
+                        .style(super::detail::md_text_input_style)
                         .width(Fill),
                     button(text(language.text(Text::Apply)))
                         .on_press(Message::PlaylistDefaultDurationApply)

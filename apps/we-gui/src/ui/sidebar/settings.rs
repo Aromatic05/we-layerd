@@ -8,13 +8,20 @@ use crate::{
         workshop::{WorkshopMessage, WorkshopState},
     },
     services::runtime::{DoctorEntry, DoctorSeverity},
-    ui::theme::scrollbar,
+    ui::{
+        sidebar::detail::{
+            md_checkbox_style, md_menu_style, md_pick_list_style, md_text_input_style,
+            outlined_button_style, sidebar_style,
+        },
+        theme::scrollbar,
+    },
 };
 use iced::{
     widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input},
-    Background, Border, Color, Element, Fill, Theme,
+    Background, Border, Element, Fill, Theme,
 };
 use we_core::config::{InputMode, RuntimeRuleAction};
+use we_workshop::protocol::AuthState;
 
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_os = "macos", allow(unused_variables))]
@@ -82,9 +89,13 @@ pub fn build_settings_overlay<'a>(
         } else {
             language.text(Text::StartOnLoginDescription)
         })
-        .size(12),
+        .size(12)
+        .color(colors().fg_dim),
     ]
     .spacing(12);
+    if let Some(error) = autostart_error {
+        behaviour_section = behaviour_section.push(text(error).size(12).color(colors().error));
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let gui_autostart_checkbox = checkbox(gui_autostart_enabled)
@@ -97,7 +108,14 @@ pub fn build_settings_overlay<'a>(
         };
         behaviour_section = behaviour_section
             .push(container(gui_autostart_checkbox).id("settings.gui-autostart"))
-            .push(text(language.text(Text::StartGuiOnLoginDescription)).size(12));
+            .push(
+                text(language.text(Text::StartGuiOnLoginDescription))
+                    .size(12)
+                    .color(colors().fg_dim),
+            );
+        if let Some(error) = gui_autostart_error {
+            behaviour_section = behaviour_section.push(text(error).size(12).color(colors().error));
+        }
     }
     behaviour_section = behaviour_section.push(
         container(
@@ -123,7 +141,11 @@ pub fn build_settings_overlay<'a>(
                 )
                 .id("settings.wallpaper-input-mode"),
             )
-            .push(text(language.text(Text::WallpaperInputModeBackgroundProxyDescription)).size(12));
+            .push(
+                text(language.text(Text::WallpaperInputModeBackgroundProxyDescription))
+                    .size(12)
+                    .color(colors().fg_dim),
+            );
     }
     behaviour_section = behaviour_section
         .push(
@@ -135,7 +157,11 @@ pub fn build_settings_overlay<'a>(
             )
             .id("settings.audio.force-loop"),
         )
-        .push(text(language.text(Text::ForceSceneAudioLoopDescription)).size(12))
+        .push(
+            text(language.text(Text::ForceSceneAudioLoopDescription))
+                .size(12)
+                .color(colors().fg_dim),
+        )
         .push(
             container(
                 checkbox(ui_settings.show_fps)
@@ -182,7 +208,11 @@ pub fn build_settings_overlay<'a>(
                 )
                 .id("settings.integrations.media"),
             )
-            .push(text(language.text(Text::MediaIntegrationDescription)).size(12));
+            .push(
+                text(language.text(Text::MediaIntegrationDescription))
+                    .size(12)
+                    .color(colors().fg_dim),
+            );
     }
     integrations_section = integrations_section
         .push(
@@ -194,7 +224,11 @@ pub fn build_settings_overlay<'a>(
             )
             .id("settings.integrations.audio"),
         )
-        .push(text(language.text(Text::AudioSpectrumDescription)).size(12));
+        .push(
+            text(language.text(Text::AudioSpectrumDescription))
+                .size(12)
+                .color(colors().fg_dim),
+        );
     #[cfg(not(target_os = "macos"))]
     {
         integrations_section = integrations_section
@@ -216,20 +250,15 @@ pub fn build_settings_overlay<'a>(
             );
     }
 
-    let mut content = column![
+    let content = column![
         row![
             column![
                 text(language.text(Text::Settings)).size(26),
-                text(language.text(Text::SettingsSubtitle)).size(13),
+                text(language.text(Text::SettingsSubtitle)).size(13).color(colors().fg_dim),
             ]
             .spacing(3)
             .width(Fill),
-            container(
-                button(text(language.text(Text::CloseSettings)).size(14))
-                    .on_press(Message::SettingsPressed)
-                    .style(outlined_button_style),
-            )
-            .id("settings.close"),
+            container(crate::ui::close_button(Message::SettingsPressed)).id("settings.close"),
         ]
         .align_y(iced::Alignment::Center),
         section_title(language.text(Text::Language)),
@@ -425,13 +454,6 @@ pub fn build_settings_overlay<'a>(
             .style(status_box_style),
     ]
     .spacing(10);
-    if let Some(error) = autostart_error {
-        content = content.push(text(error).size(12));
-    }
-    if let Some(error) = gui_autostart_error {
-        content = content.push(text(error).size(12));
-    }
-
     container(
         scrollable(container(content).padding(iced::Padding {
             top: 0.0,
@@ -448,7 +470,7 @@ pub fn build_settings_overlay<'a>(
     .width(Fill)
     .height(Fill)
     .padding(18)
-    .style(settings_overlay_style)
+    .style(sidebar_style)
     .into()
 }
 
@@ -722,14 +744,6 @@ fn format_path_for_display(path: &str, limit: usize) -> String {
     format!("{head}…{tail}")
 }
 
-fn settings_overlay_style(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(colors().window_bg)),
-        border: Border { radius: 0.0.into(), width: 0.0, color: Color::TRANSPARENT },
-        ..Default::default()
-    }
-}
-
 fn status_box_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(colors().card_bg)),
@@ -741,93 +755,3 @@ fn status_box_style(_theme: &Theme) -> container::Style {
 fn section_title<'a>(title: &'a str) -> iced::widget::Text<'a> {
     text(title).size(16).color(colors().accent)
 }
-
-fn outlined_button_style(_theme: &Theme, _status: button::Status) -> button::Style {
-    button::Style {
-        text_color: colors().accent,
-        border: Border { radius: 20.0.into(), width: 1.0, color: colors().outline },
-        ..Default::default()
-    }
-}
-
-fn md_text_input_style(
-    _theme: &Theme,
-    status: iced::widget::text_input::Status,
-) -> iced::widget::text_input::Style {
-    let border = if matches!(status, iced::widget::text_input::Status::Focused { .. }) {
-        colors().accent_bg
-    } else {
-        colors().outline
-    };
-    iced::widget::text_input::Style {
-        background: Background::Color(colors().field_bg),
-        border: Border { radius: 8.0.into(), width: 1.0, color: border },
-        icon: colors().fg_dim,
-        placeholder: colors().fg_dim,
-        value: colors().fg,
-        selection: colors().selection,
-    }
-}
-
-fn md_checkbox_style(
-    _theme: &Theme,
-    status: iced::widget::checkbox::Status,
-) -> iced::widget::checkbox::Style {
-    let checked = matches!(
-        status,
-        iced::widget::checkbox::Status::Active { is_checked: true }
-            | iced::widget::checkbox::Status::Hovered { is_checked: true }
-            | iced::widget::checkbox::Status::Disabled { is_checked: true }
-    );
-    iced::widget::checkbox::Style {
-        background: Background::Color(if checked {
-            colors().accent_bg
-        } else {
-            colors().field_bg
-        }),
-        icon_color: colors().on_accent,
-        border: Border {
-            radius: 2.0.into(),
-            width: if checked { 0.0 } else { 2.0 },
-            color: colors().fg_dim,
-        },
-        text_color: Some(colors().fg),
-    }
-}
-
-fn md_pick_list_style(
-    _theme: &Theme,
-    status: iced::widget::pick_list::Status,
-) -> iced::widget::pick_list::Style {
-    iced::widget::pick_list::Style {
-        text_color: colors().fg,
-        placeholder_color: colors().fg_dim,
-        handle_color: colors().fg_dim,
-        background: Background::Color(colors().field_bg),
-        border: Border {
-            radius: 8.0.into(),
-            width: 1.0,
-            color: if matches!(status, iced::widget::pick_list::Status::Opened { .. }) {
-                colors().accent_bg
-            } else {
-                colors().outline
-            },
-        },
-    }
-}
-
-fn md_menu_style(_theme: &Theme) -> iced::overlay::menu::Style {
-    iced::overlay::menu::Style {
-        background: Background::Color(colors().popover_bg),
-        border: Border { radius: 8.0.into(), width: 1.0, color: colors().border },
-        text_color: colors().fg,
-        selected_text_color: colors().on_accent,
-        selected_background: Background::Color(colors().accent_bg),
-        shadow: iced::Shadow {
-            color: Color::from_rgba8(0, 0, 0, 0.35),
-            blur_radius: 12.0,
-            offset: iced::Vector::new(0.0, 4.0),
-        },
-    }
-}
-use we_workshop::protocol::AuthState;
