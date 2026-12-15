@@ -1,6 +1,11 @@
-use std::{env, path::{Path, PathBuf}};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+#[cfg(not(target_os = "windows"))]
+use std::fs;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use std::{fs, process::Command};
+use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -24,10 +29,14 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     {
+        println!("cargo:rerun-if-changed=src/backend/web_bridge.js");
         println!("cargo:rerun-if-changed=src/backend/macos/bridge.mm");
         println!("cargo:rerun-if-changed=src/backend/macos/audio_macos.mm");
+        let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must be set"));
+        generate_web_bridge_header(&out_dir);
         cc::Build::new()
             .cpp(true)
+            .include(&out_dir)
             .file("src/backend/macos/bridge.mm")
             .file("src/backend/macos/audio_macos.mm")
             .flag("-std=c++17")
@@ -243,6 +252,31 @@ fn persist_install_prefix(workspace_root: &Path, install_prefix: &Path) -> std::
         fs::create_dir_all(parent)?;
     }
     fs::write(path, install_prefix.display().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn generate_web_bridge_header(out_dir: &Path) {
+    use std::fmt::Write;
+
+    let manifest_dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"));
+    let js_path = manifest_dir.join("src/backend/web_bridge.js");
+    let bytes = fs::read(&js_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", js_path.display()));
+    let mut header = String::with_capacity(bytes.len() * 6 + 128);
+    header.push_str("// Auto-generated from src/backend/web_bridge.js by build.rs.\n");
+    header.push_str("#pragma once\n");
+    header.push_str("static const char kWeWebBridgeInitScriptUtf8[] = {\n");
+    for chunk in bytes.chunks(16) {
+        header.push_str("    ");
+        for &byte in chunk {
+            let _ = write!(&mut header, "{}, ", byte as i8);
+        }
+        header.push('\n');
+    }
+    header.push_str("    0\n};\n");
+    fs::write(out_dir.join("we_web_bridge_js.h"), header)
+        .expect("failed to write generated we_web_bridge_js.h");
 }
 
 fn home_dir() -> PathBuf {

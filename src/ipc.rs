@@ -295,54 +295,21 @@ impl ControlServer {
     {
         #[cfg(unix)]
         {
-        let instance_lock = acquire_instance_lock()?;
-        let endpoint = default_endpoint()?;
-        let listener = bind_listener(&endpoint)?;
-        let socket_path = endpoint.socket_path();
-        let status_provider = std::sync::Arc::new(status_provider);
-        let command_handler = std::sync::Arc::new(command_handler);
-        let switch_config_handler = std::sync::Arc::new(switch_config_handler);
-        let playlist_handler = std::sync::Arc::new(playlist_handler);
-        let profile_handler = std::sync::Arc::new(profile_handler);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else {
-                    continue;
-                };
-                if let Err(err) = verify_peer_credentials(&stream) {
-                    tracing::warn!(%err, "rejecting unauthorized IPC client");
-                    continue;
-                }
-                let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
-                let response = match read_bounded_to_string(&mut stream, IPC_MAX_REQUEST_BYTES) {
-                    Ok(buf) => dispatch_control_request(
-                        &buf,
-                        &tx,
-                        &*status_provider,
-                        &*command_handler,
-                        &*switch_config_handler,
-                        &*playlist_handler,
-                        &*profile_handler,
-                    ),
-                    Err(BoundedReadError::TooLarge) => {
-                        tracing::warn!(
-                            max_bytes = IPC_MAX_REQUEST_BYTES,
-                            "rejecting oversized IPC request"
-                        );
-                        "ERR request too large\n".to_string()
-                    }
-                    Err(BoundedReadError::Io(err)) => {
-                        tracing::debug!(%err, "failed to read IPC request");
-                        continue;
-                    }
-                    Err(BoundedReadError::InvalidUtf8) => "ERR invalid utf-8 request\n".to_string(),
-                };
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
+            let instance_lock = acquire_instance_lock()?;
+            let endpoint = default_endpoint()?;
+            let listener = bind_listener(&endpoint)?;
+            let socket_path = endpoint.socket_path();
+            spawn_unix_control_loop(
+                listener,
+                tx,
+                status_provider,
+                command_handler,
+                switch_config_handler,
+                playlist_handler,
+                profile_handler,
+            );
 
-        Ok(Self { socket_path, _instance_lock: instance_lock })
+            Ok(Self { socket_path, _instance_lock: instance_lock })
         }
         #[cfg(windows)]
         {
@@ -427,21 +394,86 @@ pub fn send_profile_command(command: &ProfileCommand) -> Result<()> {
 }
 
 #[cfg(unix)]
+fn spawn_unix_control_loop<F, H, S, P, R>(
+    listener: UnixListener,
+    tx: Sender<ControlCommand>,
+    status_provider: F,
+    command_handler: H,
+    switch_config_handler: S,
+    playlist_handler: P,
+    profile_handler: R,
+) where
+    F: Fn() -> String + Send + Sync + 'static,
+    H: Fn(ControlCommand) -> Result<bool> + Send + Sync + 'static,
+    S: Fn(&Path, bool) -> Result<()> + Send + Sync + 'static,
+    P: Fn(PlaylistCommand) -> Result<()> + Send + Sync + 'static,
+    R: Fn(ProfileCommand) -> Result<()> + Send + Sync + 'static,
+{
+    let status_provider = std::sync::Arc::new(status_provider);
+    let command_handler = std::sync::Arc::new(command_handler);
+    let switch_config_handler = std::sync::Arc::new(switch_config_handler);
+    let playlist_handler = std::sync::Arc::new(playlist_handler);
+    let profile_handler = std::sync::Arc::new(profile_handler);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            if let Err(err) = verify_peer_credentials(&stream) {
+                tracing::warn!(%err, "rejecting unauthorized IPC client");
+                continue;
+            }
+            let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
+            let response = match read_bounded_to_string(&mut stream, IPC_MAX_REQUEST_BYTES) {
+                Ok(buf) => dispatch_control_request(
+                    &buf,
+                    &tx,
+                    &*status_provider,
+                    &*command_handler,
+                    &*switch_config_handler,
+                    &*playlist_handler,
+                    &*profile_handler,
+                ),
+                Err(BoundedReadError::TooLarge) => {
+                    tracing::warn!(
+                        max_bytes = IPC_MAX_REQUEST_BYTES,
+                        "rejecting oversized IPC request"
+                    );
+                    "ERR request too large\n".to_string()
+                }
+                Err(BoundedReadError::Io(err)) => {
+                    tracing::debug!(%err, "failed to read IPC request");
+                    continue;
+                }
+                Err(BoundedReadError::InvalidUtf8) => "ERR invalid utf-8 request\n".to_string(),
+            };
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(Shutdown::Write);
+        }
+    });
+}
+
+#[cfg(unix)]
+fn send_request_to_endpoint(endpoint: &Endpoint, request: &[u8]) -> Result<String> {
+    let mut stream = connect_stream(endpoint)?;
+    let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
+    stream
+        .write_all(request)
+        .with_context(|| "failed to send IPC request".to_string())?;
+    let _ = stream.shutdown(Shutdown::Write);
+    read_bounded_to_string(&mut stream, IPC_MAX_RESPONSE_BYTES)
+        .map_err(|err| anyhow!("failed to read IPC response: {err}"))
+}
+
+#[cfg(unix)]
 fn send_request(request: &str) -> Result<String> {
     let mut last_error: Option<anyhow::Error> = None;
     for endpoint in control_endpoints() {
-        match connect_stream(&endpoint) {
-            Ok(mut stream) => {
-                let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
-                stream
-                    .write_all(request.as_bytes())
-                    .with_context(|| format!("failed to send IPC request '{request}'"))?;
-                let _ = stream.shutdown(Shutdown::Write);
-                let response = read_bounded_to_string(&mut stream, IPC_MAX_RESPONSE_BYTES)
-                    .map_err(|err| anyhow!("failed to read IPC response: {err}"))?;
-                return Ok(response);
-            }
+        match send_request_to_endpoint(&endpoint, request.as_bytes()) {
+            Ok(response) => return Ok(response),
             Err(err) => {
                 last_error = Some(err);
             }
@@ -1241,6 +1273,133 @@ mod tests {
         verify_peer_credentials(&server_stream).expect("same uid should be accepted");
 
         drop(listener);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_ipc_server_roundtrips_commands_and_recovers_from_invalid_requests() {
+        use super::{
+            bind_file_listener, send_request_to_endpoint, spawn_unix_control_loop, ControlCommand,
+            Endpoint, IPC_MAX_REQUEST_BYTES,
+        };
+        use anyhow::anyhow;
+        use std::{
+            fs,
+            path::PathBuf,
+            sync::{mpsc, Arc, Mutex},
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir()
+            .join(format!("we-layerd-ipc-roundtrip-{}-{stamp}", std::process::id()));
+        let sock_path = dir.join("control.sock");
+        let listener = bind_file_listener(&sock_path).expect("bind unix listener");
+
+        let (tx, rx) = mpsc::channel::<ControlCommand>();
+        let switched = Arc::new(Mutex::new(Vec::<(PathBuf, bool)>::new()));
+        let playlists = Arc::new(Mutex::new(Vec::<PlaylistCommand>::new()));
+        let profiles = Arc::new(Mutex::new(Vec::<ProfileCommand>::new()));
+
+        let switched_clone = Arc::clone(&switched);
+        let playlists_clone = Arc::clone(&playlists);
+        let profiles_clone = Arc::clone(&profiles);
+        spawn_unix_control_loop(
+            listener,
+            tx,
+            || "status-payload\n".to_string(),
+            |cmd| match cmd {
+                ControlCommand::Mute => Ok(true),
+                _ => Ok(false),
+            },
+            move |path, scene_only| {
+                if path.to_string_lossy().contains("reject") {
+                    return Err(anyhow!("rejected config"));
+                }
+                switched_clone.lock().unwrap().push((path.to_path_buf(), scene_only));
+                Ok(())
+            },
+            move |cmd| {
+                playlists_clone.lock().unwrap().push(cmd);
+                Ok(())
+            },
+            move |cmd| {
+                profiles_clone.lock().unwrap().push(cmd);
+                Ok(())
+            },
+        );
+
+        let endpoint = Endpoint::Path(sock_path.clone());
+
+        assert_eq!(send_request_to_endpoint(&endpoint, b"status").unwrap(), "status-payload\n");
+        assert_eq!(send_request_to_endpoint(&endpoint, b"pause").unwrap(), "OK\n");
+        assert_eq!(rx.recv().unwrap(), ControlCommand::Pause);
+
+        // Handled directly by command_handler without queueing to channel.
+        assert_eq!(send_request_to_endpoint(&endpoint, b"mute").unwrap(), "OK\n");
+        assert!(rx.try_recv().is_err());
+
+        assert_eq!(
+            send_request_to_endpoint(&endpoint, b"switch-config /tmp/my config.toml").unwrap(),
+            "OK\n"
+        );
+        assert_eq!(
+            send_request_to_endpoint(&endpoint, b"reload-scene-config /tmp/scene.toml").unwrap(),
+            "OK\n"
+        );
+        assert_eq!(
+            send_request_to_endpoint(&endpoint, b"switch-config /tmp/reject.toml").unwrap(),
+            "ERR rejected config\n"
+        );
+        assert_eq!(
+            send_request_to_endpoint(&endpoint, b"playlist output DP-1 play Chill Mix").unwrap(),
+            "OK\n"
+        );
+        assert_eq!(
+            send_request_to_endpoint(&endpoint, b"profile apply Night Mode").unwrap(),
+            "OK\n"
+        );
+
+        // Unknown, invalid UTF-8, and oversized requests return ERR without killing the server.
+        assert!(send_request_to_endpoint(&endpoint, b"nonsense")
+            .unwrap()
+            .starts_with("ERR"));
+        assert!(send_request_to_endpoint(&endpoint, &[0xff, 0xfe])
+            .unwrap()
+            .starts_with("ERR invalid utf-8"));
+        let oversized_exact = vec![b'a'; IPC_MAX_REQUEST_BYTES + 1];
+        assert!(send_request_to_endpoint(&endpoint, &oversized_exact)
+            .unwrap()
+            .starts_with("ERR request too large"));
+        // Even a much larger payload that triggers peer reset must not harm the server loop.
+        let oversized_huge = vec![b'a'; IPC_MAX_REQUEST_BYTES + 4096];
+        if let Ok(resp) = send_request_to_endpoint(&endpoint, &oversized_huge) {
+            assert!(resp.starts_with("ERR request too large"));
+        }
+
+        // Server remains healthy after error responses.
+        assert_eq!(send_request_to_endpoint(&endpoint, b"status").unwrap(), "status-payload\n");
+
+        assert_eq!(
+            *switched.lock().unwrap(),
+            vec![
+                (PathBuf::from("/tmp/my config.toml"), false),
+                (PathBuf::from("/tmp/scene.toml"), true),
+            ]
+        );
+        assert_eq!(
+            *playlists.lock().unwrap(),
+            vec![PlaylistCommand::Output {
+                output: "DP-1".to_string(),
+                action: OutputPlaylistAction::Play("Chill Mix".to_string()),
+            }]
+        );
+        assert_eq!(
+            *profiles.lock().unwrap(),
+            vec![ProfileCommand::Apply("Night Mode".to_string())]
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
