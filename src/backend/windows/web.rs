@@ -298,8 +298,23 @@ impl WindowsWebPlayer {
     }
 
     pub(crate) fn set_paused(&self, paused: bool) {
-        let js = format!("window.__weweb_setPaused({});", if paused { "true" } else { "false" });
-        self.exec_js(&js);
+        if paused {
+            self.exec_js("window.__weweb_setPaused(true);");
+            unsafe {
+                let _ = self.controller.SetIsVisible(false);
+                if let Ok(webview3) = self.webview.cast::<ICoreWebView2_3>() {
+                    let _ = webview3.TrySuspend(None);
+                }
+            }
+        } else {
+            unsafe {
+                if let Ok(webview3) = self.webview.cast::<ICoreWebView2_3>() {
+                    let _ = webview3.Resume();
+                }
+                let _ = self.controller.SetIsVisible(true);
+            }
+            self.exec_js("window.__weweb_setPaused(false);");
+        }
     }
 
     pub(crate) fn set_audio(&self, muted: bool, volume: f32) {

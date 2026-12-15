@@ -31,6 +31,7 @@ use super::{
 use super::rules::WindowsToplevelMonitor;
 
 const INTEGRATION_SUPERVISOR_POLL: Duration = Duration::from_millis(50);
+const INTEGRATION_SUPERVISOR_IDLE_POLL: Duration = Duration::from_millis(500);
 const MEDIA_STALE_AFTER: Duration = Duration::from_secs(3);
 const AUDIO_STALE_AFTER: Duration = Duration::from_secs(3);
 
@@ -884,7 +885,12 @@ fn spawn_media_collector(
                     ));
                 }
 
-                if let Ok(event) = event_rx.recv_timeout(INTEGRATION_SUPERVISOR_POLL) {
+                let wait = if supervisor.enabled {
+                    INTEGRATION_SUPERVISOR_POLL
+                } else {
+                    INTEGRATION_SUPERVISOR_IDLE_POLL
+                };
+                if let Ok(event) = event_rx.recv_timeout(wait) {
                     supervisor.apply_event(event, Instant::now(), &shared);
                     while let Ok(event) = event_rx.try_recv() {
                         supervisor.apply_event(event, Instant::now(), &shared);
@@ -939,7 +945,12 @@ fn spawn_audio_collector(
                     ));
                 }
 
-                if let Ok(event) = event_rx.recv_timeout(INTEGRATION_SUPERVISOR_POLL) {
+                let wait = if supervisor.active.is_some() {
+                    INTEGRATION_SUPERVISOR_POLL
+                } else {
+                    INTEGRATION_SUPERVISOR_IDLE_POLL
+                };
+                if let Ok(event) = event_rx.recv_timeout(wait) {
                     supervisor.apply_event(event, Instant::now(), &shared);
                     while let Ok(event) = event_rx.try_recv() {
                         supervisor.apply_event(event, Instant::now(), &shared);
@@ -978,7 +989,7 @@ impl ToplevelMonitor {
             Self::Foreign(monitor) => monitor.poll(Duration::from_millis(250)),
             Self::Gnome(monitor) => monitor.poll(Duration::from_millis(50)),
             #[cfg(target_os = "windows")]
-            Self::Windows(monitor) => monitor.poll(Duration::from_millis(150)),
+            Self::Windows(monitor) => monitor.poll(Duration::from_millis(500)),
         }
     }
 }
@@ -1007,7 +1018,7 @@ fn spawn_rule_collector(
                 if rules.is_keep() {
                     monitor = None;
                     shared.update_rules(false, false, BTreeMap::new(), None);
-                    thread::sleep(Duration::from_millis(250));
+                    thread::sleep(INTEGRATION_SUPERVISOR_IDLE_POLL);
                     continue;
                 }
 
@@ -1097,11 +1108,12 @@ fn spawn_power_collector(
                 let reading = detect_system_power_reading();
                 shared.update_power(reading, adaptive);
                 shared.update_appearance(detect_desktop_appearance());
-                for _ in 0..20 {
+                let sleep_chunks = if adaptive.is_disabled() { 8 } else { 4 };
+                for _ in 0..sleep_chunks {
                     if shutdown.load(Ordering::Relaxed) {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(100));
+                    thread::sleep(Duration::from_millis(500));
                 }
             }
         })
@@ -1134,7 +1146,7 @@ fn spawn_session_collector(
                     sleeping = false;
                     idle = false;
                     shared.update_session(SessionState::default());
-                    thread::sleep(Duration::from_millis(250));
+                    thread::sleep(INTEGRATION_SUPERVISOR_IDLE_POLL);
                     continue;
                 }
 

@@ -91,7 +91,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::GifTick => {
             for preview in app.animated_previews.values_mut() {
-                preview.elapsed += Duration::from_millis(16);
+                preview.elapsed += super::subscription::GIF_TICK_INTERVAL;
                 while preview.elapsed >= preview.frames[preview.current].delay {
                     preview.elapsed -= preview.frames[preview.current].delay;
                     preview.current = (preview.current + 1) % preview.frames.len();
@@ -1086,11 +1086,14 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::WindowCloseRequested(id) => window::close(id),
         Message::WindowOpened(id) => {
             app.main_window_id = Some(id);
-            Task::none()
+            refresh_visible_gif_previews(app)
         }
         Message::WindowClosed(id) => {
             if app.main_window_id == Some(id) {
                 app.main_window_id = None;
+                app.animated_previews.clear();
+                app.gif_preview_desired.clear();
+                app.gif_preview_loading.clear();
                 super::workshop_update::maybe_disconnect_helper(app);
             }
             Task::none()

@@ -1,10 +1,20 @@
+use std::time::Duration;
+
 use iced::{window, Subscription};
 
 use crate::domain::{library_grid::gif_tick_needed, workshop::WorkshopMessage};
 
 use super::{App, Message};
 
+pub(crate) const GIF_TICK_INTERVAL: Duration = Duration::from_millis(80);
+
 pub(crate) fn subscription(app: &App) -> Subscription<Message> {
+    let window_open = app.main_window_id.is_some();
+    let status_interval = if window_open {
+        Duration::from_secs(3)
+    } else {
+        Duration::from_secs(10)
+    };
     let mut subscriptions = vec![
         iced::keyboard::listen().filter_map(|event| {
             let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
@@ -26,18 +36,18 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
         window::open_events().map(Message::WindowOpened),
         window::close_events().map(Message::WindowClosed),
         window::close_requests().map(Message::WindowCloseRequested),
-        iced::time::every(std::time::Duration::from_millis(250)).map(|_| Message::TrayTick),
-        iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::ThemeTick),
-        iced::time::every(std::time::Duration::from_secs(3)).map(|_| Message::StatusTick),
+        iced::time::every(Duration::from_millis(250)).map(|_| Message::TrayTick),
+        iced::time::every(status_interval).map(|_| Message::StatusTick),
     ];
-    if gif_tick_needed(app.animated_previews.len()) {
-        subscriptions.push(
-            iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::GifTick),
-        );
+    if window_open {
+        subscriptions.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::ThemeTick));
+        if gif_tick_needed(app.animated_previews.len()) {
+            subscriptions.push(iced::time::every(GIF_TICK_INTERVAL).map(|_| Message::GifTick));
+        }
     }
     if !app.workshop.active_downloads.is_empty() {
         subscriptions.push(
-            iced::time::every(std::time::Duration::from_millis(1500))
+            iced::time::every(Duration::from_millis(1500))
                 .map(|_| Message::Workshop(WorkshopMessage::PollDownloads)),
         );
     }
@@ -49,13 +59,13 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
         )
     {
         subscriptions.push(
-            iced::time::every(std::time::Duration::from_secs(2))
+            iced::time::every(Duration::from_secs(2))
                 .map(|_| Message::Workshop(WorkshopMessage::PollAuth)),
         );
     }
     if app.workshop.assets_sync.running {
         subscriptions.push(
-            iced::time::every(std::time::Duration::from_millis(1200))
+            iced::time::every(Duration::from_millis(1200))
                 .map(|_| Message::Workshop(WorkshopMessage::RefreshStatus)),
         );
     }
