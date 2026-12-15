@@ -410,10 +410,13 @@ fn stop_player(player: WindowsOutputPlayer) {
 
 struct WindowsOutputSession {
     info: WindowsOutputInfo,
+    // Keep `player` before `host` so GPU/video/WebView2 resources bound to
+    // the host HWNDs are always torn down before `WallpaperHostWindow::drop`
+    // calls `DestroyWindow`.
+    player: Option<WindowsOutputPlayer>,
     host: WallpaperHostWindow,
     source: String,
     wallpaper_type: WallpaperType,
-    player: Option<WindowsOutputPlayer>,
     playlist: Option<PlaylistRuntime>,
     paused: bool,
     configured_muted: bool,
@@ -424,6 +427,14 @@ struct WindowsOutputSession {
     presented_frames: u64,
     last_mouse_x: f32,
     last_mouse_y: f32,
+}
+
+impl Drop for WindowsOutputSession {
+    fn drop(&mut self) {
+        if let Some(player) = self.player.take() {
+            stop_player(player);
+        }
+    }
 }
 
 fn pump_win32_messages() {

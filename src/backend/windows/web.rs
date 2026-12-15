@@ -14,10 +14,9 @@ use webview2_com::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
         ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
     },
-    pwstr_from_str,
 };
 use windows::{
-    core::{Interface, PCWSTR},
+    core::{Interface, HSTRING, PCWSTR},
     Win32::{
         Foundation::{HWND, RECT},
         System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
@@ -153,7 +152,7 @@ impl WindowsWebPlayer {
             .join("we-layerd")
             .join("webview2");
         let _ = fs::create_dir_all(&user_data_dir);
-        let user_data_wide = pwstr_from_str(&user_data_dir.to_string_lossy());
+        let user_data_wide = HSTRING::from(user_data_dir.as_os_str());
 
         let result_slot: Rc<RefCell<Option<Result<(ICoreWebView2Controller, ICoreWebView2)>>>> =
             Rc::new(RefCell::new(None));
@@ -197,7 +196,7 @@ impl WindowsWebPlayer {
         unsafe {
             CreateCoreWebView2EnvironmentWithOptions(
                 PCWSTR::null(),
-                PCWSTR(user_data_wide.0),
+                PCWSTR(user_data_wide.as_ptr()),
                 None,
                 &env_handler,
             )
@@ -233,13 +232,15 @@ impl WindowsWebPlayer {
                 let _ = settings.SetIsZoomControlEnabled(false);
             }
 
-            let bridge_script = pwstr_from_str(WE_WEB_BRIDGE_INIT_SCRIPT);
-            let _ = webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(bridge_script.0), None);
+            let bridge_script = HSTRING::from(WE_WEB_BRIDGE_INIT_SCRIPT);
+            let _ =
+                webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(bridge_script.as_ptr()), None);
 
             if let Some(props) = initial_props_json {
                 let init_props = format!("window.__weweb_applyUserProperties({props});");
-                let init_props_wide = pwstr_from_str(&init_props);
-                let _ = webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(init_props_wide.0), None);
+                let init_props_wide = HSTRING::from(init_props);
+                let _ = webview
+                    .AddScriptToExecuteOnDocumentCreated(PCWSTR(init_props_wide.as_ptr()), None);
             }
 
             let init_audio = format!(
@@ -247,20 +248,21 @@ impl WindowsWebPlayer {
                 if muted { "true" } else { "false" },
                 volume.clamp(0.0, 1.0)
             );
-            let init_audio_wide = pwstr_from_str(&init_audio);
-            let _ = webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(init_audio_wide.0), None);
+            let init_audio_wide = HSTRING::from(init_audio);
+            let _ = webview
+                .AddScriptToExecuteOnDocumentCreated(PCWSTR(init_audio_wide.as_ptr()), None);
 
             if let Ok(webview8) = webview.cast::<ICoreWebView2_8>() {
                 let _ = webview8.SetIsMuted(muted);
             }
 
             let target_url = if let Ok(webview3) = webview.cast::<ICoreWebView2_3>() {
-                let host_wide = pwstr_from_str(WE_WEB_VIRTUAL_HOST);
-                let dir_wide = pwstr_from_str(&dir_path.to_string_lossy().replace('/', "\\"));
+                let host_wide = HSTRING::from(WE_WEB_VIRTUAL_HOST);
+                let dir_wide = HSTRING::from(dir_path.to_string_lossy().replace('/', "\\"));
                 if webview3
                     .SetVirtualHostNameToFolderMapping(
-                        PCWSTR(host_wide.0),
-                        PCWSTR(dir_wide.0),
+                        PCWSTR(host_wide.as_ptr()),
+                        PCWSTR(dir_wide.as_ptr()),
                         COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW,
                     )
                     .is_ok()
@@ -278,9 +280,9 @@ impl WindowsWebPlayer {
                 file_path_to_url(html_path)
             };
 
-            let url_wide = pwstr_from_str(&target_url);
+            let url_wide = HSTRING::from(&target_url);
             webview
-                .Navigate(PCWSTR(url_wide.0))
+                .Navigate(PCWSTR(url_wide.as_ptr()))
                 .with_context(|| format!("WebView2 Navigate failed for {target_url}"))?;
 
             info!(
@@ -353,8 +355,8 @@ impl WindowsWebPlayer {
     }
 
     fn exec_js(&self, script: &str) {
-        let wide = pwstr_from_str(script);
-        let _ = unsafe { self.webview.ExecuteScript(PCWSTR(wide.0), None) };
+        let wide = HSTRING::from(script);
+        let _ = unsafe { self.webview.ExecuteScript(PCWSTR(wide.as_ptr()), None) };
     }
 }
 
