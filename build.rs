@@ -1,9 +1,26 @@
 use std::{env, path::{Path, PathBuf}};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use std::{fs, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-env-changed=WE_LAYERD_INSTALL_PREFIX");
+        println!("cargo:rerun-if-changed=windows/we-layerd.manifest");
+        let manifest_path = PathBuf::from(
+            env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"),
+        )
+        .join("windows/we-layerd.manifest");
+        println!("cargo:rustc-link-arg-bin=we-layerd=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=we-layerd=/MANIFESTINPUT:{}",
+            manifest_path.display()
+        );
+        let install_prefix = configured_install_prefix();
+        println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
+        return;
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -29,7 +46,7 @@ fn main() {
         return;
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     println!("cargo:rerun-if-changed=.gitmodules");
     println!("cargo:rerun-if-env-changed=CEF_ROOT");
@@ -127,7 +144,7 @@ fn main() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn validate_renderer_install(install_root: &Path) {
     for relative in ["lib/libwallpaper-engine-renderer.so", "lib/we-cef-helper"] {
         let artifact = install_root.join(relative);
@@ -137,7 +154,7 @@ fn validate_renderer_install(install_root: &Path) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn emit_upstream_rerun_hints(upstream_root: &Path) {
     for path in [
         upstream_root.join("CMakeLists.txt"),
@@ -149,7 +166,7 @@ fn emit_upstream_rerun_hints(upstream_root: &Path) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn run(command: &mut Command, description: &str) {
     let status = command.status().unwrap_or_else(|err| {
         panic!("failed to {}: {}", description, err);
@@ -159,7 +176,7 @@ fn run(command: &mut Command, description: &str) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn reset_cmake_cache_if_source_changed(
     build_root: &Path,
     upstream_root: &Path,
@@ -182,7 +199,7 @@ fn reset_cmake_cache_if_source_changed(
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn ensure_recursive_submodules(upstream_root: &Path) {
     run(
         Command::new("git")
@@ -196,7 +213,7 @@ fn ensure_recursive_submodules(upstream_root: &Path) {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn ensure_cmake_cache_value(cache_path: &Path, key: &str, expected: &str) -> std::io::Result<()> {
     let cache = fs::read_to_string(cache_path)?;
     let prefix = format!("{key}=");
@@ -219,7 +236,7 @@ fn configured_install_prefix() -> PathBuf {
     panic!("unsupported install prefix {}; expected ~/.local or /usr", expanded.display());
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn persist_install_prefix(workspace_root: &Path, install_prefix: &Path) -> std::io::Result<()> {
     let path = workspace_root.join("target/we-renderer-upstream/install-prefix.txt");
     if let Some(parent) = path.parent() {
@@ -228,13 +245,20 @@ fn persist_install_prefix(workspace_root: &Path, install_prefix: &Path) -> std::
     fs::write(path, install_prefix.display().to_string())
 }
 
+fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .expect("HOME or USERPROFILE must be set")
+}
+
 fn expand_tilde(path: PathBuf) -> PathBuf {
     let raw = path.to_string_lossy();
     if raw == "~" {
-        return PathBuf::from(env::var_os("HOME").expect("HOME must be set"));
+        return home_dir();
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        return PathBuf::from(env::var_os("HOME").expect("HOME must be set")).join(rest);
+        return home_dir().join(rest);
     }
     path
 }

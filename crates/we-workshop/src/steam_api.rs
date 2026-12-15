@@ -51,7 +51,8 @@ const CCH_URL_MAX: usize = 256;
 
 const DEFAULT_API_CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[repr(C, packed(4))]
+#[cfg_attr(target_os = "windows", repr(C, packed(8)))]
+#[cfg_attr(not(target_os = "windows"), repr(C, packed(4)))]
 #[derive(Copy, Clone)]
 struct CallbackMsg {
     m_h_steam_user: i32,
@@ -60,7 +61,8 @@ struct CallbackMsg {
     m_cub_param: i32,
 }
 
-#[repr(C, packed(4))]
+#[cfg_attr(target_os = "windows", repr(C, packed(8)))]
+#[cfg_attr(not(target_os = "windows"), repr(C, packed(4)))]
 #[derive(Copy, Clone)]
 struct SteamApiCallCompleted {
     m_h_async_call: u64,
@@ -68,7 +70,8 @@ struct SteamApiCallCompleted {
     m_cub_param: u32,
 }
 
-#[repr(C, packed(4))]
+#[cfg_attr(target_os = "windows", repr(C, packed(8)))]
+#[cfg_attr(not(target_os = "windows"), repr(C, packed(4)))]
 #[derive(Copy, Clone)]
 struct SteamUgcQueryCompleted {
     m_handle: u64,
@@ -79,14 +82,16 @@ struct SteamUgcQueryCompleted {
     m_rgch_next_cursor: [c_char; CCH_URL_MAX],
 }
 
-#[repr(C, packed(4))]
+#[cfg_attr(target_os = "windows", repr(C, packed(8)))]
+#[cfg_attr(not(target_os = "windows"), repr(C, packed(4)))]
 #[derive(Copy, Clone)]
 struct RemoteStorageSubscribeResult {
     m_e_result: i32,
     m_n_published_file_id: u64,
 }
 
-#[repr(C, packed(4))]
+#[cfg_attr(target_os = "windows", repr(C, packed(8)))]
+#[cfg_attr(not(target_os = "windows"), repr(C, packed(4)))]
 #[derive(Copy, Clone)]
 struct SetUserItemVoteResult {
     m_n_published_file_id: u64,
@@ -94,7 +99,8 @@ struct SetUserItemVoteResult {
     m_b_vote_up: bool,
 }
 
-#[repr(C, packed(4))]
+#[cfg_attr(target_os = "windows", repr(C, packed(8)))]
+#[cfg_attr(not(target_os = "windows"), repr(C, packed(4)))]
 #[derive(Copy, Clone)]
 struct GetUserItemVoteResult {
     m_n_published_file_id: u64,
@@ -104,7 +110,8 @@ struct GetUserItemVoteResult {
     m_b_vote_skipped: bool,
 }
 
-#[repr(C, packed(4))]
+#[cfg_attr(target_os = "windows", repr(C, packed(8)))]
+#[cfg_attr(not(target_os = "windows"), repr(C, packed(4)))]
 #[derive(Copy, Clone)]
 struct SteamUgcDetails {
     m_n_published_file_id: u64,
@@ -945,6 +952,9 @@ mod tests {
     #[test]
     fn steam_structs_match_linux_pack4_sizes() {
         assert_eq!(size_of::<SteamApiCallCompleted>(), 16);
+        #[cfg(target_os = "windows")]
+        assert_eq!(size_of::<CallbackMsg>(), 24);
+        #[cfg(not(target_os = "windows"))]
         assert_eq!(size_of::<CallbackMsg>(), 20);
         assert!(size_of::<SteamUgcQueryCompleted>() >= 276);
         assert!(size_of::<SteamUgcDetails>() >= 9700);

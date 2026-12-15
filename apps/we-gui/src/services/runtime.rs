@@ -7,7 +7,13 @@ use std::{
     time::Duration,
 };
 
+#[cfg(windows)]
+const LAYERD_EXECUTABLE: &str = "we-layerd.exe";
+#[cfg(not(windows))]
 const LAYERD_EXECUTABLE: &str = "we-layerd";
+#[cfg(windows)]
+const SYSTEM_BINARY_DIRS: [&str; 0] = [];
+#[cfg(not(windows))]
 const SYSTEM_BINARY_DIRS: [&str; 2] = ["/usr/bin", "/usr/local/bin"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +241,14 @@ pub(crate) fn build_diagnostic_report(
 }
 
 pub fn daemon_log_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(local_app_data) =
+            std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())
+        {
+            return Some(PathBuf::from(local_app_data).join("we-layerd").join("we-layerd.log"));
+        }
+    }
     if let Some(state_home) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(state_home).join("we-layerd").join("we-layerd.log"));
     }
@@ -374,12 +388,20 @@ pub fn daemon_is_running() -> bool {
 }
 
 fn layerd_command() -> io::Result<Command> {
-    resolve_layerd_executable().map(Command::new).ok_or_else(|| {
+    #[allow(unused_mut)]
+    let mut cmd = resolve_layerd_executable().map(Command::new).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "we-layerd was not found in PATH, ~/.local/bin, /usr/bin, or /usr/local/bin",
+            "we-layerd was not found next to we-gui, in PATH, or standard install directories",
         )
-    })
+    })?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    Ok(cmd)
 }
 
 fn resolve_layerd_executable() -> Option<PathBuf> {
@@ -393,7 +415,19 @@ fn resolve_layerd_executable() -> Option<PathBuf> {
     let path = std::env::var_os("PATH");
     let home = std::env::var_os("HOME");
     let system_dirs = SYSTEM_BINARY_DIRS.map(Path::new);
-    resolve_executable_from(LAYERD_EXECUTABLE, path.as_deref(), home.as_deref(), &system_dirs)
+    if let Some(found) =
+        resolve_executable_from(LAYERD_EXECUTABLE, path.as_deref(), home.as_deref(), &system_dirs)
+    {
+        return Some(found);
+    }
+    #[cfg(windows)]
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(local_app_data).join("we-layerd").join(LAYERD_EXECUTABLE);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn resolve_executable_from(
@@ -454,7 +488,7 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn command_succeeds_quietly(command: &mut Command) -> bool {
     run_command_capture(command).is_ok()
 }
@@ -508,21 +542,27 @@ mod tests {
         assert!(super::parse_output_geometry(b"{}").is_err());
     }
 
+    #[cfg(unix)]
     use std::{
-        ffi::OsStr,
-        fs,
         os::unix::fs::PermissionsExt,
-        path::{Path, PathBuf},
         process::Command,
         time::{SystemTime, UNIX_EPOCH},
     };
-
-    use super::{
-        classify_daemon_status, command_succeeds_quietly, executable_candidates,
-        resolve_executable_from, DaemonStatus,
+    use std::{
+        ffi::OsStr,
+        fs,
+        path::Path,
     };
 
+    #[cfg(unix)]
+    use super::{command_succeeds_quietly, resolve_executable_from};
+    use super::{
+        classify_daemon_status, executable_candidates, DaemonStatus,
+    };
+
+    #[cfg(unix)]
     const QUIET_CHILD_ENV: &str = "WE_GUI_TEST_QUIET_CONTROL_CHILD";
+    #[cfg(unix)]
     const NOISY_CHILD_OUTPUT: &str = "we-gui-control-probe-noise";
 
     #[test]
@@ -541,9 +581,11 @@ mod tests {
 
     #[test]
     fn executable_candidates_use_path_before_standard_fallbacks() {
+        let path_env =
+            std::env::join_paths([Path::new("/custom/bin"), Path::new("/second/bin")]).unwrap();
         let candidates = executable_candidates(
             "we-layerd",
-            Some(OsStr::new("/custom/bin:/second/bin")),
+            Some(path_env.as_os_str()),
             Some(OsStr::new("/home/tester")),
             &[Path::new("/usr/bin"), Path::new("/usr/local/bin")],
         );
@@ -551,13 +593,12 @@ mod tests {
         assert_eq!(
             candidates,
             [
-                "/custom/bin/we-layerd",
-                "/second/bin/we-layerd",
-                "/home/tester/.local/bin/we-layerd",
-                "/usr/bin/we-layerd",
-                "/usr/local/bin/we-layerd",
+                Path::new("/custom/bin").join("we-layerd"),
+                Path::new("/second/bin").join("we-layerd"),
+                Path::new("/home/tester").join(".local/bin").join("we-layerd"),
+                Path::new("/usr/bin").join("we-layerd"),
+                Path::new("/usr/local/bin").join("we-layerd"),
             ]
-            .map(PathBuf::from)
         );
     }
 

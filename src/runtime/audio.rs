@@ -1,5 +1,5 @@
 use std::sync::Arc;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::{
     thread,
     time::{Duration, Instant},
@@ -336,7 +336,7 @@ mod macos_tap {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn append_recent_pcm_floats(retained: &mut Vec<f32>, incoming: &[f32], max_samples: usize) {
     if max_samples == 0 {
         retained.clear();
@@ -474,10 +474,478 @@ impl Drop for PulseAudioCapture {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+mod wasapi {
+    use std::ffi::c_void;
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::Media::Audio::{
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+        WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVE_FORMAT_PCM,
+    };
+    use windows_sys::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_MULTITHREADED,
+    };
+
+    pub(super) const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
+    pub(super) const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    const RPC_E_CHANGED_MODE: i32 = 0x80010106u32 as i32;
+    const AUDCLNT_S_BUFFER_EMPTY: i32 = 0x08890001;
+    const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x88890004u32 as i32;
+
+    const CLSID_MM_DEVICE_ENUMERATOR: GUID = GUID {
+        data1: 0xBCDE0395,
+        data2: 0xE52F,
+        data3: 0x467C,
+        data4: [0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E],
+    };
+    const IID_IMM_DEVICE_ENUMERATOR: GUID = GUID {
+        data1: 0xA95664D2,
+        data2: 0x9614,
+        data3: 0x4F35,
+        data4: [0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6],
+    };
+    const IID_IAUDIO_CLIENT: GUID = GUID {
+        data1: 0x1CB9AD4C,
+        data2: 0xDBFA,
+        data3: 0x4C32,
+        data4: [0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2],
+    };
+    const IID_IAUDIO_CAPTURE_CLIENT: GUID = GUID {
+        data1: 0xC8ADBD64,
+        data2: 0xE71E,
+        data3: 0x48A0,
+        data4: [0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17],
+    };
+    const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID = GUID {
+        data1: 0x00000003,
+        data2: 0x0000,
+        data3: 0x0010,
+        data4: [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+    };
+    const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID {
+        data1: 0x00000001,
+        data2: 0x0000,
+        data3: 0x0010,
+        data4: [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71],
+    };
+
+    fn guid_eq(a: &GUID, b: &GUID) -> bool {
+        a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+    }
+
+    unsafe fn com_release(ptr: *mut c_void) {
+        if !ptr.is_null() {
+            let vtbl = *(ptr as *const *const usize);
+            let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                std::mem::transmute(*vtbl.add(2));
+            release(ptr);
+        }
+    }
+
+    pub(super) struct WasapiLoopback {
+        com_owned: bool,
+        audio_client: *mut c_void,
+        capture_client: *mut c_void,
+        pub(super) sample_rate: u32,
+        pub(super) channels: usize,
+        pub(super) is_float: bool,
+        pub(super) bits_per_sample: u16,
+    }
+
+    unsafe impl Send for WasapiLoopback {}
+
+    impl WasapiLoopback {
+        pub(super) fn open() -> anyhow::Result<Self> {
+            unsafe {
+                let hr = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
+                let com_owned = if hr >= 0 {
+                    true
+                } else if hr == RPC_E_CHANGED_MODE {
+                    false
+                } else {
+                    anyhow::bail!("CoInitializeEx failed: 0x{:08x}", hr as u32);
+                };
+
+                let mut enumerator: *mut c_void = std::ptr::null_mut();
+                let hr = CoCreateInstance(
+                    &CLSID_MM_DEVICE_ENUMERATOR,
+                    std::ptr::null_mut(),
+                    CLSCTX_ALL,
+                    &IID_IMM_DEVICE_ENUMERATOR,
+                    &mut enumerator,
+                );
+                if hr < 0 || enumerator.is_null() {
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!("CoCreateInstance(MMDeviceEnumerator) failed: 0x{:08x}", hr as u32);
+                }
+
+                let enum_vtbl = *(enumerator as *const *const usize);
+                let get_default_endpoint: unsafe extern "system" fn(
+                    *mut c_void,
+                    i32,
+                    i32,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(*enum_vtbl.add(4));
+                let mut device: *mut c_void = std::ptr::null_mut();
+                let hr = get_default_endpoint(enumerator, 0 /* eRender */, 0 /* eConsole */, &mut device);
+                com_release(enumerator);
+                if hr < 0 || device.is_null() {
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!("GetDefaultAudioEndpoint failed: 0x{:08x}", hr as u32);
+                }
+
+                let dev_vtbl = *(device as *const *const usize);
+                let activate: unsafe extern "system" fn(
+                    *mut c_void,
+                    *const GUID,
+                    u32,
+                    *mut c_void,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(*dev_vtbl.add(3));
+                let mut audio_client: *mut c_void = std::ptr::null_mut();
+                let hr = activate(
+                    device,
+                    &IID_IAUDIO_CLIENT,
+                    CLSCTX_ALL,
+                    std::ptr::null_mut(),
+                    &mut audio_client,
+                );
+                com_release(device);
+                if hr < 0 || audio_client.is_null() {
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!("IMMDevice::Activate(IAudioClient) failed: 0x{:08x}", hr as u32);
+                }
+
+                let client_vtbl = *(audio_client as *const *const usize);
+                let get_mix_format: unsafe extern "system" fn(
+                    *mut c_void,
+                    *mut *mut WAVEFORMATEX,
+                ) -> i32 = std::mem::transmute(*client_vtbl.add(8));
+                let mut mix_fmt: *mut WAVEFORMATEX = std::ptr::null_mut();
+                let hr = get_mix_format(audio_client, &mut mix_fmt);
+                if hr < 0 || mix_fmt.is_null() {
+                    com_release(audio_client);
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!("IAudioClient::GetMixFormat failed: 0x{:08x}", hr as u32);
+                }
+
+                let fmt_tag = std::ptr::addr_of!((*mix_fmt).wFormatTag).read_unaligned();
+                let channels = std::ptr::addr_of!((*mix_fmt).nChannels).read_unaligned() as usize;
+                let sample_rate = std::ptr::addr_of!((*mix_fmt).nSamplesPerSec).read_unaligned();
+                let bits_per_sample =
+                    std::ptr::addr_of!((*mix_fmt).wBitsPerSample).read_unaligned();
+                let is_float = if fmt_tag == WAVE_FORMAT_IEEE_FLOAT {
+                    true
+                } else if fmt_tag == WAVE_FORMAT_PCM as u16 {
+                    false
+                } else if fmt_tag == WAVE_FORMAT_EXTENSIBLE {
+                    let ext = mix_fmt as *const WAVEFORMATEXTENSIBLE;
+                    let sub = std::ptr::addr_of!((*ext).SubFormat).read_unaligned();
+                    if guid_eq(&sub, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) {
+                        true
+                    } else if guid_eq(&sub, &KSDATAFORMAT_SUBTYPE_PCM) {
+                        false
+                    } else {
+                        CoTaskMemFree(mix_fmt.cast());
+                        com_release(audio_client);
+                        if com_owned {
+                            CoUninitialize();
+                        }
+                        anyhow::bail!("unsupported WASAPI mix SubFormat");
+                    }
+                } else {
+                    CoTaskMemFree(mix_fmt.cast());
+                    com_release(audio_client);
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!("unsupported WASAPI mix format tag {fmt_tag}");
+                };
+
+                // 200ms shared loopback buffer (in 100ns units)
+                let initialize: unsafe extern "system" fn(
+                    *mut c_void,
+                    i32,
+                    u32,
+                    i64,
+                    i64,
+                    *const WAVEFORMATEX,
+                    *const GUID,
+                ) -> i32 = std::mem::transmute(*client_vtbl.add(3));
+                let hr = initialize(
+                    audio_client,
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    2_000_000,
+                    0,
+                    mix_fmt,
+                    std::ptr::null(),
+                );
+                CoTaskMemFree(mix_fmt.cast());
+                if hr < 0 {
+                    com_release(audio_client);
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!("IAudioClient::Initialize(LOOPBACK) failed: 0x{:08x}", hr as u32);
+                }
+
+                let get_service: unsafe extern "system" fn(
+                    *mut c_void,
+                    *const GUID,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(*client_vtbl.add(14));
+                let mut capture_client: *mut c_void = std::ptr::null_mut();
+                let hr = get_service(audio_client, &IID_IAUDIO_CAPTURE_CLIENT, &mut capture_client);
+                if hr < 0 || capture_client.is_null() {
+                    com_release(audio_client);
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!(
+                        "IAudioClient::GetService(IAudioCaptureClient) failed: 0x{:08x}",
+                        hr as u32
+                    );
+                }
+
+                let start: unsafe extern "system" fn(*mut c_void) -> i32 =
+                    std::mem::transmute(*client_vtbl.add(10));
+                let hr = start(audio_client);
+                if hr < 0 {
+                    com_release(capture_client);
+                    com_release(audio_client);
+                    if com_owned {
+                        CoUninitialize();
+                    }
+                    anyhow::bail!("IAudioClient::Start failed: 0x{:08x}", hr as u32);
+                }
+
+                Ok(Self {
+                    com_owned,
+                    audio_client,
+                    capture_client,
+                    sample_rate: sample_rate.max(8_000),
+                    channels: channels.max(1),
+                    is_float,
+                    bits_per_sample,
+                })
+            }
+        }
+
+        pub(super) fn drain_into(&mut self, out_stereo: &mut Vec<f32>) -> anyhow::Result<usize> {
+            out_stereo.clear();
+            unsafe {
+                let cap_vtbl = *(self.capture_client as *const *const usize);
+                let get_next_packet_size: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                    std::mem::transmute(*cap_vtbl.add(5));
+                let get_buffer: unsafe extern "system" fn(
+                    *mut c_void,
+                    *mut *const u8,
+                    *mut u32,
+                    *mut u32,
+                    *mut u64,
+                    *mut u64,
+                ) -> i32 = std::mem::transmute(*cap_vtbl.add(3));
+                let release_buffer: unsafe extern "system" fn(*mut c_void, u32) -> i32 =
+                    std::mem::transmute(*cap_vtbl.add(4));
+
+                let mut total_frames = 0usize;
+                loop {
+                    let mut packet_frames: u32 = 0;
+                    let hr = get_next_packet_size(self.capture_client, &mut packet_frames);
+                    if hr == AUDCLNT_E_DEVICE_INVALIDATED {
+                        anyhow::bail!("WASAPI audio device invalidated");
+                    }
+                    if hr < 0 || packet_frames == 0 {
+                        break;
+                    }
+
+                    let mut data: *const u8 = std::ptr::null();
+                    let mut num_frames: u32 = 0;
+                    let mut flags: u32 = 0;
+                    let hr = get_buffer(
+                        self.capture_client,
+                        &mut data,
+                        &mut num_frames,
+                        &mut flags,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    );
+                    if hr == AUDCLNT_S_BUFFER_EMPTY {
+                        break;
+                    }
+                    if hr == AUDCLNT_E_DEVICE_INVALIDATED {
+                        anyhow::bail!("WASAPI audio device invalidated");
+                    }
+                    if hr < 0 {
+                        anyhow::bail!("IAudioCaptureClient::GetBuffer failed: 0x{:08x}", hr as u32);
+                    }
+
+                    let frames = num_frames as usize;
+                    if frames > 0 {
+                        if (flags & (AUDCLNT_BUFFERFLAGS_SILENT as u32)) != 0 || data.is_null() {
+                            out_stereo.resize(out_stereo.len() + frames * 2, 0.0);
+                        } else {
+                            let bytes_per_sample = (self.bits_per_sample as usize) / 8;
+                            let byte_len = frames * self.channels * bytes_per_sample;
+                            let slice = std::slice::from_raw_parts(data, byte_len);
+                            super::convert_wasapi_frames_to_stereo_f32(
+                                slice,
+                                frames,
+                                self.channels,
+                                self.is_float,
+                                self.bits_per_sample,
+                                out_stereo,
+                            );
+                        }
+                        total_frames += frames;
+                    }
+                    let _ = release_buffer(self.capture_client, num_frames);
+                    if total_frames >= 16_384 {
+                        break;
+                    }
+                }
+                Ok(total_frames)
+            }
+        }
+    }
+
+    impl Drop for WasapiLoopback {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.audio_client.is_null() {
+                    let client_vtbl = *(self.audio_client as *const *const usize);
+                    let stop: unsafe extern "system" fn(*mut c_void) -> i32 =
+                        std::mem::transmute(*client_vtbl.add(11));
+                    let _ = stop(self.audio_client);
+                }
+                com_release(self.capture_client);
+                com_release(self.audio_client);
+                if self.com_owned {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn convert_wasapi_frames_to_stereo_f32(
+    raw: &[u8],
+    frames: usize,
+    channels: usize,
+    is_float: bool,
+    bits_per_sample: u16,
+    out: &mut Vec<f32>,
+) {
+    if frames == 0 || channels == 0 {
+        return;
+    }
+    out.reserve(frames * 2);
+    if is_float && bits_per_sample == 32 {
+        let frame_bytes = channels * 4;
+        for frame in raw.chunks_exact(frame_bytes).take(frames) {
+            let left = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+            let right = if channels >= 2 {
+                f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]])
+            } else {
+                left
+            };
+            out.push(left);
+            out.push(right);
+        }
+    } else if !is_float && bits_per_sample == 16 {
+        let frame_bytes = channels * 2;
+        for frame in raw.chunks_exact(frame_bytes).take(frames) {
+            let left = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
+            let right = if channels >= 2 {
+                i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0
+            } else {
+                left
+            };
+            out.push(left);
+            out.push(right);
+        }
+    } else {
+        out.resize(out.len() + frames * 2, 0.0);
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) struct PulseAudioCapture {
+    loopback: wasapi::WasapiLoopback,
+    window_samples: usize,
+    update_interval: Duration,
+    last_emit: Instant,
+    samples: Vec<f32>,
+    drain_buf: Vec<f32>,
+}
+
+#[cfg(target_os = "windows")]
+impl PulseAudioCapture {
+    pub(crate) fn connect(
+        _source: &str,
+        _sample_rate: u32,
+        update_hz: u32,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<Self>> {
+        if cancelled() {
+            return Ok(None);
+        }
+        let loopback = wasapi::WasapiLoopback::open()?;
+        let hz = update_hz.clamp(5, 60);
+        let update_interval = Duration::from_secs_f64(1.0 / hz as f64);
+        let window_samples = 4096 * 2;
+        Ok(Some(Self {
+            loopback,
+            window_samples,
+            update_interval,
+            last_emit: Instant::now() - update_interval,
+            samples: vec![0.0; window_samples],
+            drain_buf: Vec::with_capacity(4096 * 2),
+        }))
+    }
+
+    pub(crate) fn poll_spectrum(&mut self) -> Result<Option<Arc<[f32]>>> {
+        let frames = self.loopback.drain_into(&mut self.drain_buf)?;
+        if frames > 0 && !self.drain_buf.is_empty() {
+            append_recent_pcm_floats(&mut self.samples, &self.drain_buf, self.window_samples);
+        }
+
+        let now = Instant::now();
+        if now.duration_since(self.last_emit) < self.update_interval {
+            thread::sleep(Duration::from_millis(5));
+            return Ok(None);
+        }
+        if frames == 0 {
+            let silence_frames = ((self.loopback.sample_rate as f64)
+                * self.update_interval.as_secs_f64())
+            .round() as usize;
+            append_recent_silence(
+                &mut self.samples,
+                silence_frames.saturating_mul(2),
+                self.window_samples,
+            );
+        }
+        self.last_emit = now;
+        let spectrum = spectrum_from_interleaved_pcm(&self.samples, self.loopback.sample_rate);
+        Ok(Some(spectrum.flattened()))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub(crate) struct PulseAudioCapture;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 impl PulseAudioCapture {
     pub(crate) fn connect(
         _source: &str,
@@ -498,8 +966,8 @@ mod tests {
     use std::f32::consts::TAU;
 
     use super::{
-        append_recent_pcm_bytes, append_recent_silence, spectrum_from_interleaved_pcm,
-        AUDIO_SPECTRUM_BINS,
+        append_recent_pcm_bytes, append_recent_silence, convert_wasapi_frames_to_stereo_f32,
+        spectrum_from_interleaved_pcm, AUDIO_SPECTRUM_BINS,
     };
 
     fn stereo_sine(frequency_hz: f32, sample_rate: u32, frames: usize) -> Vec<f32> {
@@ -553,5 +1021,24 @@ mod tests {
 
         append_recent_silence(&mut retained, 10_000, 4);
         assert_eq!(retained, vec![0.0; 4]);
+    }
+
+    #[test]
+    fn wasapi_pcm_and_float_conversion_downmixes_to_stereo_f32() {
+        // Float32 4-channel frame -> takes front L/R
+        let mut raw_f32 = Vec::new();
+        for v in [0.25_f32, -0.5_f32, 0.9_f32, -0.9_f32] {
+            raw_f32.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut out = Vec::new();
+        convert_wasapi_frames_to_stereo_f32(&raw_f32, 1, 4, true, 32, &mut out);
+        assert_eq!(out, vec![0.25, -0.5]);
+
+        // PCM16 mono frame -> duplicates to L/R
+        let raw_i16 = 16384_i16.to_le_bytes();
+        out.clear();
+        convert_wasapi_frames_to_stereo_f32(&raw_i16, 1, 1, false, 16, &mut out);
+        assert!((out[0] - 0.5).abs() < 1e-4);
+        assert!((out[1] - 0.5).abs() < 1e-4);
     }
 }

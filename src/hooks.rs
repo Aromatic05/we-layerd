@@ -131,6 +131,12 @@ fn run_hook_command(event_name: &str, hook: &HookCommand, envs: &BTreeMap<&'stat
     let program = expand_tilde(hook.command.trim());
     let mut command = Command::new(&program);
     command.args(&hook.args).stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     for (key, value) in envs {
         command.env(key, value);
     }

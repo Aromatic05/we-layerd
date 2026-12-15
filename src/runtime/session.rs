@@ -277,10 +277,92 @@ impl Dispatch<ExtIdleNotificationV1, ()> for IdleProbeState {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
 pub(crate) struct LockStateMonitor;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+impl LockStateMonitor {
+    pub(crate) fn connect() -> Self {
+        Self
+    }
+
+    pub(crate) fn poll(&mut self) -> (bool, bool) {
+        use std::ffi::c_void;
+        use windows_sys::Win32::System::StationsAndDesktops::{
+            CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+        };
+
+        const DESKTOP_READOBJECTS: u32 = 0x0001;
+        let hdesk = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+        if hdesk.is_null() {
+            // Opening the active input desktop fails with ACCESS_DENIED when the
+            // secure Winlogon / lock-screen desktop is active or disconnected.
+            return (true, false);
+        }
+
+        let mut buf = [0u16; 128];
+        let mut needed: u32 = 0;
+        let ok = unsafe {
+            GetUserObjectInformationW(
+                hdesk.cast::<c_void>(),
+                UOI_NAME as i32,
+                buf.as_mut_ptr().cast::<c_void>(),
+                (buf.len() * std::mem::size_of::<u16>()) as u32,
+                &mut needed,
+            )
+        };
+        unsafe {
+            CloseDesktop(hdesk);
+        }
+        if ok == 0 {
+            return (false, false);
+        }
+        let nul = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let name = String::from_utf16_lossy(&buf[..nul]);
+        let locked = !name.eq_ignore_ascii_case("Default");
+        (locked, false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) struct WaylandIdleMonitor {
+    timeout_secs: u32,
+}
+
+#[cfg(target_os = "windows")]
+impl WaylandIdleMonitor {
+    pub(crate) fn connect(timeout_secs: u32) -> Result<Self> {
+        Ok(Self { timeout_secs: timeout_secs.max(1) })
+    }
+
+    pub(crate) fn timeout_secs(&self) -> u32 {
+        self.timeout_secs
+    }
+
+    pub(crate) fn poll(&mut self, timeout: Duration) -> Result<bool> {
+        use windows_sys::Win32::{
+            System::SystemInformation::GetTickCount,
+            UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        };
+
+        std::thread::sleep(timeout);
+        let mut lii = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if unsafe { GetLastInputInfo(&mut lii) } == 0 {
+            return Ok(false);
+        }
+        let now_ms = unsafe { GetTickCount() };
+        let idle_ms = u64::from(now_ms.wrapping_sub(lii.dwTime));
+        Ok(idle_ms >= u64::from(self.timeout_secs) * 1000)
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
+pub(crate) struct LockStateMonitor;
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 impl LockStateMonitor {
     pub(crate) fn connect() -> Self {
         Self
@@ -291,12 +373,12 @@ impl LockStateMonitor {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 pub(crate) struct WaylandIdleMonitor {
     timeout_secs: u32,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 impl WaylandIdleMonitor {
     pub(crate) fn connect(_timeout_secs: u32) -> Result<Self> {
         anyhow::bail!("Wayland idle monitor is only supported on Linux")

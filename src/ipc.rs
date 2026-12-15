@@ -1,9 +1,12 @@
+#[cfg(unix)]
 use std::{
     fs,
     io::{self, Read, Write},
     net::Shutdown,
     os::fd::AsRawFd,
     os::unix::net::{UnixListener, UnixStream},
+};
+use std::{
     path::{Path, PathBuf},
     sync::mpsc::Sender,
     thread,
@@ -12,7 +15,9 @@ use std::{
 #[cfg(target_os = "linux")]
 use std::os::{linux::net::SocketAddrExt, unix::net::SocketAddr};
 
-use anyhow::{anyhow, Context, Result};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{anyhow, Result};
 use we_core::config::OutputBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,8 +208,64 @@ impl ControlRequest {
 }
 
 pub struct ControlServer {
+    #[cfg(unix)]
     socket_path: Option<PathBuf>,
+    #[cfg(unix)]
     _instance_lock: fs::File,
+    #[cfg(windows)]
+    _instance_lock: WindowsInstanceLock,
+}
+
+fn dispatch_control_request<F, H, S, P, R>(
+    raw: &str,
+    tx: &Sender<ControlCommand>,
+    status_provider: &F,
+    command_handler: &H,
+    switch_config_handler: &S,
+    playlist_handler: &P,
+    profile_handler: &R,
+) -> String
+where
+    F: Fn() -> String,
+    H: Fn(ControlCommand) -> Result<bool>,
+    S: Fn(&Path, bool) -> Result<()>,
+    P: Fn(PlaylistCommand) -> Result<()>,
+    R: Fn(ProfileCommand) -> Result<()>,
+{
+    let Some(request) = ControlRequest::parse(raw) else {
+        return "ERR unknown command\n".to_string();
+    };
+    match request {
+        ControlRequest::Status => status_provider(),
+        ControlRequest::SwitchConfig(path) => match switch_config_handler(&path, false) {
+            Ok(()) => "OK\n".to_string(),
+            Err(err) => format!("ERR {err}\n"),
+        },
+        ControlRequest::ReloadSceneConfig(path) => match switch_config_handler(&path, true) {
+            Ok(()) => "OK\n".to_string(),
+            Err(err) => format!("ERR {err}\n"),
+        },
+        ControlRequest::Playlist(command) => match playlist_handler(command) {
+            Ok(()) => "OK\n".to_string(),
+            Err(err) => format!("ERR {err}\n"),
+        },
+        ControlRequest::Profile(command) => match profile_handler(command) {
+            Ok(()) => "OK\n".to_string(),
+            Err(err) => format!("ERR {err}\n"),
+        },
+        ControlRequest::Command(cmd) => {
+            match command_handler(cmd) {
+                Ok(true) => return "OK\n".to_string(),
+                Ok(false) => {}
+                Err(err) => return format!("ERR {err}\n"),
+            }
+            if tx.send(cmd).is_ok() {
+                "OK\n".to_string()
+            } else {
+                "ERR daemon not running\n".to_string()
+            }
+        }
+    }
 }
 
 impl ControlServer {
@@ -223,6 +284,8 @@ impl ControlServer {
         P: Fn(PlaylistCommand) -> Result<()> + Send + Sync + 'static,
         R: Fn(ProfileCommand) -> Result<()> + Send + Sync + 'static,
     {
+        #[cfg(unix)]
+        {
         let instance_lock = acquire_instance_lock()?;
         let endpoint = default_endpoint()?;
         let listener = bind_listener(&endpoint)?;
@@ -241,76 +304,47 @@ impl ControlServer {
                 if stream.read_to_string(&mut buf).is_err() {
                     continue;
                 }
-                let Some(request) = ControlRequest::parse(&buf) else {
-                    let _ = stream.write_all(b"ERR unknown command\n");
-                    continue;
-                };
-                match request {
-                    ControlRequest::Status => {
-                        let status = status_provider();
-                        let _ = stream.write_all(status.as_bytes());
-                    }
-                    ControlRequest::SwitchConfig(path) => match switch_config_handler(&path, false)
-                    {
-                        Ok(()) => {
-                            let _ = stream.write_all(b"OK\n");
-                        }
-                        Err(err) => {
-                            let _ = stream.write_all(format!("ERR {err}\n").as_bytes());
-                        }
-                    },
-                    ControlRequest::ReloadSceneConfig(path) => {
-                        match switch_config_handler(&path, true) {
-                            Ok(()) => {
-                                let _ = stream.write_all(b"OK\n");
-                            }
-                            Err(err) => {
-                                let _ = stream.write_all(format!("ERR {err}\n").as_bytes());
-                            }
-                        }
-                    }
-                    ControlRequest::Playlist(command) => match playlist_handler(command) {
-                        Ok(()) => {
-                            let _ = stream.write_all(b"OK\n");
-                        }
-                        Err(err) => {
-                            let _ = stream.write_all(format!("ERR {err}\n").as_bytes());
-                        }
-                    },
-                    ControlRequest::Profile(command) => match profile_handler(command) {
-                        Ok(()) => {
-                            let _ = stream.write_all(b"OK\n");
-                        }
-                        Err(err) => {
-                            let _ = stream.write_all(format!("ERR {err}\n").as_bytes());
-                        }
-                    },
-                    ControlRequest::Command(cmd) => {
-                        match command_handler(cmd) {
-                            Ok(true) => {
-                                let _ = stream.write_all(b"OK\n");
-                                continue;
-                            }
-                            Ok(false) => {}
-                            Err(err) => {
-                                let _ = stream.write_all(format!("ERR {err}\n").as_bytes());
-                                continue;
-                            }
-                        }
-                        if tx.send(cmd).is_ok() {
-                            let _ = stream.write_all(b"OK\n");
-                        } else {
-                            let _ = stream.write_all(b"ERR daemon not running\n");
-                        }
-                    }
-                }
+                let response = dispatch_control_request(
+                    &buf,
+                    &tx,
+                    &*status_provider,
+                    &*command_handler,
+                    &*switch_config_handler,
+                    &*playlist_handler,
+                    &*profile_handler,
+                );
+                let _ = stream.write_all(response.as_bytes());
             }
         });
 
         Ok(Self { socket_path, _instance_lock: instance_lock })
+        }
+        #[cfg(windows)]
+        {
+            let instance_lock = acquire_windows_instance_lock()?;
+            let pipe_name = windows_pipe_name_utf16();
+            let status_provider = std::sync::Arc::new(status_provider);
+            let command_handler = std::sync::Arc::new(command_handler);
+            let switch_config_handler = std::sync::Arc::new(switch_config_handler);
+            let playlist_handler = std::sync::Arc::new(playlist_handler);
+            let profile_handler = std::sync::Arc::new(profile_handler);
+            thread::spawn(move || {
+                run_windows_pipe_server(
+                    pipe_name,
+                    tx,
+                    status_provider,
+                    command_handler,
+                    switch_config_handler,
+                    playlist_handler,
+                    profile_handler,
+                );
+            });
+            Ok(Self { _instance_lock: instance_lock })
+        }
     }
 }
 
+#[cfg(unix)]
 impl Drop for ControlServer {
     fn drop(&mut self) {
         if let Some(socket_path) = &self.socket_path {
@@ -367,6 +401,7 @@ pub fn send_profile_command(command: &ProfileCommand) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn send_request(request: &str) -> Result<String> {
     let mut last_error: Option<anyhow::Error> = None;
     for endpoint in control_endpoints() {
@@ -390,6 +425,255 @@ fn send_request(request: &str) -> Result<String> {
         .context(last_error.unwrap_or_else(|| anyhow!("no endpoint available")))
 }
 
+#[cfg(windows)]
+fn send_request(request: &str) -> Result<String> {
+    use windows_sys::Win32::{
+        Foundation::{
+            CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_PIPE_BUSY, GENERIC_READ,
+            GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        },
+        Storage::FileSystem::{CreateFileW, ReadFile, WriteFile, OPEN_EXISTING},
+        System::Pipes::{SetNamedPipeHandleState, WaitNamedPipeW, PIPE_READMODE_MESSAGE},
+    };
+
+    let pipe_name = windows_pipe_name_utf16();
+    let handle = loop {
+        let h = unsafe {
+            CreateFileW(
+                pipe_name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if h != INVALID_HANDLE_VALUE {
+            break h;
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_PIPE_BUSY {
+            if unsafe { WaitNamedPipeW(pipe_name.as_ptr(), 2000) } == 0 {
+                return Err(anyhow!("timed out waiting for we-layerd control pipe"));
+            }
+            continue;
+        }
+        return Err(anyhow!(
+            "failed to reach we-layerd control endpoint (daemon may not be running, win32 error {err})"
+        ));
+    };
+
+    let mut mode = PIPE_READMODE_MESSAGE;
+    unsafe {
+        SetNamedPipeHandleState(handle, &mut mode, std::ptr::null(), std::ptr::null());
+    }
+
+    let payload = request.as_bytes();
+    let mut written: u32 = 0;
+    let write_ok = unsafe {
+        WriteFile(
+            handle,
+            payload.as_ptr(),
+            payload.len() as u32,
+            &mut written,
+            std::ptr::null_mut(),
+        )
+    };
+    if write_ok == 0 {
+        let err = unsafe { GetLastError() };
+        unsafe { CloseHandle(handle) };
+        return Err(anyhow!("failed to write IPC request '{request}' (win32 error {err})"));
+    }
+
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let mut read: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        response.extend_from_slice(&chunk[..read as usize]);
+        if ok != 0 {
+            break;
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_MORE_DATA {
+            continue;
+        }
+        unsafe { CloseHandle(handle) };
+        return Err(anyhow!("failed to read IPC response (win32 error {err})"));
+    }
+
+    unsafe { CloseHandle(handle) };
+    Ok(String::from_utf8_lossy(&response).into_owned())
+}
+
+#[cfg(windows)]
+struct WindowsInstanceLock {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for WindowsInstanceLock {}
+#[cfg(windows)]
+unsafe impl Sync for WindowsInstanceLock {}
+
+#[cfg(windows)]
+impl Drop for WindowsInstanceLock {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_pipe_name_utf16() -> Vec<u16> {
+    let user = std::env::var("USERNAME")
+        .unwrap_or_else(|_| "default".to_string())
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect::<String>();
+    format!("\\\\.\\pipe\\we-layerd-control-{}\0", user.to_ascii_lowercase())
+        .encode_utf16()
+        .collect()
+}
+
+#[cfg(windows)]
+fn acquire_windows_instance_lock() -> Result<WindowsInstanceLock> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::CreateMutexW,
+    };
+    let name: Vec<u16> = "Local\\we-layerd-instance-lock\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        let err = unsafe { GetLastError() };
+        return Err(anyhow!("failed to create instance mutex (win32 error {err})"));
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(handle) };
+        return Err(anyhow!("we-layerd is already running"));
+    }
+    Ok(WindowsInstanceLock { handle })
+}
+
+#[cfg(windows)]
+fn run_windows_pipe_server<F, H, S, P, R>(
+    pipe_name: Vec<u16>,
+    tx: Sender<ControlCommand>,
+    status_provider: std::sync::Arc<F>,
+    command_handler: std::sync::Arc<H>,
+    switch_config_handler: std::sync::Arc<S>,
+    playlist_handler: std::sync::Arc<P>,
+    profile_handler: std::sync::Arc<R>,
+) where
+    F: Fn() -> String + Send + Sync + 'static,
+    H: Fn(ControlCommand) -> Result<bool> + Send + Sync + 'static,
+    S: Fn(&Path, bool) -> Result<()> + Send + Sync + 'static,
+    P: Fn(PlaylistCommand) -> Result<()> + Send + Sync + 'static,
+    R: Fn(ProfileCommand) -> Result<()> + Send + Sync + 'static,
+{
+    use windows_sys::Win32::{
+        Foundation::{
+            CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+        },
+        Storage::FileSystem::{FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX},
+        System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
+            PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        },
+    };
+
+    let pipe = loop {
+        let handle = unsafe {
+            CreateNamedPipeW(
+                pipe_name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                65536,
+                65536,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            break handle;
+        }
+        thread::sleep(std::time::Duration::from_millis(100));
+    };
+
+    loop {
+        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0
+            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+        if connected {
+            let mut req_bytes = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut read_ok = true;
+            loop {
+                let mut read: u32 = 0;
+                let ok = unsafe {
+                    ReadFile(
+                        pipe,
+                        chunk.as_mut_ptr(),
+                        chunk.len() as u32,
+                        &mut read,
+                        std::ptr::null_mut(),
+                    )
+                };
+                req_bytes.extend_from_slice(&chunk[..read as usize]);
+                if ok != 0 {
+                    break;
+                }
+                if unsafe { GetLastError() } == ERROR_MORE_DATA {
+                    continue;
+                }
+                read_ok = false;
+                break;
+            }
+            if read_ok {
+                let req_str = String::from_utf8_lossy(&req_bytes);
+                let response = dispatch_control_request(
+                    &req_str,
+                    &tx,
+                    &*status_provider,
+                    &*command_handler,
+                    &*switch_config_handler,
+                    &*playlist_handler,
+                    &*profile_handler,
+                );
+                let mut written: u32 = 0;
+                unsafe {
+                    WriteFile(
+                        pipe,
+                        response.as_ptr(),
+                        response.len() as u32,
+                        &mut written,
+                        std::ptr::null_mut(),
+                    );
+                    FlushFileBuffers(pipe);
+                }
+            }
+            unsafe { DisconnectNamedPipe(pipe) };
+        }
+    }
+    #[allow(unreachable_code)]
+    unsafe {
+        CloseHandle(pipe);
+    }
+}
+
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 enum Endpoint {
     Path(PathBuf),
@@ -397,6 +681,7 @@ enum Endpoint {
     Abstract(Vec<u8>),
 }
 
+#[cfg(unix)]
 impl Endpoint {
     fn socket_path(&self) -> Option<PathBuf> {
         match self {
@@ -407,6 +692,7 @@ impl Endpoint {
     }
 }
 
+#[cfg(unix)]
 fn default_endpoint() -> Result<Endpoint> {
     #[cfg(target_os = "linux")]
     {
@@ -419,6 +705,7 @@ fn default_endpoint() -> Result<Endpoint> {
     }
 }
 
+#[cfg(unix)]
 fn control_endpoints() -> Vec<Endpoint> {
     #[cfg(target_os = "linux")]
     {
@@ -439,6 +726,7 @@ fn control_endpoints() -> Vec<Endpoint> {
     }
 }
 
+#[cfg(unix)]
 fn bind_listener(endpoint: &Endpoint) -> Result<UnixListener> {
     match endpoint {
         Endpoint::Path(socket_path) => bind_file_listener(socket_path),
@@ -452,6 +740,7 @@ fn bind_listener(endpoint: &Endpoint) -> Result<UnixListener> {
     }
 }
 
+#[cfg(unix)]
 fn bind_file_listener(socket_path: &Path) -> Result<UnixListener> {
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent)
@@ -469,6 +758,7 @@ fn bind_file_listener(socket_path: &Path) -> Result<UnixListener> {
         .with_context(|| format!("failed to bind IPC socket {}", socket_path.display()))
 }
 
+#[cfg(unix)]
 fn connect_stream(endpoint: &Endpoint) -> Result<UnixStream> {
     match endpoint {
         Endpoint::Path(path) => UnixStream::connect(path)
@@ -482,14 +772,17 @@ fn connect_stream(endpoint: &Endpoint) -> Result<UnixStream> {
     }
 }
 
+#[cfg(unix)]
 fn default_socket_path() -> Result<PathBuf> {
     Ok(ipc_runtime_dir()?.join("control.sock"))
 }
 
+#[cfg(unix)]
 fn instance_lock_path() -> Result<PathBuf> {
     Ok(ipc_runtime_dir()?.join("instance.lock"))
 }
 
+#[cfg(unix)]
 fn ipc_runtime_dir() -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
     if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
@@ -500,6 +793,7 @@ fn ipc_runtime_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".config/we-layerd"))
 }
 
+#[cfg(unix)]
 fn acquire_instance_lock() -> Result<fs::File> {
     let lock_path = instance_lock_path()?;
     if let Some(parent) = lock_path.parent() {

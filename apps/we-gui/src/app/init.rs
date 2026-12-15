@@ -104,15 +104,15 @@ pub(crate) fn initialize(open_window: bool) -> (App, Task<Message>) {
 
     let scene_editor = SceneEditor::new(&launch_settings);
     let layerd_available = crate::services::runtime::layerd_is_available();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let runtime_child = if !open_window && layerd_available && config_path.is_file() {
-        // When launched at login into the macOS menu bar (`--tray`), restore the saved
+        // When launched at login into the tray/menu bar (`--tray`), restore the saved
         // wallpaper session under the GUI's lifecycle so Quit stops it cleanly.
         crate::services::runtime::start(&config_path).ok()
     } else {
         None
     };
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let runtime_child = None;
     (
         App {

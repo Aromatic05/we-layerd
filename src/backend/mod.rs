@@ -4,6 +4,8 @@ pub(crate) mod gnome;
 pub(crate) mod layer_shell;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;
 pub(crate) mod traits;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland_common;
@@ -20,6 +22,10 @@ pub(crate) fn create_backend(kind: BackendKind) -> Box<dyn WallpaperBackend> {
         BackendKind::Macos => Box::new(macos::backend::MacosBackend),
         #[cfg(target_os = "macos")]
         BackendKind::LayerShell | BackendKind::Gnome => Box::new(macos::backend::MacosBackend),
+        #[cfg(target_os = "windows")]
+        BackendKind::Windows => Box::new(windows::backend::WindowsBackend),
+        #[cfg(target_os = "windows")]
+        BackendKind::LayerShell | BackendKind::Gnome => Box::new(windows::backend::WindowsBackend),
     }
 }
 

@@ -4,20 +4,33 @@ use anyhow::{anyhow, Result};
 
 #[cfg(target_os = "macos")]
 pub const RENDERER_LIBRARY_NAME: &str = "libwallpaper-engine-renderer.dylib";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub const RENDERER_LIBRARY_NAME: &str = "wallpaper-engine-renderer.dll";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const RENDERER_LIBRARY_NAME: &str = "libwallpaper-engine-renderer.so";
 pub const RENDERER_LIBRARY_OVERRIDE_ENV: &str = "WE_LAYERD_RENDERER_LIBRARY_PATH";
 
+fn user_home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(profile));
+    }
+    None
+}
+
 pub fn expand_tilde(raw: &str) -> PathBuf {
     if raw == "~" {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home);
+        if let Some(home) = user_home_dir() {
+            return home;
         }
     }
 
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if let Some(home) = user_home_dir() {
+            return home.join(rest);
         }
     }
 
@@ -41,6 +54,25 @@ pub fn renderer_library_candidates(configured_path: &str) -> Vec<PathBuf> {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(bin_dir) = current_exe.parent() {
+            push_unique(&mut candidates, &mut seen, Some(bin_dir.join(RENDERER_LIBRARY_NAME)));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(local_app_data) =
+        std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())
+    {
+        push_unique(
+            &mut candidates,
+            &mut seen,
+            Some(PathBuf::from(local_app_data).join("we-layerd").join(RENDERER_LIBRARY_NAME)),
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
     if let Some(home) = std::env::var_os("HOME") {
         push_unique(
             &mut candidates,
@@ -49,6 +81,7 @@ pub fn renderer_library_candidates(configured_path: &str) -> Vec<PathBuf> {
         );
     }
 
+    #[cfg(not(target_os = "windows"))]
     push_unique(
         &mut candidates,
         &mut seen,
@@ -90,6 +123,16 @@ pub fn renderer_library_candidates(configured_path: &str) -> Vec<PathBuf> {
                 Some(
                     current_dir
                         .join("target/macos-renderer-build/src")
+                        .join(RENDERER_LIBRARY_NAME),
+                ),
+            );
+            #[cfg(target_os = "windows")]
+            push_unique(
+                &mut candidates,
+                &mut seen,
+                Some(
+                    current_dir
+                        .join("target/windows-renderer-build/src")
                         .join(RENDERER_LIBRARY_NAME),
                 ),
             );

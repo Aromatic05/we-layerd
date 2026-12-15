@@ -35,6 +35,15 @@ impl Default for GuiPreferences {
 }
 
 pub(crate) fn path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+        {
+            return Some(appdata.join("we-layerd").join("gui.toml"));
+        }
+    }
     if let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

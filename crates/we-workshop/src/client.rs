@@ -10,6 +10,9 @@ use we_core::steam::WALLPAPER_ENGINE_APP_ID;
 
 use crate::protocol::{WorkshopRequest, WorkshopResponse};
 
+#[cfg(target_os = "windows")]
+pub const HELPER_BINARY_NAME: &str = "we-workshop-helper.exe";
+#[cfg(not(target_os = "windows"))]
 pub const HELPER_BINARY_NAME: &str = "we-workshop-helper";
 pub const HELPER_BIN_ENV_VAR: &str = "WE_WORKSHOP_HELPER_BIN";
 
@@ -27,12 +30,19 @@ impl WorkshopClient {
     }
 
     pub fn spawn_from(binary: &Path) -> Result<Self> {
-        let mut child = Command::new(binary)
-            .env("SteamAppId", WALLPAPER_ENGINE_APP_ID.to_string())
+        let mut cmd = Command::new(binary);
+        cmd.env("SteamAppId", WALLPAPER_ENGINE_APP_ID.to_string())
             .env("SteamGameId", WALLPAPER_ENGINE_APP_ID.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to spawn {}", binary.display()))?;
 

@@ -150,16 +150,16 @@ impl App {
             return;
         }
         self.runtime_shutdown = true;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            // On macOS, quitting the menu bar app must stop the wallpaper daemon
+            // On macOS and Windows, quitting the tray app must stop the wallpaper daemon
             // so no unreachable tray-less background process remains.
             if self.layerd_available || self.runtime_child.is_some() {
                 let _ = crate::services::runtime::stop(&mut self.runtime_child);
             }
             return;
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
         let _ = crate::services::runtime::reap(&mut self.runtime_child);
         self.runtime_child = None;

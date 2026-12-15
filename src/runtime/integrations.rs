@@ -20,13 +20,15 @@ use super::{
     appearance::detect_desktop_appearance,
     audio::{PulseAudioCapture, AUDIO_SPECTRUM_BINS},
     media::{self, MediaBridgeState},
-    power::{detect_power_reading, PowerReading, PowerState},
+    power::{detect_system_power_reading, PowerReading, PowerState},
     rules::{
         policies_for_outputs, ForeignToplevelMonitor, GnomeToplevelMonitor, RuleSet, RuntimePolicy,
         ToplevelActivity,
     },
     session::{LockStateMonitor, SessionState, WaylandIdleMonitor},
 };
+#[cfg(target_os = "windows")]
+use super::rules::WindowsToplevelMonitor;
 
 const INTEGRATION_SUPERVISOR_POLL: Duration = Duration::from_millis(50);
 const MEDIA_STALE_AFTER: Duration = Duration::from_secs(3);
@@ -965,6 +967,8 @@ fn spawn_audio_collector(
 enum ToplevelMonitor {
     Foreign(ForeignToplevelMonitor),
     Gnome(GnomeToplevelMonitor),
+    #[cfg(target_os = "windows")]
+    Windows(WindowsToplevelMonitor),
 }
 
 impl ToplevelMonitor {
@@ -973,6 +977,8 @@ impl ToplevelMonitor {
             // The wlr poll wakes on events; the GNOME monitor sleeps before each D-Bus query.
             Self::Foreign(monitor) => monitor.poll(Duration::from_millis(250)),
             Self::Gnome(monitor) => monitor.poll(Duration::from_millis(50)),
+            #[cfg(target_os = "windows")]
+            Self::Windows(monitor) => monitor.poll(Duration::from_millis(150)),
         }
     }
 }
@@ -1009,6 +1015,9 @@ fn spawn_rule_collector(
                     (Some(ToplevelMonitor::Gnome(monitor)), Some(bus_name)) => {
                         monitor.bus_name() == bus_name
                     }
+                    #[cfg(target_os = "windows")]
+                    (Some(ToplevelMonitor::Windows(_)), None) => true,
+                    #[cfg(not(target_os = "windows"))]
                     (Some(ToplevelMonitor::Foreign(_)), None) => true,
                     _ => false,
                 };
@@ -1021,6 +1030,9 @@ fn spawn_rule_collector(
                         Some(bus_name) => {
                             GnomeToplevelMonitor::connect(bus_name).map(ToplevelMonitor::Gnome)
                         }
+                        #[cfg(target_os = "windows")]
+                        None => WindowsToplevelMonitor::connect().map(ToplevelMonitor::Windows),
+                        #[cfg(not(target_os = "windows"))]
                         None => ForeignToplevelMonitor::connect().map(ToplevelMonitor::Foreign),
                     };
                     match connect_result {
@@ -1038,6 +1050,12 @@ fn spawn_rule_collector(
                     }
                 }
 
+                #[cfg(target_os = "windows")]
+                let fullscreen_always_covers = matches!(
+                    monitor,
+                    Some(ToplevelMonitor::Gnome(_) | ToplevelMonitor::Windows(_))
+                );
+                #[cfg(not(target_os = "windows"))]
                 let fullscreen_always_covers = matches!(monitor, Some(ToplevelMonitor::Gnome(_)));
                 let result = monitor.as_mut().expect("monitor").poll();
                 match result {
@@ -1076,7 +1094,7 @@ fn spawn_power_collector(
         .spawn(move || {
             while !shutdown.load(Ordering::Relaxed) {
                 let adaptive = desired_cfg.lock().map(|cfg| cfg.adaptive).unwrap_or_default();
-                let reading = detect_power_reading(std::path::Path::new("/sys/class/power_supply"));
+                let reading = detect_system_power_reading();
                 shared.update_power(reading, adaptive);
                 shared.update_appearance(detect_desktop_appearance());
                 for _ in 0..20 {

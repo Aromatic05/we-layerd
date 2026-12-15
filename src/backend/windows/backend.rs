@@ -1,0 +1,887 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{anyhow, Context, Result};
+use tracing::{info, warn};
+use we_core::{
+    config::OutputBinding,
+    install_layout::{expand_tilde, resolve_renderer_library},
+    wallpaper::{scan_workshop_wallpaper_dir, settings::WallpaperFillMode, WallpaperType},
+};
+use we_renderer::{FillMode, InputEvent, RenderConfig, RuntimeSettings, Source};
+use windows_sys::Win32::{
+    Foundation::POINT,
+    UI::WindowsAndMessaging::{
+        DispatchMessageW, GetCursorPos, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    },
+};
+
+use crate::{
+    backend::{
+        traits::{BackendCapabilities, BackendContext, BackendKind, WallpaperBackend},
+        windows::{
+            host::{
+                discover_desktop_attachment_target, take_display_changed, take_taskbar_created,
+                WallpaperHostWindow,
+            },
+            outputs::{enumerate_outputs, WindowsOutputInfo},
+            video::WindowsVideoPlayer,
+            web::WindowsWebPlayer,
+        },
+    },
+    config::Config,
+    ipc::{ControlCommand, OutputPlaylistAction, OutputPlaylistRequest, RuntimeLoopExit},
+    runtime::{
+        playlist::{self, PlaylistRuntime, PlaylistSelection},
+        renderer_session::RendererSession,
+        status::{
+            FrameStats, OptionsJsonDiagnostics, PresentationStatus, RuntimeDiagnostics,
+            RuntimeStatusSnapshot,
+        },
+    },
+};
+
+pub(crate) struct WindowsBackend;
+
+impl WallpaperBackend for WindowsBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Windows
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            supports_dmabuf: false,
+            supports_shm: false,
+            supports_pointer_input: true,
+            needs_external_extension: false,
+            owns_wayland_surface: false,
+        }
+    }
+
+    fn run(&mut self, mut ctx: BackendContext<'_>) -> Result<RuntimeLoopExit> {
+        let library_path = resolve_renderer_library(&ctx.cfg.renderer.library_path)
+            .context("failed to locate wallpaper-engine-renderer.dll")?;
+        let target = discover_desktop_attachment_target()?;
+        let monitors = enumerate_outputs();
+        if monitors.is_empty() {
+            return Err(anyhow!("no active Windows monitors detected"));
+        }
+
+        info!(
+            library = %library_path.display(),
+            monitors = monitors.len(),
+            raised_24h2 = target.is_raised_desktop_24h2,
+            "starting Windows native wallpaper backend"
+        );
+
+        let mut outputs: Vec<WindowsOutputSession> = Vec::new();
+        for mon in monitors {
+            let host = WallpaperHostWindow::create(&mon, target)?;
+            let initial_fps = effective_fps(ctx.cfg);
+            let mut output_session = WindowsOutputSession {
+                info: mon,
+                host,
+                source: String::new(),
+                wallpaper_type: WallpaperType::Scene,
+                player: None,
+                playlist: None,
+                paused: false,
+                configured_muted: ctx.cfg.renderer.muted,
+                applied_muted: ctx.cfg.renderer.muted,
+                applied_fps: initial_fps,
+                media_generation: 0,
+                audio_generation: 0,
+                presented_frames: 0,
+                last_mouse_x: -1.0,
+                last_mouse_y: -1.0,
+            };
+            init_output_playlist(&mut output_session, ctx.cfg, &ctx.output_playlist_state);
+            let initial_source = resolve_output_source(&output_session, ctx.cfg);
+            if !initial_source.is_empty() {
+                if let Err(err) = start_scene_session(
+                    &mut output_session,
+                    &library_path,
+                    &initial_source,
+                    ctx.cfg,
+                ) {
+                    warn!(output = %output_session.info.name, error = %err, "failed to start scene session");
+                }
+            }
+            outputs.push(output_session);
+        }
+
+        publish_status(&mut ctx, &outputs, false);
+
+        let mut manual_paused = false;
+        let exit_reason;
+        let mut last_tick = Instant::now();
+        let mut last_topology_check = Instant::now();
+        let mut last_status_publish = Instant::now();
+
+        loop {
+            pump_win32_messages();
+
+            if ctx.shutdown_requested.load(Ordering::Relaxed) {
+                exit_reason = RuntimeLoopExit::Stop;
+                break;
+            }
+
+            if take_taskbar_created() {
+                info!("Windows Explorer shell restarted; reattaching wallpaper host windows");
+                if let Ok(new_target) = discover_desktop_attachment_target() {
+                    for out in &mut outputs {
+                        out.host.reattach(&out.info, new_target);
+                    }
+                }
+            }
+
+            if take_display_changed() || last_topology_check.elapsed() >= Duration::from_secs(2) {
+                last_topology_check = Instant::now();
+                let current = enumerate_outputs();
+                let unchanged = current.len() == outputs.len()
+                    && current.iter().zip(outputs.iter()).all(|(a, b)| a == &b.info);
+                if !unchanged && !current.is_empty() {
+                    info!(
+                        old_count = outputs.len(),
+                        new_count = current.len(),
+                        "Windows display topology or resolution changed; reconfiguring outputs"
+                    );
+                    exit_reason = RuntimeLoopExit::Reconfigure;
+                    break;
+                }
+            }
+            // Drain control commands
+            let mut should_exit: Option<RuntimeLoopExit> = None;
+            while let Ok(cmd) = ctx.control_rx.try_recv() {
+                match cmd {
+                    ControlCommand::Stop => {
+                        should_exit = Some(RuntimeLoopExit::Stop);
+                        break;
+                    }
+                    ControlCommand::Reload => {
+                        should_exit = Some(RuntimeLoopExit::RestartCurrent);
+                        break;
+                    }
+                    ControlCommand::Reconfigure => {
+                        should_exit = Some(RuntimeLoopExit::Reconfigure);
+                        break;
+                    }
+                    ControlCommand::Pause => {
+                        manual_paused = true;
+                        for out in &mut outputs {
+                            set_output_paused(out, true);
+                        }
+                        publish_status(&mut ctx, &outputs, manual_paused);
+                    }
+                    ControlCommand::Resume => {
+                        manual_paused = false;
+                        for out in &mut outputs {
+                            let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+                            set_output_paused(out, snap.policy.pause);
+                        }
+                        publish_status(&mut ctx, &outputs, manual_paused);
+                    }
+                    ControlCommand::Mute => {
+                        ctx.host_integrations.set_manual_muted(true);
+                        for out in &mut outputs {
+                            out.configured_muted = true;
+                            apply_output_mute(out, true);
+                        }
+                    }
+                    ControlCommand::Unmute => {
+                        ctx.host_integrations.set_manual_muted(false);
+                        for out in &mut outputs {
+                            out.configured_muted = false;
+                            let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+                            apply_output_mute(out, snap.policy.mute);
+                        }
+                    }
+                    ControlCommand::LiveUpdate => {
+                        if let Ok(desired) = ctx.desired_cfg.lock().map(|g| g.clone()) {
+                            apply_live_update(&mut outputs, &library_path, &desired, manual_paused);
+                        }
+                    }
+                }
+            }
+            if let Some(reason) = should_exit {
+                exit_reason = reason;
+                break;
+            }
+
+            // Drain per-output playlist requests
+            if let Some(rx) = ctx.output_playlist_rx {
+                while let Ok(req) = rx.try_recv() {
+                    handle_output_playlist_request(req, &mut outputs, &library_path, &ctx);
+                }
+            }
+
+            // Check playlist timers
+            let now = Instant::now();
+            let desired_snapshot =
+                ctx.desired_cfg.lock().map(|g| g.clone()).unwrap_or_else(|_| ctx.cfg.clone());
+            for out in &mut outputs {
+                if let Some(pl) = out.playlist.as_mut() {
+                    if let Some(selection) = pl.due_selection(now, |_| true) {
+                        let src = selection.source.clone();
+                        if let Err(err) =
+                            start_scene_session(out, &library_path, &src, &desired_snapshot)
+                        {
+                            warn!(output = %out.info.name, error = %err, "playlist switch failed");
+                        }
+                    }
+                }
+            }
+
+            // Apply host integration policies (window rules, session lock/idle, battery adaptive FPS/pause/mute)
+            let base_fps = effective_fps(&desired_snapshot);
+            let mut status_dirty = false;
+            for out in &mut outputs {
+                let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
+                let effective_paused = manual_paused || snap.policy.pause;
+                if out.paused != effective_paused {
+                    set_output_paused(out, effective_paused);
+                    status_dirty = true;
+                }
+                let effective_muted = out.configured_muted || snap.policy.mute;
+                apply_output_mute(out, effective_muted);
+
+                let target_fps = snap
+                    .fps_limit
+                    .map(|cap| base_fps.min(cap.max(1) as i32))
+                    .unwrap_or(base_fps);
+                if out.applied_fps != target_fps {
+                    out.applied_fps = target_fps;
+                    if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
+                        let _ = session.apply_runtime_settings(RuntimeSettings {
+                            fps: Some(target_fps),
+                            speed: None,
+                            volume: None,
+                            muted: None,
+                            fill_mode: None,
+                        });
+                    }
+                }
+
+                if snap.audio_generation != out.audio_generation {
+                    out.audio_generation = snap.audio_generation;
+                    match out.player.as_mut() {
+                        Some(WindowsOutputPlayer::Scene(session)) => {
+                            if session.supports_audio_samples() {
+                                let _ = session.push_audio_samples(&snap.audio);
+                            }
+                        }
+                        Some(WindowsOutputPlayer::Web(web)) => {
+                            web.push_audio_samples(&snap.audio);
+                        }
+                        _ => {}
+                    }
+                }
+
+                if snap.media_generation != out.media_generation {
+                    out.media_generation = snap.media_generation;
+                    if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
+                        if session.supports_media_state() {
+                            let _ = session.set_media_state(&snap.media);
+                        }
+                    }
+                }
+            }
+            if status_dirty {
+                publish_status(&mut ctx, &outputs, manual_paused);
+            }
+
+            // Forward mouse cursor if interactive
+            if ctx.cfg.general.interactive && !manual_paused {
+                forward_cursor_position(&mut outputs);
+            }
+
+            // Tick active renderer sessions
+            if !manual_paused {
+                let mut first_frame_presented = false;
+                for out in &mut outputs {
+                    if !out.paused {
+                        match out.player.as_mut() {
+                            Some(WindowsOutputPlayer::Scene(session)) => match session.tick() {
+                                Ok(()) => {
+                                    if out.presented_frames == 0 {
+                                        first_frame_presented = true;
+                                    }
+                                    out.presented_frames = out.presented_frames.saturating_add(1);
+                                }
+                                Err(err) => {
+                                    warn!(output = %out.info.name, error = %err, "renderer tick error");
+                                }
+                            },
+                            Some(WindowsOutputPlayer::Video(video)) => {
+                                if video.is_ready() {
+                                    video.sync_video_stream();
+                                    if out.presented_frames == 0 {
+                                        first_frame_presented = true;
+                                    }
+                                    out.presented_frames = out.presented_frames.saturating_add(1);
+                                }
+                            }
+                            Some(WindowsOutputPlayer::Web(_)) => {
+                                if out.presented_frames == 0 {
+                                    first_frame_presented = true;
+                                }
+                                out.presented_frames = out.presented_frames.saturating_add(1);
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                if first_frame_presented || last_status_publish.elapsed() >= Duration::from_secs(1) {
+                    last_status_publish = Instant::now();
+                    publish_status(&mut ctx, &outputs, manual_paused);
+                }
+            }
+
+            // Pace loop (~60Hz cap for message pumping; renderer internally paces to target fps)
+            let target_fps = effective_fps(ctx.cfg).clamp(15, 120) as u64;
+            let frame_budget = Duration::from_micros(1_000_000 / target_fps);
+            let elapsed = last_tick.elapsed();
+            if elapsed < frame_budget {
+                thread::sleep(frame_budget - elapsed);
+            }
+            last_tick = Instant::now();
+        }
+
+        for mut out in outputs {
+            if let Some(player) = out.player.take() {
+                stop_player(player);
+            }
+        }
+
+        Ok(exit_reason)
+    }
+}
+
+enum WindowsOutputPlayer {
+    Scene(RendererSession),
+    Video(WindowsVideoPlayer),
+    Web(WindowsWebPlayer),
+}
+
+fn stop_player(player: WindowsOutputPlayer) {
+    match player {
+        WindowsOutputPlayer::Scene(session) => session.stop(),
+        WindowsOutputPlayer::Video(video) => drop(video),
+        WindowsOutputPlayer::Web(web) => drop(web),
+    }
+}
+
+struct WindowsOutputSession {
+    info: WindowsOutputInfo,
+    host: WallpaperHostWindow,
+    source: String,
+    wallpaper_type: WallpaperType,
+    player: Option<WindowsOutputPlayer>,
+    playlist: Option<PlaylistRuntime>,
+    paused: bool,
+    configured_muted: bool,
+    applied_muted: bool,
+    applied_fps: i32,
+    media_generation: u64,
+    audio_generation: u64,
+    presented_frames: u64,
+    last_mouse_x: f32,
+    last_mouse_y: f32,
+}
+
+fn pump_win32_messages() {
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn forward_cursor_position(outputs: &mut [WindowsOutputSession]) {
+    let mut pt = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return;
+    }
+    for out in outputs {
+        if out.paused {
+            continue;
+        }
+        let rel_x = pt.x - out.info.left;
+        let rel_y = pt.y - out.info.top;
+        if rel_x < 0
+            || rel_y < 0
+            || rel_x >= out.info.width as i32
+            || rel_y >= out.info.height as i32
+        {
+            continue;
+        }
+        let norm_x = (rel_x as f32 / out.info.width.max(1) as f32).clamp(0.0, 1.0);
+        let norm_y = (rel_y as f32 / out.info.height.max(1) as f32).clamp(0.0, 1.0);
+        if (norm_x - out.last_mouse_x).abs() > 0.0005 || (norm_y - out.last_mouse_y).abs() > 0.0005
+        {
+            out.last_mouse_x = norm_x;
+            out.last_mouse_y = norm_y;
+            if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
+                let _ = session
+                    .session
+                    .send_input_event(InputEvent::PointerMove { x: norm_x, y: norm_y });
+            }
+        }
+    }
+}
+
+fn fill_mode_from_config(mode: WallpaperFillMode) -> FillMode {
+    match mode {
+        WallpaperFillMode::Cover => FillMode::Cover,
+        WallpaperFillMode::Stretch => FillMode::Stretch,
+        WallpaperFillMode::Fit => FillMode::Fit,
+        WallpaperFillMode::Center => FillMode::Center,
+    }
+}
+
+fn effective_fps(cfg: &Config) -> i32 {
+    let configured = cfg.renderer.fps.max(1);
+    let capped = cfg.renderer.max_fps.map(|max| configured.min(max.max(1))).unwrap_or(configured);
+    capped as i32
+}
+
+fn resolve_output_source(out: &WindowsOutputSession, cfg: &Config) -> String {
+    if let Some(binding) = cfg.outputs.get(&out.info.name) {
+        if let Some(source) = binding.source.as_deref().filter(|s| !s.trim().is_empty()) {
+            return source.to_string();
+        }
+    }
+    cfg.renderer.source.clone()
+}
+
+fn init_output_playlist(
+    out: &mut WindowsOutputSession,
+    cfg: &Config,
+    state_store: &playlist::OutputPlaylistStateStore,
+) {
+    let Some(binding) = cfg.outputs.get(&out.info.name) else {
+        return;
+    };
+    let Some(name) = binding.playlist.as_deref() else {
+        return;
+    };
+    let mut pl_cfg = cfg.playlists.clone();
+    pl_cfg.active = Some(name.to_string());
+    let now = Instant::now();
+    let mut runtime = match state_store.snapshot_for(&out.info.name, name) {
+        Some(snapshot) => PlaylistRuntime::restore(pl_cfg, snapshot, now),
+        None => PlaylistRuntime::new(pl_cfg, playlist::random_seed()),
+    };
+    if let Some(selection) = runtime.ensure_started(now) {
+        out.source = selection.source;
+    }
+    out.playlist = Some(runtime);
+}
+
+fn start_scene_session(
+    out: &mut WindowsOutputSession,
+    library_path: &Path,
+    raw_source: &str,
+    cfg: &Config,
+) -> Result<()> {
+    if let Some(old) = out.player.take() {
+        stop_player(old);
+    }
+
+    let source_path = expand_tilde(raw_source);
+    if let Some(video_path) = resolve_video_source_path(&source_path) {
+        out.host.release_scene_bridge();
+        let video = WindowsVideoPlayer::new(
+            out.host.hwnd_ptr() as isize,
+            &video_path,
+            cfg.renderer.volume,
+            out.configured_muted,
+            cfg.renderer.speed,
+        )?;
+        out.source = raw_source.to_string();
+        out.wallpaper_type = WallpaperType::Video;
+        out.applied_muted = out.configured_muted;
+        out.paused = false;
+        out.media_generation = 0;
+        out.audio_generation = 0;
+        out.presented_frames = 0;
+        out.player = Some(WindowsOutputPlayer::Video(video));
+        return Ok(());
+    }
+
+    if let Some((html_path, dir_path, project_json)) = resolve_web_source_path(&source_path) {
+        out.host.release_scene_bridge();
+        let initial_props = build_web_initial_properties_json(
+            project_json.as_deref(),
+            cfg.renderer.options_json.as_deref(),
+        );
+        let web = WindowsWebPlayer::new(
+            out.host.hwnd_ptr() as isize,
+            out.info.width,
+            out.info.height,
+            &html_path,
+            &dir_path,
+            initial_props.as_deref(),
+            out.configured_muted,
+            cfg.renderer.volume,
+        )?;
+        out.source = raw_source.to_string();
+        out.wallpaper_type = WallpaperType::Web;
+        out.applied_muted = out.configured_muted;
+        out.paused = false;
+        out.media_generation = 0;
+        out.audio_generation = 0;
+        out.presented_frames = 0;
+        out.player = Some(WindowsOutputPlayer::Web(web));
+        return Ok(());
+    }
+
+    let assets_path = if cfg.renderer.assets_path.trim().is_empty() {
+        we_core::steam::discover_wallpaper_engine_path()
+            .map(|p| p.join("assets"))
+            .unwrap_or_default()
+    } else {
+        expand_tilde(&cfg.renderer.assets_path)
+    };
+    let cache_dir = expand_tilde(&cfg.renderer.cache_path);
+    let _ = fs::create_dir_all(&cache_dir);
+
+    let mut session = RendererSession::create(library_path, Some(&cache_dir))?;
+    let scene_hwnd = out.host.acquire_scene_hwnd_ptr();
+    unsafe {
+        session.set_win32_window(scene_hwnd, out.host.hinstance_ptr())?;
+    }
+
+    let source_uri = path_to_uri(&source_path);
+    let assets_uri = if assets_path.as_os_str().is_empty() {
+        String::new()
+    } else {
+        path_to_uri(&assets_path)
+    };
+
+    session.set_source(Source {
+        uri: source_uri,
+        assets_uri,
+        fps: effective_fps(cfg),
+        speed: cfg.renderer.speed,
+        volume: cfg.renderer.volume,
+        muted: out.configured_muted,
+        options_json: cfg.renderer.options_json.clone(),
+    })?;
+
+    let fill_mode = fill_mode_from_config(cfg.renderer.fill_mode);
+    let render_width = cfg.renderer.render_width.unwrap_or(out.info.width).max(1);
+    let render_height = cfg.renderer.render_height.unwrap_or(out.info.height).max(1);
+    session.configure(RenderConfig {
+        width: render_width,
+        height: render_height,
+        enable_valid_layer: false,
+        prefer_dmabuf: false,
+        allow_shm_fallback: false,
+        msaa_samples: cfg.renderer.msaa_samples.max(1),
+        fill_mode,
+        rotation_degrees: 0,
+    })?;
+    session.play()?;
+
+    out.source = raw_source.to_string();
+    out.wallpaper_type = WallpaperType::Scene;
+    out.applied_muted = out.configured_muted;
+    out.paused = false;
+    out.media_generation = 0;
+    out.audio_generation = 0;
+    out.presented_frames = 0;
+    out.player = Some(WindowsOutputPlayer::Scene(session));
+    Ok(())
+}
+
+fn is_video_extension(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "wmv")
+    )
+}
+
+fn resolve_video_source_path(path: &Path) -> Option<PathBuf> {
+    if path.is_dir() {
+        if let Ok(Some(entry)) = scan_workshop_wallpaper_dir(path) {
+            if entry.ty == WallpaperType::Video {
+                return entry.source_file.filter(|p| p.is_file());
+            }
+        }
+        return None;
+    }
+    if path.is_file() && is_video_extension(path) {
+        return Some(path.to_path_buf());
+    }
+    None
+}
+
+fn is_web_extension(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("html" | "htm")
+    )
+}
+
+fn resolve_web_source_path(path: &Path) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+    if path.is_dir() {
+        if let Ok(Some(entry)) = scan_workshop_wallpaper_dir(path) {
+            if entry.ty == WallpaperType::Web {
+                if let Some(html_path) = entry.source_file.filter(|p| p.is_file()) {
+                    let pj = path.join("project.json");
+                    return Some((html_path, path.to_path_buf(), pj.is_file().then_some(pj)));
+                }
+            }
+        }
+        return None;
+    }
+    if path.is_file() && is_web_extension(path) {
+        let dir_path = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        return Some((path.to_path_buf(), dir_path, None));
+    }
+    None
+}
+
+fn build_web_initial_properties_json(
+    project_json: Option<&Path>,
+    options_json: Option<&str>,
+) -> Option<String> {
+    let mut merged = serde_json::Map::new();
+    if let Some(pj_path) = project_json {
+        if let Ok(raw) = fs::read_to_string(pj_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(props) = val
+                    .get("general")
+                    .and_then(|g| g.get("properties"))
+                    .and_then(|p| p.as_object())
+                {
+                    for (k, v) in props {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(raw_opt) = options_json.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_opt) {
+            if let Some(obj) = val.as_object() {
+                for (k, v) in obj {
+                    let entry = if v.is_object() && v.get("value").is_some() {
+                        v.clone()
+                    } else {
+                        serde_json::json!({ "value": v })
+                    };
+                    merged.insert(k.clone(), entry);
+                }
+            }
+        }
+    }
+    if merged.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&serde_json::Value::Object(merged)).ok()
+    }
+}
+
+fn path_to_uri(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn set_output_paused(out: &mut WindowsOutputSession, paused: bool) {
+    if out.paused == paused {
+        return;
+    }
+    out.paused = paused;
+    match out.player.as_mut() {
+        Some(WindowsOutputPlayer::Scene(session)) => {
+            if paused {
+                session.pause();
+            } else {
+                session.resume();
+            }
+        }
+        Some(WindowsOutputPlayer::Video(video)) => video.set_paused(paused),
+        Some(WindowsOutputPlayer::Web(web)) => web.set_paused(paused),
+        None => {}
+    }
+}
+
+fn apply_output_mute(out: &mut WindowsOutputSession, muted: bool) {
+    if out.applied_muted == muted {
+        return;
+    }
+    out.applied_muted = muted;
+    match out.player.as_mut() {
+        Some(WindowsOutputPlayer::Scene(session)) => {
+            let _ = session.set_muted(muted);
+        }
+        Some(WindowsOutputPlayer::Video(video)) => video.set_muted(muted),
+        Some(WindowsOutputPlayer::Web(web)) => web.set_audio(muted, 1.0),
+        None => {}
+    }
+}
+
+fn apply_live_update(
+    outputs: &mut [WindowsOutputSession],
+    library_path: &Path,
+    cfg: &Config,
+    manual_paused: bool,
+) {
+    let settings = RuntimeSettings {
+        fps: Some(effective_fps(cfg)),
+        speed: Some(cfg.renderer.speed),
+        volume: Some(cfg.renderer.volume),
+        muted: Some(cfg.renderer.muted),
+        fill_mode: Some(fill_mode_from_config(cfg.renderer.fill_mode)),
+    };
+    for out in outputs {
+        let target_source = resolve_output_source(out, cfg);
+        if !target_source.is_empty() && target_source != out.source {
+            if let Err(err) = start_scene_session(out, library_path, &target_source, cfg) {
+                warn!(output = %out.info.name, error = %err, "live source switch failed");
+            }
+            if manual_paused {
+                set_output_paused(out, true);
+            }
+            continue;
+        }
+        out.configured_muted = cfg.renderer.muted;
+        out.applied_muted = cfg.renderer.muted;
+        match out.player.as_mut() {
+            Some(WindowsOutputPlayer::Scene(session)) => {
+                let _ = session.apply_runtime_settings(settings);
+                if let Some(ref opts) = cfg.renderer.options_json {
+                    let _ = session.set_user_properties_json(opts);
+                }
+            }
+            Some(WindowsOutputPlayer::Video(video)) => {
+                video.set_volume(cfg.renderer.volume);
+                video.set_muted(cfg.renderer.muted);
+                video.set_speed(cfg.renderer.speed);
+            }
+            Some(WindowsOutputPlayer::Web(web)) => {
+                web.set_audio(cfg.renderer.muted, cfg.renderer.volume);
+                if let Some(props) =
+                    build_web_initial_properties_json(None, cfg.renderer.options_json.as_deref())
+                {
+                    web.apply_user_properties(&props);
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+fn handle_output_playlist_request(
+    req: OutputPlaylistRequest,
+    outputs: &mut [WindowsOutputSession],
+    library_path: &Path,
+    ctx: &BackendContext<'_>,
+) {
+    let Some(out) = outputs.iter_mut().find(|o| o.info.name == req.output) else {
+        let _ = req.reply.send(Err(format!("output '{}' is not active", req.output)));
+        return;
+    };
+    let desired = ctx.desired_cfg.lock().map(|g| g.clone()).unwrap_or_else(|_| ctx.cfg.clone());
+    let now = Instant::now();
+    let result: std::result::Result<(Option<OutputBinding>, Option<PlaylistSelection>), String> =
+        match req.action {
+            OutputPlaylistAction::Play(name) => {
+                let mut pl_cfg = desired.playlists.clone();
+                pl_cfg.active = Some(name.clone());
+                let mut runtime = PlaylistRuntime::new(pl_cfg, playlist::random_seed());
+                let selection = runtime.ensure_started(now);
+                out.playlist = Some(runtime);
+                Ok((Some(OutputBinding::playlist(name)), selection))
+            }
+            OutputPlaylistAction::Next => {
+                if let Some(pl) = out.playlist.as_mut() {
+                    Ok((None, pl.advance(playlist::AdvanceDirection::Next, now, |_| true)))
+                } else {
+                    Err(format!("output '{}' has no active playlist", req.output))
+                }
+            }
+            OutputPlaylistAction::Previous => {
+                if let Some(pl) = out.playlist.as_mut() {
+                    Ok((None, pl.advance(playlist::AdvanceDirection::Previous, now, |_| true)))
+                } else {
+                    Err(format!("output '{}' has no active playlist", req.output))
+                }
+            }
+            OutputPlaylistAction::Stop => {
+                out.playlist = None;
+                Ok((Some(OutputBinding::default()), None))
+            }
+        };
+    match result {
+        Ok((binding, selection)) => {
+            if let Some(sel) = selection {
+                if let Err(err) = start_scene_session(out, library_path, &sel.source, &desired) {
+                    let _ = req.reply.send(Err(err.to_string()));
+                    return;
+                }
+            }
+            let _ = req.reply.send(Ok(binding));
+        }
+        Err(err) => {
+            let _ = req.reply.send(Err(err));
+        }
+    }
+}
+
+fn publish_status(
+    ctx: &mut BackendContext<'_>,
+    outputs: &[WindowsOutputSession],
+    paused: bool,
+) {
+    for out in outputs {
+        let mut presentation = PresentationStatus::default();
+        presentation.configured = out.player.is_some();
+        presentation.logical_width = out.info.width;
+        presentation.logical_height = out.info.height;
+        presentation.render_width = out.info.width;
+        presentation.render_height = out.info.height;
+        presentation.output_mode_width = out.info.width;
+        presentation.output_mode_height = out.info.height;
+        presentation.fractional_scale = 1.0;
+        presentation.paused = paused || out.paused;
+        let mut runtime = RuntimeDiagnostics::default();
+        runtime.options_json = OptionsJsonDiagnostics::default();
+        runtime.media_integration_supported = match out.player.as_ref() {
+            Some(WindowsOutputPlayer::Scene(session)) => session.supports_media_state(),
+            _ => false,
+        };
+        runtime.audio_integration_supported = match out.player.as_ref() {
+            Some(WindowsOutputPlayer::Scene(session)) => session.supports_audio_samples(),
+            Some(WindowsOutputPlayer::Web(_)) => true,
+            _ => false,
+        };
+        (ctx.status_sink)(RuntimeStatusSnapshot {
+            output_name: out.info.name.clone(),
+            output_source: out.source.clone(),
+            output_playlist_active: out.playlist.as_ref().and_then(|p| p.active_name().map(str::to_string)),
+            output_playlist_index: out.playlist.as_ref().and_then(|p| p.current_selection().map(|s| s.index)),
+            remove_output: false,
+            runtime,
+            presentation,
+            frame_stats: FrameStats {
+                presented: out.presented_frames,
+                ..FrameStats::default()
+            },
+        });
+    }
+}

@@ -1,9 +1,9 @@
 #[cfg(target_os = "linux")]
 use std::{collections::HashMap, time::Duration};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use anyhow::{Context, Result};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use anyhow::Result;
 use we_renderer::{MediaPlaybackState as RendererMediaPlaybackState, MediaState};
 #[cfg(target_os = "linux")]
@@ -134,15 +134,117 @@ pub(crate) fn read_mpris_candidates_until(
     Ok(Some(candidates))
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) struct Connection;
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn session_connection() -> Result<Connection> {
-    anyhow::bail!("MPRIS media integration is only supported on Linux")
+#[cfg(target_os = "windows")]
+pub(crate) struct Connection {
+    manager: windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+pub(crate) fn session_connection() -> Result<Connection> {
+    unsafe {
+        let _ = windows_sys::Win32::System::Com::CoInitializeEx(
+            std::ptr::null(),
+            windows_sys::Win32::System::Com::COINIT_MULTITHREADED as u32,
+        );
+    }
+    let manager =
+        windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .context("failed to request Windows SMTC session manager")?
+            .get()
+            .context("failed to obtain Windows SMTC session manager")?;
+    Ok(Connection { manager })
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn read_mpris_candidates_until(
+    connection: &Connection,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Option<Vec<MediaCandidate>>> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+
+    if cancelled() {
+        return Ok(None);
+    }
+    let sessions = connection
+        .manager
+        .GetSessions()
+        .context("failed to enumerate Windows SMTC sessions")?;
+    let count = sessions.Size().unwrap_or(0);
+    let mut candidates = Vec::with_capacity(count as usize);
+    for idx in 0..count {
+        if cancelled() {
+            return Ok(None);
+        }
+        let Ok(session) = sessions.GetAt(idx) else {
+            continue;
+        };
+        let bus_name = session
+            .SourceAppUserModelId()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let playback = match session
+            .GetPlaybackInfo()
+            .and_then(|info| info.PlaybackStatus())
+        {
+            Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) => {
+                MediaPlaybackState::Playing
+            }
+            Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused) => {
+                MediaPlaybackState::Paused
+            }
+            _ => MediaPlaybackState::Stopped,
+        };
+        if cancelled() {
+            return Ok(None);
+        }
+        let (title, artist, album_title, album_artist, genres) = session
+            .TryGetMediaPropertiesAsync()
+            .ok()
+            .and_then(|op| op.get().ok())
+            .map(|props| {
+                let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
+                let artist = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
+                let album_title =
+                    props.AlbumTitle().map(|s| s.to_string_lossy()).unwrap_or_default();
+                let album_artist =
+                    props.AlbumArtist().map(|s| s.to_string_lossy()).unwrap_or_default();
+                let genres = props
+                    .Genres()
+                    .ok()
+                    .map(|list| {
+                        let n = list.Size().unwrap_or(0);
+                        (0..n)
+                            .filter_map(|i| list.GetAt(i).ok().map(|g| g.to_string_lossy()))
+                            .filter(|g| !g.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                (title, artist, album_title, album_artist, genres)
+            })
+            .unwrap_or_default();
+        candidates.push(MediaCandidate {
+            bus_name,
+            playback,
+            title,
+            artist,
+            album_title,
+            album_artist,
+            genres,
+        });
+    }
+    Ok(Some(candidates))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub(crate) struct Connection;
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub(crate) fn session_connection() -> Result<Connection> {
+    anyhow::bail!("media integration is not supported on this platform")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub(crate) fn read_mpris_candidates_until(
     _connection: &Connection,
     _cancelled: impl FnMut() -> bool,

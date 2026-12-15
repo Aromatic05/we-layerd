@@ -89,6 +89,29 @@ pub(crate) fn detect_power_reading(root: &Path) -> PowerReading {
     PowerReading { state, battery_percent }
 }
 
+pub(crate) fn detect_system_power_reading() -> PowerReading {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+            return PowerReading::default();
+        }
+        let state = match status.ACLineStatus {
+            1 => PowerState::Ac,
+            0 => PowerState::Battery,
+            _ => PowerState::Unknown,
+        };
+        let battery_percent =
+            (status.BatteryLifePercent <= 100).then_some(status.BatteryLifePercent);
+        PowerReading { state, battery_percent }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        detect_power_reading(Path::new("/sys/class/power_supply"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{

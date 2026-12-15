@@ -46,6 +46,8 @@ use crate::backend::{
 };
 #[cfg(target_os = "macos")]
 use crate::backend::macos::outputs;
+#[cfg(target_os = "windows")]
+use crate::backend::windows::outputs;
 
 pub fn run(config_path: Option<&Path>) -> Result<()> {
     let mut cfg = Config::load(config_path)?;
@@ -208,7 +210,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
             let playlist_runtime = playlist_runtime.clone();
             let playlist_state_path = playlist_state_path.clone();
             let output_playlist_tx = output_playlist_tx.clone();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             let output_playlist_state = output_playlist_state.clone();
             let persisted_config_path = persisted_config_path.clone();
             let scene_runtime = scene_runtime.clone();
@@ -270,7 +272,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                             binding,
                             persisted_config_path.as_deref(),
                         )?;
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "windows"))]
                         output_playlist_state.save(output, None);
                         if let Ok(mut scene) = scene_runtime.lock() {
                             scene.manual_override();
@@ -935,7 +937,12 @@ fn resolve_backend_for_session(
         let _ = (configured, gnome_session);
         return BackendKind::Macos;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (configured, gnome_session);
+        return BackendKind::Windows;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     use we_core::config::Backend;
     match configured {
@@ -1010,6 +1017,8 @@ fn prepare_backend_source(cfg: &mut Config, backend: BackendKind) -> Result<()> 
         BackendKind::Gnome => false,
         #[cfg(target_os = "macos")]
         BackendKind::Macos => !cfg.outputs.is_empty(),
+        #[cfg(target_os = "windows")]
+        BackendKind::Windows => !cfg.outputs.is_empty(),
     };
     if cfg.renderer.source.trim().is_empty() && !output_binding_can_provide_source {
         return Err(anyhow!(
@@ -1249,6 +1258,20 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
         Err(err) => lines.push(format!("ERR macos_displays = {err}")),
     }
 
+    #[cfg(target_os = "windows")]
+    match backend::windows::outputs::list_output_geometry() {
+        Ok(outputs) if !outputs.is_empty() => {
+            let desc = outputs
+                .iter()
+                .map(|o| format!("{} ({}x{})", o.name, o.width, o.height))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("OK windows_displays = {desc}"));
+        }
+        Ok(_) => lines.push("ERR windows_displays = no active displays detected".to_string()),
+        Err(err) => lines.push(format!("ERR windows_displays = {err}")),
+    }
+
     match resolve_renderer_library(&cfg.renderer.library_path) {
         Ok(path) => {
             lines.push(format!("OK renderer_library = {}", path.display()));
@@ -1456,7 +1479,14 @@ mod tests {
             assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Macos);
             assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::Macos);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::Windows);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
         assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Gnome);
         assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::LayerShell);
