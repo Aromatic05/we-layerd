@@ -496,6 +496,7 @@ fn start_scene_session(
 
     let source_path = expand_tilde(raw_source);
     if let Some(video_path) = resolve_video_source_path(&source_path) {
+        out.host.release_scene_bridge();
         let video = WindowsVideoPlayer::new(
             out.host.hwnd_ptr() as isize,
             &video_path,
@@ -515,6 +516,7 @@ fn start_scene_session(
     }
 
     if let Some((html_path, dir_path, project_json)) = resolve_web_source_path(&source_path) {
+        out.host.release_scene_bridge();
         let initial_props = build_web_initial_properties_json(
             project_json.as_deref(),
             cfg.renderer.options_json.as_deref(),
@@ -551,8 +553,9 @@ fn start_scene_session(
     let _ = fs::create_dir_all(&cache_dir);
 
     let mut session = RendererSession::create(library_path, Some(&cache_dir))?;
+    let scene_hwnd = out.host.acquire_scene_hwnd_ptr();
     unsafe {
-        session.set_win32_window(out.host.hwnd_ptr(), out.host.hinstance_ptr())?;
+        session.set_win32_window(scene_hwnd, out.host.hinstance_ptr())?;
     }
 
     let source_uri = path_to_uri(&source_path);
