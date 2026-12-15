@@ -4,8 +4,35 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::{Arc, Mutex},
     time::Duration,
 };
+
+pub(crate) type OwnedDaemonChild = Arc<Mutex<Option<Child>>>;
+
+pub(crate) fn new_owned_child(child: Option<Child>) -> OwnedDaemonChild {
+    Arc::new(Mutex::new(child))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DaemonApplyOutcome {
+    Switched,
+    Started,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReloadContext {
+    Integrations,
+    Profile,
+    Playlist,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlaylistActionOutcome {
+    pub action: String,
+    pub multi_output: bool,
+    pub daemon_stopped_playlist: bool,
+}
 
 #[cfg(windows)]
 const LAYERD_EXECUTABLE: &str = "we-layerd.exe";
@@ -151,31 +178,238 @@ pub fn fetch_status_sync() -> Result<DaemonStatus, String> {
 }
 
 pub async fn fetch_status() -> Result<DaemonStatus, String> {
-    fetch_status_sync()
+    tokio::task::spawn_blocking(fetch_status_sync)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 pub async fn send_control_async(action: &'static str) -> Result<(), String> {
-    send_control_result(action)
+    tokio::task::spawn_blocking(move || send_control_result(action))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
-pub async fn stop_async(mut child: Option<Child>) -> bool {
-    stop(&mut child)
+pub async fn stop_async(child: OwnedDaemonChild) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let mut guard = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        stop(&mut guard)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 pub async fn reload_scene_settings_async(config_path: PathBuf) -> Result<bool, String> {
-    if !daemon_is_running() {
-        return Ok(false);
+    tokio::task::spawn_blocking(move || {
+        if !daemon_is_running() {
+            return Ok(false);
+        }
+        reload_scene_settings_result(&config_path)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn daemon_status_supports_multi_output(status: &str) -> bool {
+    let mut in_section = false;
+    for raw_line in status.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_section = line == "[orchestrator]";
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "multi_output" {
+                return value.trim().trim_matches('"') == "true";
+            }
+        }
     }
-    reload_scene_settings_result(&config_path)?;
-    Ok(true)
+    false
+}
+
+pub async fn reload_running_config_async(
+    config_path: PathBuf,
+    child: OwnedDaemonChild,
+    multi_output: bool,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        if !daemon_is_running() {
+            return Ok(());
+        }
+        if !multi_output {
+            return try_switch_result(&config_path);
+        }
+        let mut guard = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let forced_renderer_library =
+            std::env::var_os(we_core::install_layout::RENDERER_LIBRARY_OVERRIDE_ENV).is_some();
+        let must_restart_unowned = forced_renderer_library && guard.is_none();
+        let supports_multi_output = match fetch_status_sync()? {
+            DaemonStatus::Running(status) => daemon_status_supports_multi_output(&status),
+            DaemonStatus::NotRunning => return Ok(()),
+            DaemonStatus::EmptyResponse => false,
+        };
+        if supports_multi_output && !must_restart_unowned && try_switch(&config_path) {
+            return Ok(());
+        }
+        *guard = restart(&config_path, &mut guard)?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub async fn apply_playback_async(
+    config_path: PathBuf,
+    child: OwnedDaemonChild,
+    resume_if_paused: bool,
+    stop_single_playlist: bool,
+    multi_output: bool,
+    restart_requested: bool,
+) -> Result<DaemonApplyOutcome, String> {
+    tokio::task::spawn_blocking(move || {
+        if resume_if_paused {
+            let _ = send_control("resume");
+        }
+        if stop_single_playlist {
+            let _ = send_playlist_action("stop");
+        }
+
+        let mut guard = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(error) = reap(&mut guard) {
+            eprintln!("failed to query daemon child status: {error}");
+        }
+
+        if multi_output {
+            if daemon_is_running() {
+                let forced_renderer_library =
+                    std::env::var_os(we_core::install_layout::RENDERER_LIBRARY_OVERRIDE_ENV)
+                        .is_some();
+                let must_restart_unowned = forced_renderer_library && guard.is_none();
+                let supports_multi_output = match fetch_status_sync() {
+                    Ok(DaemonStatus::Running(status)) => {
+                        daemon_status_supports_multi_output(&status)
+                    }
+                    _ => false,
+                };
+                if supports_multi_output && !must_restart_unowned && try_switch(&config_path) {
+                    return Ok(DaemonApplyOutcome::Switched);
+                }
+                *guard = restart(&config_path, &mut guard)?;
+                return Ok(DaemonApplyOutcome::Started);
+            }
+            let spawned = start(&config_path).map_err(|error| error.to_string())?;
+            *guard = Some(spawned);
+            return Ok(DaemonApplyOutcome::Started);
+        }
+
+        let forced_renderer_library =
+            std::env::var_os(we_core::install_layout::RENDERER_LIBRARY_OVERRIDE_ENV).is_some();
+        let must_restart = restart_requested || (forced_renderer_library && guard.is_none());
+        if !must_restart && try_switch(&config_path) {
+            return Ok(DaemonApplyOutcome::Switched);
+        }
+        let spawned = if must_restart {
+            restart(&config_path, &mut guard)?
+        } else {
+            Some(start(&config_path).map_err(|error| error.to_string())?)
+        };
+        *guard = spawned;
+        Ok(DaemonApplyOutcome::Started)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub async fn play_playlist_async(
+    config_path: PathBuf,
+    child: OwnedDaemonChild,
+    playlist_name: String,
+    multi_output: bool,
+) -> Result<DaemonApplyOutcome, String> {
+    if multi_output {
+        return apply_playback_async(config_path, child, false, false, true, false).await;
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut guard = child.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(error) = reap(&mut guard) {
+            eprintln!("failed to query daemon child status: {error}");
+        }
+        if daemon_is_running() {
+            if try_switch(&config_path) && play_playlist(&playlist_name) {
+                return Ok(DaemonApplyOutcome::Switched);
+            }
+            *guard = restart(&config_path, &mut guard)?;
+            return Ok(DaemonApplyOutcome::Started);
+        }
+        let spawned = start(&config_path).map_err(|error| error.to_string())?;
+        *guard = Some(spawned);
+        Ok(DaemonApplyOutcome::Started)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub async fn playlist_action_async(
+    action: String,
+    targets: Option<Vec<String>>,
+) -> Result<PlaylistActionOutcome, String> {
+    tokio::task::spawn_blocking(move || {
+        if let Some(outputs) = targets {
+            let mut failed = Vec::new();
+            for output in &outputs {
+                if let Err(error) = send_output_playlist_action_result(output, &action) {
+                    failed.push(format!("{output}: {error}"));
+                }
+            }
+            if !failed.is_empty() {
+                return Err(format!("failed to send playlist {action} to {}", failed.join(", ")));
+            }
+            return Ok(PlaylistActionOutcome {
+                action,
+                multi_output: true,
+                daemon_stopped_playlist: true,
+            });
+        }
+
+        if action == "stop" {
+            let daemon_stopped_playlist = send_playlist_action(&action);
+            let daemon_running = !daemon_stopped_playlist && daemon_is_running();
+            if !daemon_stopped_playlist && daemon_running {
+                return Err(
+                    "the daemon is still running and did not accept the playlist stop command"
+                        .to_string(),
+                );
+            }
+            return Ok(PlaylistActionOutcome {
+                action,
+                multi_output: false,
+                daemon_stopped_playlist,
+            });
+        }
+
+        send_playlist_action_result(&action)
+            .map_err(|error| format!("failed to send playlist {action} command: {error}"))?;
+        Ok(PlaylistActionOutcome { action, multi_output: false, daemon_stopped_playlist: false })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub async fn run_doctor(config_path: PathBuf) -> Result<Vec<DoctorEntry>, String> {
+    tokio::task::spawn_blocking(move || run_doctor_sync(&config_path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn run_doctor_sync(config_path: &Path) -> Result<Vec<DoctorEntry>, String> {
     let output = layerd_command()
         .map_err(|error| error.to_string())?
         .arg("doctor")
         .arg("--config")
-        .arg(&config_path)
+        .arg(config_path)
         .output()
         .map_err(|error| error.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -306,19 +540,30 @@ pub struct OutputGeometry {
     pub height: u32,
 }
 
+pub(crate) fn inspect_exited_child_shared(child: &OwnedDaemonChild) -> Option<String> {
+    let Ok(mut guard) = child.try_lock() else {
+        return None;
+    };
+    inspect_exited_child(&mut guard)
+}
+
 /// Output names with their rotated on-screen sizes (`we-layerd outputs --geometry`).
 /// Older daemons without the flag simply yield an error, which hides the warning.
 pub async fn fetch_output_geometry() -> Result<Vec<OutputGeometry>, String> {
-    let output = layerd_command()
-        .map_err(|error| error.to_string())?
-        .arg("outputs")
-        .arg("--geometry")
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    parse_output_geometry(&output.stdout)
+    tokio::task::spawn_blocking(|| {
+        let output = layerd_command()
+            .map_err(|error| error.to_string())?
+            .arg("outputs")
+            .arg("--geometry")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        parse_output_geometry(&output.stdout)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn parse_output_geometry(json: &[u8]) -> Result<Vec<OutputGeometry>, String> {
@@ -338,15 +583,19 @@ fn parse_output_geometry(json: &[u8]) -> Result<Vec<OutputGeometry>, String> {
 }
 
 pub async fn fetch_outputs() -> Result<Vec<String>, String> {
-    let output = layerd_command()
-        .map_err(|error| error.to_string())?
-        .arg("outputs")
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    tokio::task::spawn_blocking(|| {
+        let output = layerd_command()
+            .map_err(|error| error.to_string())?
+            .arg("outputs")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub fn reap(child: &mut Option<Child>) -> Result<(), String> {

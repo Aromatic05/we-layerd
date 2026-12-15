@@ -114,6 +114,7 @@ pub(crate) fn initialize(open_window: bool) -> (App, Task<Message>) {
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let runtime_child = None;
+    let runtime_child = crate::services::runtime::new_owned_child(runtime_child);
     (
         App {
             entries: Vec::new(),

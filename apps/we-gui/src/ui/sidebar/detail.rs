@@ -76,6 +76,7 @@ pub struct DetailViewState<'a> {
     pub is_running: bool,
     pub is_paused: bool,
     pub outputs: &'a [String],
+    pub output_geometry: &'a std::collections::BTreeMap<String, (u32, u32)>,
     pub selected_outputs: &'a BTreeSet<String>,
     pub language: Language,
 }
@@ -93,6 +94,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
         is_running,
         is_paused,
         outputs,
+        output_geometry,
         selected_outputs,
         language,
     } = state;
@@ -122,6 +124,7 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
             resolution_width,
             resolution_height,
             outputs,
+            output_geometry,
             selected_outputs,
             language,
         ),
@@ -221,6 +224,7 @@ fn actions_view<'a>(
     resolution_width: &'a str,
     resolution_height: &'a str,
     outputs: &'a [String],
+    output_geometry: &'a std::collections::BTreeMap<String, (u32, u32)>,
     selected_outputs: &'a BTreeSet<String>,
     language: Language,
 ) -> Element<'a, DetailMessage> {
@@ -311,7 +315,7 @@ fn actions_view<'a>(
     };
     let mut presentation_col = column![
         field_label(language.text(Text::ApplyToDisplays)),
-        output_chips(outputs, selected_outputs, language),
+        output_chips(outputs, output_geometry, selected_outputs, language),
         field_label(language.text(Text::RenderResolution)),
         container(
             pick_list(resolution_options, selected_resolution, |option| {
@@ -384,6 +388,7 @@ fn actions_view<'a>(
 
 fn output_chips<'a>(
     outputs: &'a [String],
+    output_geometry: &'a std::collections::BTreeMap<String, (u32, u32)>,
     selected: &'a BTreeSet<String>,
     language: Language,
 ) -> Element<'a, DetailMessage> {
@@ -395,13 +400,26 @@ fn output_chips<'a>(
         .fold(row![].spacing(8), |row, output| {
             let output_name = output.clone();
             let active = selected.contains(output);
+            let label = match output_geometry.get(output) {
+                Some((w, h)) => {
+                    if active {
+                        format!("✓ {output} ({w}×{h})")
+                    } else {
+                        format!("{output} ({w}×{h})")
+                    }
+                }
+                None => {
+                    if active {
+                        format!("✓ {output}")
+                    } else {
+                        output.clone()
+                    }
+                }
+            };
             row.push(
                 container(
-                    button(crate::ui::pill_text(
-                        if active { format!("✓ {output}") } else { output.clone() },
-                        13.0,
-                    ))
-                    .on_press(DetailMessage::ToggleOutput(output_name))
+                    button(crate::ui::pill_text(label, 13.0))
+                        .on_press(DetailMessage::ToggleOutput(output_name))
                     .padding([8, 12])
                     .style(move |_theme, status| {
                         let background = if active {

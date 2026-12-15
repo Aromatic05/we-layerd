@@ -158,6 +158,7 @@ fn sidebar_view(app: &App, sidebar: Sidebar) -> Element<'_, Message> {
                 is_running: app.selected_wallpaper_is_running(),
                 is_paused: app.playback_paused,
                 outputs: &app.outputs,
+                output_geometry: &app.output_geometry,
                 selected_outputs: &app.selected_outputs,
                 language: app.language,
             })

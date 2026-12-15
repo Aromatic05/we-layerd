@@ -131,7 +131,7 @@ mod tests {
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
-            runtime_child: None,
+            runtime_child: crate::services::runtime::new_owned_child(None),
             viewport_width: 1280.0,
             layerd_available: true,
             launch_settings: LaunchSettings::default(),
@@ -313,7 +313,7 @@ mod tests {
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
-            runtime_child: None,
+            runtime_child: crate::services::runtime::new_owned_child(None),
             viewport_width: 1280.0,
             layerd_available: true,
             launch_settings: LaunchSettings::default(),
@@ -446,7 +446,7 @@ mod tests {
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
-            runtime_child: None,
+            runtime_child: crate::services::runtime::new_owned_child(None),
             viewport_width: 1280.0,
             layerd_available: true,
             launch_settings: LaunchSettings::default(),
@@ -795,7 +795,7 @@ mod tests {
             resolution_width: String::new(),
             resolution_height: String::new(),
             config_path: temp.join("config.toml"),
-            runtime_child: None,
+            runtime_child: crate::services::runtime::new_owned_child(None),
             viewport_width: 1280.0,
             layerd_available: true,
             launch_settings: LaunchSettings::default(),
@@ -1182,6 +1182,62 @@ mod tests {
         let _ = update::update(&mut app, Message::ConfirmAccepted);
         assert_eq!(app.pending_confirm, None);
         assert!(app.launch_settings.wallpapers["wp-1"].user_properties.is_empty());
+
+        let _ = std::fs::remove_dir_all(app.config_path.parent().unwrap());
+    }
+
+    #[test]
+    fn multi_output_empty_selection_does_not_show_contradictory_aspect_warning() {
+        use crate::domain::runtime_status::NoticeLevel;
+        let dir = std::env::temp_dir()
+            .join(format!("we-gui-empty-multi-output-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = aspect_test_app(vec![scene_entry(&dir, "web", WallpaperType::Web)]);
+        app.selected_id = Some("web".to_string());
+        app.sidebar = Some(Sidebar::Detail);
+        app.outputs = vec!["DP-3".to_string(), "HDMI-1".to_string()];
+        app.selected_outputs.clear();
+        app.output_geometry =
+            [("DP-3".to_string(), (2560, 1440)), ("HDMI-1".to_string(), (1080, 1920))].into();
+
+        let _ = update::update(&mut app, Message::PlayPressed);
+        // Should not pop up a multi-display warning when no display is selected;
+        // instead it proceeds directly to the missing-display error notice.
+        assert!(app.aspect_confirm.is_none());
+        let notice = app.notice.as_ref().expect("missing-display error notice");
+        assert_eq!(notice.level, NoticeLevel::Error);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn daemon_apply_completed_updates_playback_state_and_errors() {
+        use crate::domain::runtime_status::NoticeLevel;
+        use crate::services::runtime::DaemonApplyOutcome;
+        let mut app = property_test_app();
+        let _ = update::update(
+            &mut app,
+            Message::DaemonApplyCompleted {
+                playlist_active: Some("Focus".into()),
+                single_source: Some("/wp/1".into()),
+                result: Ok(DaemonApplyOutcome::Switched),
+            },
+        );
+        assert!(app.playback_running);
+        assert!(!app.playback_paused);
+        assert_eq!(app.running_source.as_deref(), Some("/wp/1"));
+        assert_eq!(app.runtime_playlist_active.as_deref(), Some("Focus"));
+
+        let _ = update::update(
+            &mut app,
+            Message::DaemonApplyCompleted {
+                playlist_active: None,
+                single_source: None,
+                result: Err("boom".into()),
+            },
+        );
+        assert!(!app.playback_running);
+        assert_eq!(app.notice.as_ref().map(|n| n.level), Some(NoticeLevel::Error));
 
         let _ = std::fs::remove_dir_all(app.config_path.parent().unwrap());
     }

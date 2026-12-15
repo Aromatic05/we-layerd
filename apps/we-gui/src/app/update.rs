@@ -149,7 +149,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                 return Task::none();
             }
             app.runtime_shutdown = true;
-            let child = app.runtime_child.take();
+            let child = app.runtime_child.clone();
             app.clear_playback_state();
             Task::perform(runtime::stop_async(child), Message::StopCompleted)
         }
@@ -195,6 +195,99 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::perform(runtime::fetch_status(), Message::StatusLoaded)
         }
+        Message::DaemonApplyCompleted { playlist_active, single_source, result } => {
+            match result {
+                Ok(outcome) => {
+                    app.playback_running = true;
+                    app.playback_paused = false;
+                    if let Some(source) = single_source {
+                        app.running_source = Some(source);
+                    }
+                    if let Some(playlist) = playlist_active {
+                        app.runtime_playlist_active = Some(playlist);
+                    }
+                    let status = match outcome {
+                        runtime::DaemonApplyOutcome::Switched => RuntimeStatus::SwitchedDaemon,
+                        runtime::DaemonApplyOutcome::Started => RuntimeStatus::StartedDaemon,
+                    };
+                    app.set_status_notice(NoticeLevel::Info, status);
+                    Task::perform(runtime::fetch_status(), Message::StatusLoaded)
+                }
+                Err(error) => {
+                    app.clear_playback_state();
+                    app.set_status_notice(
+                        NoticeLevel::Error,
+                        RuntimeStatus::StartFailed(error.clone()),
+                    );
+                    eprintln!("failed to start or switch daemon: {error}");
+                    Task::none()
+                }
+            }
+        }
+        Message::DaemonReloadCompleted { context, result } => {
+            if let Err(error) = result {
+                match context {
+                    runtime::ReloadContext::Integrations => app.set_notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "integrations were saved but the running daemon could not reload them: {error}"
+                        ),
+                    ),
+                    runtime::ReloadContext::Profile => set_profile_error(
+                        app,
+                        format!(
+                            "profile was saved but the running daemon could not reload it: {error}"
+                        ),
+                    ),
+                    runtime::ReloadContext::Playlist => set_playlist_error(
+                        app,
+                        format!(
+                            "playlist was saved but the running daemon could not reload it: {error}"
+                        ),
+                    ),
+                }
+            }
+            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
+        }
+        Message::PlaylistActionCompleted(result) => match result {
+            Ok(outcome) => {
+                if outcome.action == "stop" {
+                    if outcome.multi_output {
+                        match load_launch_settings(&app.config_path) {
+                            Ok(settings) => {
+                                app.launch_settings.outputs = settings.outputs;
+                                app.launch_settings.profiles = settings.profiles;
+                                sync_selected_outputs_for_playlist(app);
+                            }
+                            Err(error) => {
+                                set_playlist_error(
+                                    app,
+                                    format!(
+                                        "playlist stopped but persisted output bindings could not be reloaded: {error}"
+                                    ),
+                                );
+                                return Task::none();
+                            }
+                        }
+                    } else {
+                        app.launch_settings.playlists.active = None;
+                        app.runtime_playlist_active = None;
+                        app.runtime_playlist_index = None;
+                        if !persist_playlist_changes(app) {
+                            return Task::none();
+                        }
+                        if !outcome.daemon_stopped_playlist {
+                            return Task::none();
+                        }
+                    }
+                }
+                Task::perform(runtime::fetch_status(), Message::StatusLoaded)
+            }
+            Err(error) => {
+                set_playlist_error(app, error);
+                Task::none()
+            }
+        },
         Message::SettingsPressed => {
             app.sidebar = match app.sidebar {
                 Some(Sidebar::Settings) => None,
@@ -417,47 +510,37 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::MediaIntegrationToggled(value) => {
             app.ui_settings.media_integration = value;
-            persist_host_integration_settings(app);
-            Task::none()
+            persist_host_integration_settings(app)
         }
         Message::AudioSpectrumToggled(value) => {
             app.ui_settings.audio_spectrum = value;
-            persist_host_integration_settings(app);
-            Task::none()
+            persist_host_integration_settings(app)
         }
         Message::AudioSourceChanged(value) => {
             app.ui_settings.audio_source = value;
             super::settings::sync(app);
             Task::none()
         }
-        Message::AudioSourceApply => {
-            persist_host_integration_settings(app);
-            Task::none()
-        }
+        Message::AudioSourceApply => persist_host_integration_settings(app),
         Message::FocusedRuleSelected(value) => {
             app.ui_settings.rule_focused = value;
-            persist_host_integration_settings(app);
-            Task::none()
+            persist_host_integration_settings(app)
         }
         Message::MaximizedRuleSelected(value) => {
             app.ui_settings.rule_maximized = value;
-            persist_host_integration_settings(app);
-            Task::none()
+            persist_host_integration_settings(app)
         }
         Message::FullscreenRuleSelected(value) => {
             app.ui_settings.rule_fullscreen = value;
-            persist_host_integration_settings(app);
-            Task::none()
+            persist_host_integration_settings(app)
         }
         Message::RulesAllOutputsToggled(value) => {
             app.ui_settings.rule_all_outputs = value;
-            persist_host_integration_settings(app);
-            Task::none()
+            persist_host_integration_settings(app)
         }
         Message::FullscreenAllOutputsToggled(value) => {
             app.ui_settings.rule_fullscreen_all_outputs = value;
-            persist_host_integration_settings(app);
-            Task::none()
+            persist_host_integration_settings(app)
         }
         Message::PreferDmabufToggled(value) => {
             app.ui_settings.prefer_dmabuf = value;
@@ -628,11 +711,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     app.profile_selected = Some(name);
                     app.profile_new_name_input.clear();
                     sync_profile_inputs(app);
-                    persist_profile_changes(app, true);
+                    persist_profile_changes(app, true)
                 }
-                Err(error) => set_profile_error(app, error),
+                Err(error) => {
+                    set_profile_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::ProfileNameChanged(value) => {
             app.profile_name_input = value;
@@ -653,11 +738,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     app.scene_editor.rename_profile(&current, &next);
                     app.profile_selected = Some(next);
                     sync_profile_inputs(app);
-                    persist_profile_changes(app, true);
+                    persist_profile_changes(app, true)
                 }
-                Err(error) => set_profile_error(app, error),
+                Err(error) => {
+                    set_profile_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::ProfileDelete => {
             let Some(name) = app.profile_selected.clone() else {
@@ -680,11 +767,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     app.profile_selected =
                         app.launch_settings.profiles.definitions.keys().next().cloned();
                     sync_profile_inputs(app);
-                    persist_profile_changes(app, true);
+                    persist_profile_changes(app, true)
                 }
-                Err(error) => set_profile_error(app, error),
+                Err(error) => {
+                    set_profile_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::ProfileSaveCurrent => {
             let Some(name) = app.profile_selected.clone() else {
@@ -697,11 +786,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             ) {
                 Ok(()) => {
                     app.launch_settings.profiles.active = Some(name);
-                    persist_profile_changes(app, true);
+                    persist_profile_changes(app, true)
                 }
-                Err(error) => set_profile_error(app, error),
+                Err(error) => {
+                    set_profile_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::ProfileApply => {
             let Some(name) = app.profile_selected.clone() else {
@@ -719,7 +810,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             ) {
                 Ok(()) => {
                     app.launch_settings.profiles.active = Some(name);
-                    if !persist_profile_changes(app, false) {
+                    if !persist_profile_changes_only(app) {
                         return Task::none();
                     }
                     start_or_reconfigure_multi_output(app)
@@ -750,11 +841,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     app.playlist_new_name_input.clear();
                     sync_playlist_editor_inputs(app);
                     sync_selected_outputs_for_playlist(app);
-                    persist_playlist_changes_and_reload(app);
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistNameChanged(value) => {
             app.playlist_name_input = value;
@@ -764,13 +857,11 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             let Some(current) = app.playlist_selected.clone() else {
                 return Task::none();
             };
-            let was_running = match playlist_is_running(app, &current) {
-                Ok(value) => value,
-                Err(error) => {
-                    set_playlist_error(app, error);
-                    return Task::none();
-                }
-            };
+            let was_running = app.runtime_playlist_active.as_deref() == Some(current.as_str())
+                || app
+                    .runtime_outputs
+                    .values()
+                    .any(|state| state.playlist_active.as_deref() == Some(current.as_str()));
             let next = app.playlist_name_input.trim().to_string();
             match rename_playlist(&mut app.launch_settings.playlists, &current, &next) {
                 Ok(()) => {
@@ -783,44 +874,30 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     app.playlist_selected = Some(next.clone());
                     sync_playlist_editor_inputs(app);
                     sync_selected_outputs_for_playlist(app);
-                    if persist_playlist_changes_and_reload(app)
-                        && was_running
+                    if was_running
                         && app.launch_settings.playlists.active.as_deref() == Some(next.as_str())
                     {
                         app.runtime_playlist_active = Some(next);
                     }
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistDelete => {
             let Some(name) = app.playlist_selected.clone() else {
                 return Task::none();
             };
-            let globally_running = match global_playlist_is_running(app, &name) {
-                Ok(value) => value,
-                Err(error) => {
-                    set_playlist_error(app, error);
-                    return Task::none();
-                }
-            };
-            if globally_running {
-                let stopped = runtime::send_playlist_action("stop");
-                let daemon_running = !stopped && runtime::daemon_is_running();
-                if !playlist_stop_can_be_persisted(stopped, daemon_running) {
-                    set_playlist_error(
-                        app,
-                        "the daemon is still running and did not accept the playlist stop command"
-                            .to_string(),
-                    );
-                    return Task::none();
-                }
-                app.runtime_playlist_active = None;
-                app.runtime_playlist_index = None;
-            }
+            let was_globally_running = app.runtime_playlist_active.as_deref() == Some(name.as_str());
             match delete_playlist(&mut app.launch_settings.playlists, &name) {
                 Ok(()) => {
+                    if was_globally_running {
+                        app.runtime_playlist_active = None;
+                        app.runtime_playlist_index = None;
+                    }
                     let active_profile_references_deleted =
                         app.launch_settings
                             .profiles
@@ -842,46 +919,58 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                         app.launch_settings.playlists.definitions.keys().next().cloned();
                     sync_playlist_editor_inputs(app);
                     sync_selected_outputs_for_playlist(app);
-                    persist_playlist_changes_and_reload(app);
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistModeSelected(mode) => {
             let Some(name) = app.playlist_selected.clone() else {
                 return Task::none();
             };
             match set_mode(&mut app.launch_settings.playlists, &name, mode) {
-                Ok(()) => {
-                    persist_playlist_changes_and_reload(app);
+                Ok(()) => persist_playlist_changes_and_reload(app),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
                 }
-                Err(error) => set_playlist_error(app, error),
             }
-            Task::none()
         }
         Message::PlaylistDefaultDurationChanged(value) => {
             app.playlist_default_duration_input = value;
             Task::none()
         }
+        Message::PlaylistDefaultDurationPreset(value) => {
+            app.playlist_default_duration_input = value;
+            update(app, Message::PlaylistDefaultDurationApply)
+        }
         Message::PlaylistDefaultDurationApply => {
             let Some(name) = app.playlist_selected.clone() else {
                 return Task::none();
             };
-            let Ok(duration_ms) = app.playlist_default_duration_input.parse::<u64>() else {
-                set_playlist_error(
-                    app,
-                    "default duration must be an integer in milliseconds".to_string(),
-                );
-                return Task::none();
+            let duration_ms = match playlist_editor::parse_duration_ms(
+                &app.playlist_default_duration_input,
+            ) {
+                Ok(ms) => ms,
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    return Task::none();
+                }
             };
             match set_default_duration_ms(&mut app.launch_settings.playlists, &name, duration_ms) {
                 Ok(()) => {
-                    persist_playlist_changes_and_reload(app);
+                    app.playlist_default_duration_input =
+                        playlist_editor::format_duration_human(duration_ms);
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistEntryDurationChanged { index, value } => {
             if index >= app.playlist_entry_duration_inputs.len() {
@@ -897,12 +986,12 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             let Some(value) = app.playlist_entry_duration_inputs.get(index) else {
                 return Task::none();
             };
-            let Ok(duration_ms) = value.parse::<u64>() else {
-                set_playlist_error(
-                    app,
-                    "entry duration must be an integer in milliseconds".to_string(),
-                );
-                return Task::none();
+            let duration_ms = match playlist_editor::parse_duration_ms(value) {
+                Ok(ms) => ms,
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    return Task::none();
+                }
             };
             match set_entry_duration_ms(
                 &mut app.launch_settings.playlists,
@@ -911,11 +1000,16 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                 Some(duration_ms),
             ) {
                 Ok(()) => {
-                    persist_playlist_changes_and_reload(app);
+                    if let Some(slot) = app.playlist_entry_duration_inputs.get_mut(index) {
+                        *slot = playlist_editor::format_duration_human(duration_ms);
+                    }
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistEntryDurationClear(index) => {
             let Some(name) = app.playlist_selected.clone() else {
@@ -924,11 +1018,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             match set_entry_duration_ms(&mut app.launch_settings.playlists, &name, index, None) {
                 Ok(()) => {
                     sync_playlist_editor_inputs(app);
-                    persist_playlist_changes_and_reload(app);
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistEntryMove { index, direction } => {
             let Some(name) = app.playlist_selected.clone() else {
@@ -937,11 +1033,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             match move_entry(&mut app.launch_settings.playlists, &name, index, direction) {
                 Ok(_) => {
                     sync_playlist_editor_inputs(app);
-                    persist_playlist_changes_and_reload(app);
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistEntryRemove(index) => {
             let Some(name) = app.playlist_selected.clone() else {
@@ -950,11 +1048,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             match remove_entry(&mut app.launch_settings.playlists, &name, index) {
                 Ok(()) => {
                     sync_playlist_editor_inputs(app);
-                    persist_playlist_changes_and_reload(app);
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::AddWallpaperToSelectedPlaylist(index) => {
             let (Some(name), Some(entry)) =
@@ -965,11 +1065,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             match add_wallpaper(&mut app.launch_settings.playlists, &name, &entry) {
                 Ok(()) => {
                     sync_playlist_editor_inputs(app);
-                    persist_playlist_changes_and_reload(app);
+                    persist_playlist_changes_and_reload(app)
                 }
-                Err(error) => set_playlist_error(app, error),
+                Err(error) => {
+                    set_playlist_error(app, error);
+                    Task::none()
+                }
             }
-            Task::none()
         }
         Message::PlaylistPlay => play_selected_playlist(app),
         Message::PlaylistNext => playlist_runtime_action(app, "next"),
@@ -993,8 +1095,13 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                             tray.set_mute_checked(muted);
                         }
                     }
+                    let mut outputs_changed = false;
                     if app.playback_running || app.playback_paused {
                         app.runtime_outputs = parse_output_runtime_states(&text);
+                        outputs_changed = app
+                            .runtime_outputs
+                            .keys()
+                            .any(|output| !app.outputs.contains(output));
                         app.running_source = status_value(&text, "source").map(str::to_string);
                         app.runtime_playlist_active =
                             status_section_value(&text, "playlist_runtime", "active")
@@ -1005,6 +1112,17 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                                 .and_then(|value| value.parse::<usize>().ok());
                     } else {
                         app.clear_playback_state();
+                    }
+                    if outputs_changed {
+                        app.runtime_status = RuntimeStatus::Raw(text);
+                        sync_tray_playback_state(app);
+                        return Task::batch([
+                            Task::perform(runtime::fetch_outputs(), Message::OutputsLoaded),
+                            Task::perform(
+                                runtime::fetch_output_geometry(),
+                                Message::OutputGeometryLoaded,
+                            ),
+                        ]);
                     }
                     RuntimeStatus::Raw(text)
                 }
@@ -1032,7 +1150,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::StatusTick => {
-            if let Some(crash) = runtime::inspect_exited_child(&mut app.runtime_child) {
+            if let Some(crash) = runtime::inspect_exited_child_shared(&app.runtime_child) {
                 app.clear_playback_state();
                 app.set_status_notice(NoticeLevel::Error, RuntimeStatus::StartFailed(crash));
             }
@@ -1212,17 +1330,14 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             tray::TrayAction::NextPlaylistItem => Task::done(Message::PlaylistNext),
             tray::TrayAction::Stop => Task::done(Message::StopPressed),
             tray::TrayAction::Pause => {
-                if runtime::send_control("pause") {
-                    app.playback_paused = true;
-                }
-                Task::none()
+                Task::perform(runtime::send_control_async("pause"), |result| {
+                    Message::PlaybackControlCompleted { pause: true, result }
+                })
             }
             tray::TrayAction::Resume => {
-                if runtime::send_control("resume") {
-                    app.playback_running = true;
-                    app.playback_paused = false;
-                }
-                Task::none()
+                Task::perform(runtime::send_control_async("resume"), |result| {
+                    Message::PlaybackControlCompleted { pause: false, result }
+                })
             }
             tray::TrayAction::MuteToggled => {
                 // The daemon owns the mute. Flip the tick now so the click feels instant, then
@@ -1517,9 +1632,9 @@ fn migrate_legacy_shuffle_if_needed(app: &mut App) -> Task<Message> {
             app.playlist_selected = app.launch_settings.playlists.active.clone();
             sync_playlist_editor_inputs(app);
             if persist_playlist_changes(app) {
-                synchronize_migrated_playlist_with_running_daemon(app);
+                let sync_task = synchronize_migrated_playlist_with_running_daemon(app);
                 app.playlist_migration_completed = true;
-                queue_preferences_save(app)
+                Task::batch([sync_task, queue_preferences_save(app)])
             } else {
                 app.launch_settings.playlists = previous;
                 sync_playlist_editor_inputs(app);
@@ -1556,44 +1671,23 @@ fn persist_playlist_changes(app: &mut App) -> bool {
     }
 }
 
-fn persist_playlist_changes_and_reload(app: &mut App) -> bool {
+fn persist_playlist_changes_and_reload(app: &mut App) -> Task<Message> {
     if !persist_playlist_changes(app) {
-        return false;
+        return Task::none();
     }
-    if runtime::daemon_is_running() {
-        if let Err(error) = reload_running_config(app) {
-            set_playlist_error(
-                app,
-                format!("playlist was saved but the running daemon could not reload it: {error}"),
-            );
-            return false;
-        }
-    }
-    true
+    reload_running_config_task(app, runtime::ReloadContext::Playlist)
 }
 
-fn reload_running_config(app: &mut App) -> Result<(), String> {
-    if !runtime::daemon_is_running() {
-        return Ok(());
+fn reload_running_config_task(app: &App, context: runtime::ReloadContext) -> Task<Message> {
+    if !app.layerd_available {
+        return Task::none();
     }
-    if !multi_output_mode(app) {
-        return runtime::try_switch_result(&app.config_path);
-    }
-
-    let forced_renderer_library =
-        std::env::var_os(we_core::install_layout::RENDERER_LIBRARY_OVERRIDE_ENV).is_some();
-    let must_restart_unowned = forced_renderer_library && app.runtime_child.is_none();
-    let supports_multi_output = match runtime::fetch_status_sync()? {
-        runtime::DaemonStatus::Running(status) => daemon_status_supports_multi_output(&status),
-        runtime::DaemonStatus::NotRunning => return Ok(()),
-        runtime::DaemonStatus::EmptyResponse => false,
-    };
-    if supports_multi_output && !must_restart_unowned && runtime::try_switch(&app.config_path) {
-        return Ok(());
-    }
-
-    app.runtime_child = runtime::restart(&app.config_path, &mut app.runtime_child)?;
-    Ok(())
+    let config_path = app.config_path.clone();
+    let child = app.runtime_child.clone();
+    let multi_output = multi_output_mode(app);
+    Task::perform(runtime::reload_running_config_async(config_path, child, multi_output), move |result| {
+        Message::DaemonReloadCompleted { context: context.clone(), result }
+    })
 }
 
 fn persist_global_settings(app: &mut App) {
@@ -1605,7 +1699,7 @@ fn persist_global_settings(app: &mut App) {
     }
 }
 
-fn persist_host_integration_settings(app: &mut App) -> bool {
+fn persist_host_integration_settings(app: &mut App) -> Task<Message> {
     super::settings::sync(app);
     if let Err(error) = config::persist_integrations_and_rules(
         &app.config_path,
@@ -1614,25 +1708,16 @@ fn persist_host_integration_settings(app: &mut App) -> bool {
     ) {
         app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
         eprintln!("failed to save host integrations: {error}");
-        return false;
+        return Task::none();
     }
-    if let Err(error) = reload_running_config(app) {
-        app.set_notice(
-            NoticeLevel::Warning,
-            format!(
-                "integrations were saved but the running daemon could not reload them: {error}"
-            ),
-        );
-        return false;
-    }
-    true
+    reload_running_config_task(app, runtime::ReloadContext::Integrations)
 }
 
 fn set_playlist_error(app: &mut App, error: String) {
     app.set_status_notice(NoticeLevel::Error, RuntimeStatus::PlaylistError(error));
 }
 
-fn persist_profile_changes(app: &mut App, reload_running_daemon: bool) -> bool {
+fn persist_profile_changes_only(app: &mut App) -> bool {
     match config::persist_profiles_outputs_and_scenes(
         &app.config_path,
         &app.launch_settings.profiles,
@@ -1640,17 +1725,6 @@ fn persist_profile_changes(app: &mut App, reload_running_daemon: bool) -> bool {
         &app.launch_settings.scenes,
     ) {
         Ok(()) => {
-            if reload_running_daemon {
-                if let Err(error) = reload_running_config(app) {
-                    set_profile_error(
-                        app,
-                        format!(
-                            "profile was saved but the running daemon could not reload it: {error}"
-                        ),
-                    );
-                    return false;
-                }
-            }
             app.set_status_notice(NoticeLevel::Info, RuntimeStatus::ProfileSaved);
             true
         }
@@ -1663,6 +1737,16 @@ fn persist_profile_changes(app: &mut App, reload_running_daemon: bool) -> bool {
             false
         }
     }
+}
+
+fn persist_profile_changes(app: &mut App, reload_running_daemon: bool) -> Task<Message> {
+    if !persist_profile_changes_only(app) {
+        return Task::none();
+    }
+    if reload_running_daemon {
+        return reload_running_config_task(app, runtime::ReloadContext::Profile);
+    }
+    Task::none()
 }
 
 fn set_profile_error(app: &mut App, error: String) {
@@ -1722,11 +1806,14 @@ fn sync_playlist_editor_inputs(app: &mut App) {
         return;
     };
     app.playlist_name_input = name;
-    app.playlist_default_duration_input = playlist.default_duration_ms.to_string();
+    app.playlist_default_duration_input =
+        playlist_editor::format_duration_human(playlist.default_duration_ms);
     app.playlist_entry_duration_inputs = playlist
         .items
         .iter()
-        .map(|item| item.duration_ms.map(|value| value.to_string()).unwrap_or_default())
+        .map(|item| {
+            item.duration_ms.map(playlist_editor::format_duration_human).unwrap_or_default()
+        })
         .collect();
 }
 
@@ -1850,132 +1937,30 @@ fn play_selected_playlist(app: &mut App) -> Task<Message> {
         return Task::none();
     }
     app.runtime_shutdown = false;
-    if let Err(error) = runtime::reap(&mut app.runtime_child) {
-        eprintln!("failed to query daemon child status: {error}");
-    }
-
-    if runtime::daemon_is_running() {
-        if runtime::try_switch(&app.config_path) && runtime::play_playlist(&name) {
-            app.playback_running = true;
-            app.playback_paused = false;
-            app.runtime_playlist_active = Some(name);
-            return Task::perform(runtime::fetch_status(), Message::StatusLoaded);
-        }
-
-        return match runtime::restart(&app.config_path, &mut app.runtime_child) {
-            Ok(child) => {
-                app.runtime_child = child;
-                app.playback_running = true;
-                app.playback_paused = false;
-                app.runtime_playlist_active = Some(name);
-                app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StartedDaemon);
-                Task::perform(runtime::fetch_status(), Message::StatusLoaded)
-            }
-            Err(error) => {
-                app.set_status_notice(NoticeLevel::Error, RuntimeStatus::StartFailed(error));
-                Task::none()
-            }
-        };
-    }
-
-    match runtime::start(&app.config_path) {
-        Ok(child) => {
-            app.runtime_child = Some(child);
-            app.playback_running = true;
-            app.playback_paused = false;
-            app.runtime_playlist_active = Some(name);
-            app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StartedDaemon);
-            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
-        }
-        Err(error) => {
-            app.set_status_notice(
-                NoticeLevel::Error,
-                RuntimeStatus::StartFailed(error.to_string()),
-            );
-            Task::none()
-        }
-    }
+    let config_path = app.config_path.clone();
+    let child = app.runtime_child.clone();
+    let active_name = name.clone();
+    Task::perform(
+        runtime::play_playlist_async(config_path, child, name, false),
+        move |result| Message::DaemonApplyCompleted {
+            playlist_active: Some(active_name.clone()),
+            single_source: None,
+            result,
+        },
+    )
 }
 
-fn synchronize_migrated_playlist_with_running_daemon(app: &mut App) {
-    if !runtime::daemon_is_running() {
-        return;
-    }
-    let Some(name) = app.launch_settings.playlists.active.clone() else {
-        return;
-    };
-
-    if runtime::try_switch(&app.config_path) && runtime::play_playlist(&name) {
-        app.runtime_shutdown = false;
-        app.playback_running = true;
-        app.playback_paused = false;
-        app.runtime_playlist_active = Some(name);
-        app.runtime_playlist_index = None;
-        return;
-    }
-
-    match runtime::restart(&app.config_path, &mut app.runtime_child) {
-        Ok(child) => {
-            app.runtime_child = child;
-            app.runtime_shutdown = false;
-            app.playback_running = true;
-            app.playback_paused = false;
-            app.runtime_playlist_active = Some(name);
-            app.runtime_playlist_index = None;
-        }
-        Err(error) => set_playlist_error(
-            app,
-            format!(
-                "legacy shuffle was migrated but the running daemon could not reload it: {error}"
-            ),
-        ),
-    }
-}
-
-fn playlist_is_running(app: &App, playlist_name: &str) -> Result<bool, String> {
-    let output_bound = app
-        .launch_settings
-        .outputs
-        .values()
-        .any(|binding| binding.playlist.as_deref() == Some(playlist_name));
-    if output_bound {
-        match runtime::fetch_status_sync()? {
-            runtime::DaemonStatus::NotRunning => return Ok(false),
-            runtime::DaemonStatus::EmptyResponse => {
-                return Err("cannot determine output playlist state from an empty daemon status"
-                    .to_string())
-            }
-            runtime::DaemonStatus::Running(status) => {
-                if !daemon_status_supports_multi_output(&status) {
-                    return Ok(true);
-                }
-                return Ok(parse_output_runtime_states(&status)
-                    .values()
-                    .any(|runtime| runtime.playlist_active.as_deref() == Some(playlist_name)));
-            }
-        }
-    }
-    global_playlist_is_running(app, playlist_name)
-}
-
-fn global_playlist_is_running(app: &App, playlist_name: &str) -> Result<bool, String> {
+fn synchronize_migrated_playlist_with_running_daemon(app: &mut App) -> Task<Message> {
     if !app.layerd_available {
-        return Ok(false);
+        return Task::none();
     }
-
-    match runtime::fetch_status_sync()? {
-        runtime::DaemonStatus::NotRunning => Ok(false),
-        runtime::DaemonStatus::EmptyResponse => {
-            Err("cannot determine the running playlist from an empty daemon status".to_string())
-        }
-        runtime::DaemonStatus::Running(status) => {
-            Ok(status_section_value(&status, "playlist_runtime", "active")
-                .filter(|active| *active != "false")
-                == Some(playlist_name))
-        }
+    if app.launch_settings.playlists.active.is_none() {
+        return Task::none();
     }
+    reload_running_config_task(app, runtime::ReloadContext::Playlist)
 }
 
+#[cfg(test)]
 fn playlist_stop_can_be_persisted(command_succeeded: bool, daemon_running: bool) -> bool {
     command_succeeded || !daemon_running
 }
@@ -2005,69 +1990,16 @@ fn playlist_runtime_action(app: &mut App, action: &str) -> Task<Message> {
             );
             return Task::none();
         }
-        let mut failed = Vec::new();
-        for output in &targets {
-            if let Err(error) = runtime::send_output_playlist_action_result(output, action) {
-                failed.push(format!("{output}: {error}"));
-            }
-        }
-        if action == "stop" {
-            match load_launch_settings(&app.config_path) {
-                Ok(settings) => {
-                    app.launch_settings.outputs = settings.outputs;
-                    app.launch_settings.profiles = settings.profiles;
-                    sync_selected_outputs_for_playlist(app);
-                }
-                Err(error) => {
-                    set_playlist_error(
-                        app,
-                        format!(
-                            "playlist stopped but persisted output bindings could not be reloaded: {error}"
-                        ),
-                    );
-                    return Task::none();
-                }
-            }
-        }
-        if !failed.is_empty() {
-            set_playlist_error(
-                app,
-                format!("failed to send playlist {action} to {}", failed.join(", ")),
-            );
-            return Task::none();
-        }
-        return Task::perform(runtime::fetch_status(), Message::StatusLoaded);
+        return Task::perform(
+            runtime::playlist_action_async(action.to_string(), Some(targets)),
+            Message::PlaylistActionCompleted,
+        );
     }
 
-    if action == "stop" {
-        let daemon_stopped_playlist = runtime::send_playlist_action(action);
-        let daemon_running = !daemon_stopped_playlist && runtime::daemon_is_running();
-        if !playlist_stop_can_be_persisted(daemon_stopped_playlist, daemon_running) {
-            set_playlist_error(
-                app,
-                "the daemon is still running and did not accept the playlist stop command"
-                    .to_string(),
-            );
-            return Task::none();
-        }
-        app.launch_settings.playlists.active = None;
-        app.runtime_playlist_active = None;
-        app.runtime_playlist_index = None;
-        if !persist_playlist_changes(app) {
-            return Task::none();
-        }
-        return if daemon_stopped_playlist {
-            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
-        } else {
-            Task::none()
-        };
-    }
-
-    if let Err(error) = runtime::send_playlist_action_result(action) {
-        set_playlist_error(app, format!("failed to send playlist {action} command: {error}"));
-        return Task::none();
-    }
-    Task::perform(runtime::fetch_status(), Message::StatusLoaded)
+    Task::perform(
+        runtime::playlist_action_async(action.to_string(), None),
+        Message::PlaylistActionCompleted,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2125,16 +2057,10 @@ fn play_selected(app: &mut App, start: PlaybackStart) -> Task<Message> {
         app.set_status_notice(NoticeLevel::Error, RuntimeStatus::DaemonNotFound);
         return Task::none();
     }
-    // A manual pause survives config switches; applying a wallpaper means play it.
-    if app.playback_paused && runtime::send_control("resume") {
-        app.playback_paused = false;
-    }
-
+    let resume_if_paused = app.playback_paused;
     let multi_output = multi_output_mode(app);
+    let stop_single_playlist = !multi_output && app.runtime_playlist_active.is_some();
     if !multi_output {
-        if app.runtime_playlist_active.is_some() {
-            let _ = runtime::send_playlist_action("stop");
-        }
         app.launch_settings.playlists.active = None;
         app.runtime_playlist_active = None;
         app.runtime_playlist_index = None;
@@ -2151,46 +2077,25 @@ fn play_selected(app: &mut App, start: PlaybackStart) -> Task<Message> {
         return Task::none();
     }
 
-    if multi_output {
-        return start_or_reconfigure_multi_output(app);
-    }
-
-    if let Err(error) = runtime::reap(&mut app.runtime_child) {
-        eprintln!("failed to query daemon child status: {error}");
-    }
-
-    let start = effective_playback_start(
-        start,
-        std::env::var_os(we_core::install_layout::RENDERER_LIBRARY_OVERRIDE_ENV).is_some(),
-        app.runtime_child.is_some(),
-    );
-
-    if start == PlaybackStart::SwitchOrStart && runtime::try_switch(&app.config_path) {
-        app.set_status_notice(NoticeLevel::Info, RuntimeStatus::SwitchedDaemon);
-        mark_selected_wallpaper_running(app);
-        return Task::none();
-    }
-
-    let spawn = match start {
-        PlaybackStart::SwitchOrStart => {
-            runtime::start(&app.config_path).map(Some).map_err(|error| error.to_string())
-        }
-        PlaybackStart::Restart => runtime::restart(&app.config_path, &mut app.runtime_child),
-    };
-
-    match spawn {
-        Ok(child) => {
-            app.runtime_child = child;
-            app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StartedDaemon);
-            mark_selected_wallpaper_running(app);
-        }
-        Err(error) => {
-            app.clear_playback_state();
-            app.set_status_notice(NoticeLevel::Error, RuntimeStatus::StartFailed(error.clone()));
-            eprintln!("failed to start daemon: {error}");
-        }
-    }
-    Task::none()
+    let config_path = app.config_path.clone();
+    let child = app.runtime_child.clone();
+    let single_source = (!multi_output).then(|| selected_wallpaper_source(app)).flatten();
+    let restart_requested = start == PlaybackStart::Restart;
+    Task::perform(
+        runtime::apply_playback_async(
+            config_path,
+            child,
+            resume_if_paused,
+            stop_single_playlist,
+            multi_output,
+            restart_requested,
+        ),
+        move |result| Message::DaemonApplyCompleted {
+            playlist_active: None,
+            single_source: single_source.clone(),
+            result,
+        },
+    )
 }
 
 fn bind_selected_wallpaper_outputs(app: &mut App) -> Result<(), String> {
@@ -2229,65 +2134,33 @@ fn bind_selected_wallpaper_outputs(app: &mut App) -> Result<(), String> {
 }
 
 fn start_or_reconfigure_multi_output(app: &mut App) -> Task<Message> {
-    if let Err(error) = runtime::reap(&mut app.runtime_child) {
-        eprintln!("failed to query daemon child status: {error}");
+    if !app.layerd_available {
+        app.set_status_notice(NoticeLevel::Error, RuntimeStatus::DaemonNotFound);
+        return Task::none();
     }
-    if runtime::daemon_is_running() {
-        let forced_renderer_library =
-            std::env::var_os(we_core::install_layout::RENDERER_LIBRARY_OVERRIDE_ENV).is_some();
-        let must_restart_unowned = forced_renderer_library && app.runtime_child.is_none();
-        let supports_multi_output = match runtime::fetch_status_sync() {
-            Ok(runtime::DaemonStatus::Running(status)) => {
-                daemon_status_supports_multi_output(&status)
-            }
-            _ => false,
-        };
-        if supports_multi_output && !must_restart_unowned && runtime::try_switch(&app.config_path) {
-            app.playback_running = true;
-            app.playback_paused = false;
-            app.set_status_notice(NoticeLevel::Info, RuntimeStatus::SwitchedDaemon);
-            return Task::perform(runtime::fetch_status(), Message::StatusLoaded);
-        }
-        return match runtime::restart(&app.config_path, &mut app.runtime_child) {
-            Ok(child) => {
-                app.runtime_child = child;
-                app.playback_running = true;
-                app.playback_paused = false;
-                app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StartedDaemon);
-                Task::perform(runtime::fetch_status(), Message::StatusLoaded)
-            }
-            Err(error) => {
-                app.set_status_notice(NoticeLevel::Error, RuntimeStatus::StartFailed(error));
-                Task::none()
-            }
-        };
-    }
-    match runtime::start(&app.config_path) {
-        Ok(child) => {
-            app.runtime_child = Some(child);
-            app.playback_running = true;
-            app.playback_paused = false;
-            app.set_status_notice(NoticeLevel::Info, RuntimeStatus::StartedDaemon);
-            Task::perform(runtime::fetch_status(), Message::StatusLoaded)
-        }
-        Err(error) => {
-            app.set_status_notice(
-                NoticeLevel::Error,
-                RuntimeStatus::StartFailed(error.to_string()),
-            );
-            Task::none()
-        }
-    }
+    app.runtime_shutdown = false;
+    let config_path = app.config_path.clone();
+    let child = app.runtime_child.clone();
+    Task::perform(
+        runtime::apply_playback_async(config_path, child, false, false, true, false),
+        |result| Message::DaemonApplyCompleted {
+            playlist_active: None,
+            single_source: None,
+            result,
+        },
+    )
 }
 
 fn multi_output_mode(app: &App) -> bool {
     !app.outputs.is_empty() || !app.launch_settings.outputs.is_empty()
 }
 
+#[cfg(test)]
 fn daemon_status_supports_multi_output(status: &str) -> bool {
     status_section_value(status, "orchestrator", "multi_output") == Some("true")
 }
 
+#[cfg(test)]
 fn effective_playback_start(
     requested: PlaybackStart,
     forced_renderer_library: bool,
@@ -2298,12 +2171,6 @@ fn effective_playback_start(
     } else {
         requested
     }
-}
-
-fn mark_selected_wallpaper_running(app: &mut App) {
-    app.playback_running = true;
-    app.playback_paused = false;
-    app.running_source = selected_wallpaper_source(app);
 }
 
 fn selected_wallpaper_source(app: &App) -> Option<String> {
@@ -2363,6 +2230,9 @@ fn output_runtime_state(runtime: &toml::value::Table) -> OutputRuntimeState {
 /// we-gui started.
 fn aspect_mismatch_warnings(app: &App) -> Vec<String> {
     if app.sidebar == Some(Sidebar::Playlist) {
+        return Vec::new();
+    }
+    if multi_output_mode(app) && app.selected_outputs.is_empty() {
         return Vec::new();
     }
     let Some(entry) = app

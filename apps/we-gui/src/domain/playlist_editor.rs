@@ -20,6 +20,93 @@ pub(crate) struct LegacyShuffleMigration {
     pub include_web: bool,
 }
 
+pub(crate) fn format_duration_human(duration_ms: u64) -> String {
+    if duration_ms == 0 {
+        return "0ms".to_string();
+    }
+    if duration_ms % 3_600_000 == 0 {
+        format!("{}h", duration_ms / 3_600_000)
+    } else if duration_ms % 60_000 == 0 {
+        format!("{}m", duration_ms / 60_000)
+    } else if duration_ms % 1_000 == 0 {
+        format!("{}s", duration_ms / 1_000)
+    } else {
+        format!("{duration_ms}ms")
+    }
+}
+
+/// Parses human-friendly durations (`30m`, `1h 30m`, `45s`, `1.5m`, `500ms`) as well as
+/// legacy plain-integer millisecond strings (`1800000`).
+pub(crate) fn parse_duration_ms(input: &str) -> Result<u64, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("duration cannot be empty".to_string());
+    }
+    if let Ok(plain_ms) = trimmed.parse::<u64>() {
+        return Ok(plain_ms);
+    }
+
+    let mut total_ms: f64 = 0.0;
+    let bytes = trimmed.as_bytes();
+    let mut pos = 0;
+    let mut matched_any = false;
+
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let num_start = pos;
+        let mut saw_dot = false;
+        while pos < bytes.len()
+            && (bytes[pos].is_ascii_digit() || (bytes[pos] == b'.' && !saw_dot))
+        {
+            if bytes[pos] == b'.' {
+                saw_dot = true;
+            }
+            pos += 1;
+        }
+        if pos == num_start {
+            return Err("invalid duration (try e.g. 30s, 5m, 1h, or milliseconds)".to_string());
+        }
+        let value: f64 = trimmed[num_start..pos]
+            .parse()
+            .map_err(|_| "invalid duration number".to_string())?;
+        if !value.is_finite() || value < 0.0 {
+            return Err("duration must be a positive number".to_string());
+        }
+
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let unit_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
+            pos += 1;
+        }
+        let unit = trimmed[unit_start..pos].to_ascii_lowercase();
+        let multiplier = match unit.as_str() {
+            "ms" => 1.0,
+            "s" | "sec" | "secs" => 1_000.0,
+            "m" | "min" | "mins" => 60_000.0,
+            "h" | "hr" | "hrs" => 3_600_000.0,
+            _ => {
+                return Err(
+                    "invalid duration unit (use ms, s, m, h, or plain milliseconds)".to_string()
+                );
+            }
+        };
+        total_ms += value * multiplier;
+        matched_any = true;
+    }
+
+    if !matched_any || !total_ms.is_finite() || total_ms > u64::MAX as f64 {
+        return Err("invalid duration (try e.g. 30s, 5m, 1h, or milliseconds)".to_string());
+    }
+    Ok(total_ms.round() as u64)
+}
+
 pub(crate) fn create_playlist(config: &mut PlaylistConfig, name: &str) -> Result<(), String> {
     let name = normalized_name(name)?;
     if config.definitions.contains_key(name) {
@@ -313,5 +400,24 @@ mod tests {
         assert!(!migrated_again);
         assert_eq!(config.definitions.len(), 1);
         assert_eq!(config.definitions["Migrated shuffle"].items.len(), 2);
+    }
+
+    #[test]
+    fn duration_parsing_and_formatting_support_human_units_and_legacy_ms() {
+        use super::{format_duration_human, parse_duration_ms};
+        assert_eq!(format_duration_human(1_800_000), "30m");
+        assert_eq!(format_duration_human(3_600_000), "1h");
+        assert_eq!(format_duration_human(45_000), "45s");
+        assert_eq!(format_duration_human(1_500), "1500ms");
+
+        assert_eq!(parse_duration_ms("1800000").unwrap(), 1_800_000);
+        assert_eq!(parse_duration_ms("30m").unwrap(), 1_800_000);
+        assert_eq!(parse_duration_ms("1h 30m").unwrap(), 5_400_000);
+        assert_eq!(parse_duration_ms("45s").unwrap(), 45_000);
+        assert_eq!(parse_duration_ms("1.5m").unwrap(), 90_000);
+        assert_eq!(parse_duration_ms("500ms").unwrap(), 500);
+        assert!(parse_duration_ms("").is_err());
+        assert!(parse_duration_ms("abc").is_err());
+        assert!(parse_duration_ms("10x").is_err());
     }
 }

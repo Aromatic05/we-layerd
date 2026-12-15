@@ -22,6 +22,12 @@ const GIF_PREVIEW_MAX_DECODED_FRAMES: usize = 600;
 const GIF_PREVIEW_MAX_DECODED_SOURCE_PIXELS: u64 = 512 * 1024 * 1024;
 
 pub async fn scan(workshop_path: String) -> Result<Vec<WallpaperEntry>, String> {
+    tokio::task::spawn_blocking(move || scan_sync(&workshop_path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn scan_sync(workshop_path: &str) -> Result<Vec<WallpaperEntry>, String> {
     let mut roots = steam::discover_all_workshop_wallpaper_roots();
     let configured = PathBuf::from(workshop_path.trim());
     if !configured.as_os_str().is_empty() && !roots.contains(&configured) {
@@ -43,6 +49,12 @@ fn scan_roots(roots: &[PathBuf]) -> Result<Vec<WallpaperEntry>, String> {
 }
 
 pub async fn decode_gif(path: PathBuf) -> Result<Vec<GifFrame>, String> {
+    tokio::task::spawn_blocking(move || decode_gif_sync(&path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn decode_gif_sync(path: &PathBuf) -> Result<Vec<GifFrame>, String> {
     let mut decoder = image_rs::codecs::gif::GifDecoder::new(BufReader::new(
         File::open(path).map_err(|error| error.to_string())?,
     ))

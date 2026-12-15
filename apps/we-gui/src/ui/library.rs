@@ -28,6 +28,16 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let playlist_selected = (app.sidebar == Some(Sidebar::Playlist))
         .then_some(app.playlist_selected.as_deref())
         .flatten();
+    let playlist_counts: std::collections::HashMap<&str, usize> = playlist_selected
+        .and_then(|name| app.launch_settings.playlists.definitions.get(name))
+        .map(|playlist| {
+            let mut counts = std::collections::HashMap::new();
+            for item in &playlist.items {
+                *counts.entry(item.wallpaper_id.as_str()).or_insert(0) += 1;
+            }
+            counts
+        })
+        .unwrap_or_default();
     let active_sources: HashSet<&str> = if app.playback_running || app.playback_paused {
         if !app.runtime_outputs.is_empty() {
             app.runtime_outputs.values().map(|state| state.source.as_str()).collect()
@@ -98,6 +108,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             selected_id,
             animated_previews,
             playlist_selected,
+            &playlist_counts,
             &active_sources,
             playback_paused,
             language,
@@ -287,6 +298,7 @@ fn build_wallpaper_grid<'a>(
     selected_id: Option<&String>,
     animated_previews: &'a std::collections::HashMap<std::path::PathBuf, AnimatedPreview>,
     playlist_selected: Option<&'a str>,
+    playlist_counts: &std::collections::HashMap<&str, usize>,
     active_sources: &HashSet<&str>,
     playback_paused: bool,
     language: Language,
@@ -306,6 +318,7 @@ fn build_wallpaper_grid<'a>(
             let playback_badge = active_sources
                 .contains(source.as_ref())
                 .then_some(!playback_paused);
+            let in_playlist_count = playlist_counts.get(entry.id.as_str()).copied().unwrap_or(0);
             row = row.push(make_wallpaper_card(
                 entry,
                 *index,
@@ -313,6 +326,7 @@ fn build_wallpaper_grid<'a>(
                 selected,
                 animated_previews,
                 playlist_selected,
+                in_playlist_count,
                 playback_badge,
                 language,
             ));
@@ -333,6 +347,7 @@ fn make_wallpaper_card<'a>(
     selected: bool,
     animated_previews: &'a std::collections::HashMap<std::path::PathBuf, AnimatedPreview>,
     playlist_selected: Option<&'a str>,
+    in_playlist_count: usize,
     playback_badge: Option<bool>,
     language: Language,
 ) -> Element<'a, Message> {
@@ -441,14 +456,16 @@ fn make_wallpaper_card<'a>(
         button(frame).on_press(Message::SelectWallpaper(index)).style(image_card_button_style);
     let mut content = column![card].spacing(6).width(card_width);
     if let Some(playlist_name) = playlist_selected {
+        let label = if in_playlist_count > 0 {
+            format!("✓ ×{in_playlist_count} · + {}", language.text(Text::AddToPlaylist))
+        } else {
+            format!("+ {} · {}", language.text(Text::AddToPlaylist), playlist_name)
+        };
         content = content.push(
-            button(
-                text(format!("+ {} · {}", language.text(Text::AddToPlaylist), playlist_name))
-                    .size(12),
-            )
-            .on_press(Message::AddWallpaperToSelectedPlaylist(index))
-            .width(Fill)
-            .style(top_bar_button_style),
+            button(text(label).size(12))
+                .on_press(Message::AddWallpaperToSelectedPlaylist(index))
+                .width(Fill)
+                .style(top_bar_button_style),
         );
     }
     container(content).id(format!("library.wallpaper.{}", entry.id)).into()

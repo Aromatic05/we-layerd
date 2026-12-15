@@ -177,8 +177,24 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             for output in &app.outputs {
                 let active = app.selected_outputs.contains(output);
                 let output_name = output.clone();
+                let label = match app.output_geometry.get(output) {
+                    Some((w, h)) => {
+                        if active {
+                            format!("✓ {output} ({w}×{h})")
+                        } else {
+                            format!("{output} ({w}×{h})")
+                        }
+                    }
+                    None => {
+                        if active {
+                            format!("✓ {output}")
+                        } else {
+                            output.clone()
+                        }
+                    }
+                };
                 output_targets = output_targets.push(
-                    button(text(if active { format!("✓ {output}") } else { output.clone() }))
+                    button(text(label))
                         .on_press(Message::ToggleOutput(output_name))
                         .style(move |_theme, status| playlist_button_style(active, status)),
                 );
@@ -217,7 +233,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                 .menu_style(super::detail::md_menu_style),
                 text(language.text(Text::PlaylistDefaultDuration)).size(13).color(colors().fg_dim),
                 row![
-                    text_input("1800000", &app.playlist_default_duration_input)
+                    text_input("30m (10s / 5m / 1h)", &app.playlist_default_duration_input)
                         .on_input(Message::PlaylistDefaultDurationChanged)
                         .on_submit(Message::PlaylistDefaultDurationApply)
                         .padding([10, 10])
@@ -228,6 +244,16 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         .style(super::detail::outlined_button_style),
                 ]
                 .spacing(6),
+                row![
+                    duration_preset_chip("1m", &app.playlist_default_duration_input),
+                    duration_preset_chip("5m", &app.playlist_default_duration_input),
+                    duration_preset_chip("15m", &app.playlist_default_duration_input),
+                    duration_preset_chip("30m", &app.playlist_default_duration_input),
+                    duration_preset_chip("1h", &app.playlist_default_duration_input),
+                ]
+                .spacing(6)
+                .wrap()
+                .vertical_spacing(6),
                 text(language.text(Text::ApplyToDisplays)).size(13),
                 output_targets,
                 column![
@@ -296,6 +322,15 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     .height(Fill)
     .style(sidebar_style)
     .into()
+}
+
+fn duration_preset_chip<'a>(preset: &'static str, current: &str) -> Element<'a, Message> {
+    let active = current.trim().eq_ignore_ascii_case(preset);
+    button(text(preset).size(12))
+        .on_press(Message::PlaylistDefaultDurationPreset(preset.to_string()))
+        .padding([4, 10])
+        .style(move |_theme, status| playlist_button_style(active, status))
+        .into()
 }
 
 fn playlist_button_style(selected: bool, status: button::Status) -> button::Style {

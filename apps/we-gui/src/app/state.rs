@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
-    process::Child,
     time::Instant,
 };
 
@@ -24,7 +23,10 @@ use crate::{
         workshop::{WorkshopMessage, WorkshopState},
     },
     platform::tray,
-    services::runtime::{DaemonStatus, DoctorEntry},
+    services::runtime::{
+        DaemonApplyOutcome, DaemonStatus, DoctorEntry, OwnedDaemonChild, PlaylistActionOutcome,
+        ReloadContext,
+    },
     ui::sidebar::detail::DetailMessage,
 };
 
@@ -36,7 +38,7 @@ pub(crate) struct App {
     pub resolution_width: String,
     pub resolution_height: String,
     pub config_path: PathBuf,
-    pub runtime_child: Option<Child>,
+    pub runtime_child: OwnedDaemonChild,
     pub viewport_width: f32,
     pub layerd_available: bool,
     pub launch_settings: LaunchSettings,
@@ -157,15 +159,17 @@ impl App {
         {
             // On macOS and Windows, quitting the tray app must stop the wallpaper daemon
             // so no unreachable tray-less background process remains.
-            if self.layerd_available || self.runtime_child.is_some() {
-                let _ = crate::services::runtime::stop(&mut self.runtime_child);
+            let mut guard = self.runtime_child.lock().unwrap_or_else(|p| p.into_inner());
+            if self.layerd_available || guard.is_some() {
+                let _ = crate::services::runtime::stop(&mut guard);
             }
             return;
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-        let _ = crate::services::runtime::reap(&mut self.runtime_child);
-        self.runtime_child = None;
+            let mut guard = self.runtime_child.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = crate::services::runtime::reap(&mut guard);
+            *guard = None;
         }
     }
 
@@ -283,6 +287,7 @@ pub(crate) enum Message {
     PlaylistDelete,
     PlaylistModeSelected(PlaylistMode),
     PlaylistDefaultDurationChanged(String),
+    PlaylistDefaultDurationPreset(String),
     PlaylistDefaultDurationApply,
     PlaylistEntryDurationChanged { index: usize, value: String },
     PlaylistEntryDurationApply(usize),
@@ -325,6 +330,16 @@ pub(crate) enum Message {
     StopCompleted(bool),
     PlaybackControlCompleted { pause: bool, result: Result<(), String> },
     SceneReloadCompleted(Result<bool, String>),
+    DaemonApplyCompleted {
+        playlist_active: Option<String>,
+        single_source: Option<String>,
+        result: Result<DaemonApplyOutcome, String>,
+    },
+    DaemonReloadCompleted {
+        context: ReloadContext,
+        result: Result<(), String>,
+    },
+    PlaylistActionCompleted(Result<PlaylistActionOutcome, String>),
     SettingsTabSelected(SettingsTab),
     ConfirmRequested(PendingConfirm),
     ConfirmAccepted,
