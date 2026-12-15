@@ -236,8 +236,33 @@ pub(crate) fn detect_system_theme() -> Theme {
 }
 
 pub(crate) fn window_settings() -> window::Settings {
+    let icon = tray::render_svg_rgba(tray::APP_LOGO_SVG, 64)
+        .ok()
+        .and_then(|rgba| window::icon::from_rgba(rgba, 64, 64).ok());
+    #[cfg(target_os = "linux")]
+    let platform_specific = window::settings::PlatformSpecific {
+        application_id: "we-gui".to_string(),
+        ..window::settings::PlatformSpecific::default()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let platform_specific = window::settings::PlatformSpecific::default();
     window::Settings {
         min_size: Some(iced::Size::new(720.0, 480.0)),
+        icon,
+        platform_specific,
         ..window::Settings::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_settings;
+
+    #[test]
+    fn window_settings_includes_icon_and_linux_application_id() {
+        let settings = window_settings();
+        assert!(settings.icon.is_some(), "window icon should be populated from logo svg");
+        #[cfg(target_os = "linux")]
+        assert_eq!(settings.platform_specific.application_id, "we-gui");
     }
 }

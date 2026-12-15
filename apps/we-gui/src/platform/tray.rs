@@ -254,11 +254,13 @@ fn new_other(
     items.append_to(&menu)?;
 
     let icon = simple_icon()?;
-    let tray = TrayIconBuilder::new()
+    let builder = TrayIconBuilder::new()
         .with_tooltip("WE Layerd")
         .with_menu(Box::new(menu))
-        .with_icon(icon)
-        .build()?;
+        .with_icon(icon);
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_as_template(true);
+    let tray = builder.build()?;
 
     let (tx, rx) = mpsc::channel::<TrayAction>();
     let menu_rx = MenuEvent::receiver();
@@ -305,8 +307,17 @@ fn new_other(
     Ok(TrayController { _tray: Some(tray), rx, items })
 }
 
+pub(crate) const APP_LOGO_SVG: &str = include_str!("../../assets/we-gui-logo.svg");
+#[cfg(any(target_os = "macos", test))]
+const MACOS_TRAY_TEMPLATE_SVG: &str = include_str!("../../assets/we-gui-tray-template.svg");
+
 fn simple_icon() -> Result<Icon, Box<dyn std::error::Error + Send + Sync>> {
-    if let Ok(icon) = icon_from_svg(22) {
+    #[cfg(target_os = "macos")]
+    let rendered = icon_from_svg_source(MACOS_TRAY_TEMPLATE_SVG, 36);
+    #[cfg(not(target_os = "macos"))]
+    let rendered = icon_from_svg_source(APP_LOGO_SVG, 32);
+
+    if let Ok(icon) = rendered {
         return Ok(icon);
     }
 
@@ -333,8 +344,19 @@ fn simple_icon() -> Result<Icon, Box<dyn std::error::Error + Send + Sync>> {
     Ok(Icon::from_rgba(rgba, width as u32, height as u32)?)
 }
 
-fn icon_from_svg(size: u32) -> Result<Icon, Box<dyn std::error::Error + Send + Sync>> {
-    let svg = include_str!("../../assets/we-gui-logo.svg");
+fn icon_from_svg_source(
+    svg: &str,
+    size: u32,
+) -> Result<Icon, Box<dyn std::error::Error + Send + Sync>> {
+    let rgba = render_svg_rgba(svg, size)?;
+    Ok(Icon::from_rgba(rgba, size, size)?)
+}
+
+/// Rasterizes an SVG into straight (unpremultiplied) RGBA pixels of `size x size`.
+pub(crate) fn render_svg_rgba(
+    svg: &str,
+    size: u32,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     let options = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_str(svg, &options)?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).ok_or("failed to alloc pixmap")?;
@@ -344,5 +366,39 @@ fn icon_from_svg(size: u32) -> Result<Icon, Box<dyn std::error::Error + Send + S
     );
     let mut pixmap_mut = pixmap.as_mut();
     resvg::render(&tree, target, &mut pixmap_mut);
-    Ok(Icon::from_rgba(pixmap.take(), size, size)?)
+    let mut rgba = pixmap.take();
+    // tiny-skia outputs premultiplied alpha; unpremultiply for window/tray icon APIs.
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3] as u16;
+        if a > 0 && a < 255 {
+            px[0] = (((px[0] as u16) * 255 + a / 2) / a).min(255) as u8;
+            px[1] = (((px[1] as u16) * 255 + a / 2) / a).min(255) as u8;
+            px[2] = (((px[2] as u16) * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+    Ok(rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{render_svg_rgba, APP_LOGO_SVG, MACOS_TRAY_TEMPLATE_SVG};
+
+    #[test]
+    fn app_logo_svg_rasterizes_for_window_and_tray_icons() {
+        let rgba = render_svg_rgba(APP_LOGO_SVG, 64).expect("logo svg should render");
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        assert!(rgba.chunks_exact(4).any(|px| px[3] > 0), "logo should have visible pixels");
+    }
+
+    #[test]
+    fn macos_tray_template_svg_rasterizes_as_monochrome_mask() {
+        let rgba = render_svg_rgba(MACOS_TRAY_TEMPLATE_SVG, 36).expect("template svg should render");
+        assert_eq!(rgba.len(), 36 * 36 * 4);
+        let visible: Vec<_> = rgba.chunks_exact(4).filter(|px| px[3] > 0).collect();
+        assert!(!visible.is_empty(), "template icon should have visible pixels");
+        assert!(
+            visible.iter().all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0),
+            "macOS template icon must use pure black pixels with alpha mask"
+        );
+    }
 }
