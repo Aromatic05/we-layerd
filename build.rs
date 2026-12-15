@@ -228,13 +228,20 @@ fn persist_install_prefix(workspace_root: &Path, install_prefix: &Path) -> std::
     fs::write(path, install_prefix.display().to_string())
 }
 
+fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .expect("HOME or USERPROFILE must be set")
+}
+
 fn expand_tilde(path: PathBuf) -> PathBuf {
     let raw = path.to_string_lossy();
     if raw == "~" {
-        return PathBuf::from(env::var_os("HOME").expect("HOME must be set"));
+        return home_dir();
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        return PathBuf::from(env::var_os("HOME").expect("HOME must be set")).join(rest);
+        return home_dir().join(rest);
     }
     path
 }
