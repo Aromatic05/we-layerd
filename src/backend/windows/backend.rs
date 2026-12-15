@@ -319,6 +319,7 @@ impl WallpaperBackend for WindowsBackend {
                             },
                             Some(WindowsOutputPlayer::Video(video)) => {
                                 if video.is_ready() {
+                                    video.sync_video_stream();
                                     if out.presented_frames == 0 {
                                         first_frame_presented = true;
                                     }

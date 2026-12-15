@@ -5,6 +5,23 @@ use std::{fs, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-env-changed=WE_LAYERD_INSTALL_PREFIX");
+        println!("cargo:rerun-if-changed=windows/we-layerd.manifest");
+        let manifest_path = PathBuf::from(
+            env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"),
+        )
+        .join("windows/we-layerd.manifest");
+        println!("cargo:rustc-link-arg-bin=we-layerd=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=we-layerd=/MANIFESTINPUT:{}",
+            manifest_path.display()
+        );
+        let install_prefix = configured_install_prefix();
+        println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
+        return;
+    }
+
     #[cfg(target_os = "macos")]
     {
         println!("cargo:rerun-if-changed=src/backend/macos/bridge.mm");
@@ -32,6 +49,16 @@ fn main() {
     #[cfg(target_os = "windows")]
     {
         println!("cargo:rerun-if-env-changed=WE_LAYERD_INSTALL_PREFIX");
+        println!("cargo:rerun-if-changed=windows/we-layerd.manifest");
+        let manifest_path = PathBuf::from(
+            env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"),
+        )
+        .join("windows/we-layerd.manifest");
+        println!("cargo:rustc-link-arg-bin=we-layerd=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=we-layerd=/MANIFESTINPUT:{}",
+            manifest_path.display()
+        );
         let install_prefix = configured_install_prefix();
         println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
         return;
