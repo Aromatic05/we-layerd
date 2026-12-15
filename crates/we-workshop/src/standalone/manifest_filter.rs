@@ -11,10 +11,15 @@ const PAYLOAD_MAGIC: u32 = 0x71F6_17D0;
 const METADATA_MAGIC: u32 = 0x1F48_12BE;
 const SIGNATURE_MAGIC: u32 = 0x1B81_B817;
 const EOF_MAGIC: u32 = 0x32C4_15AB;
+const MAX_CDN_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Unpack a Steam CDN manifest response (which is normally a single-entry ZIP
 /// containing the raw `.manifest` file; if already raw, returns it directly).
 pub fn unpack_cdn_manifest(bytes: &[u8]) -> Result<Vec<u8>> {
+    unpack_cdn_manifest_with_limit(bytes, MAX_CDN_MANIFEST_BYTES)
+}
+
+fn unpack_cdn_manifest_with_limit(bytes: &[u8], max_bytes: u64) -> Result<Vec<u8>> {
     if bytes.len() >= 4 && &bytes[..2] == b"PK" {
         let reader = Cursor::new(bytes);
         let mut archive =
@@ -22,16 +27,43 @@ pub fn unpack_cdn_manifest(bytes: &[u8]) -> Result<Vec<u8>> {
         if archive.is_empty() {
             bail!("Steam CDN manifest ZIP is empty");
         }
-        let mut entry = archive
+        let entry = archive
             .by_index(0)
             .context("failed to read first entry of Steam CDN manifest ZIP")?;
         let mut raw = Vec::new();
         entry
+            .take(max_bytes.saturating_add(1))
             .read_to_end(&mut raw)
             .context("failed to extract raw manifest from ZIP")?;
+        if raw.len() as u64 > max_bytes {
+            bail!("Steam CDN manifest exceeded maximum uncompressed size of {max_bytes} bytes");
+        }
         return Ok(raw);
     }
+    if bytes.len() as u64 > max_bytes {
+        bail!("Steam CDN manifest exceeded maximum size of {max_bytes} bytes");
+    }
     Ok(bytes.to_vec())
+}
+
+fn is_safe_manifest_path(norm: &str) -> bool {
+    if norm.is_empty() || norm.contains('\0') || norm.starts_with('/') {
+        return false;
+    }
+    let bytes = norm.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    let mut has_normal = false;
+    for segment in norm.split('/') {
+        if segment == ".." {
+            return false;
+        }
+        if !segment.is_empty() && segment != "." {
+            has_normal = true;
+        }
+    }
+    has_normal
 }
 
 /// Filter a raw Steam `.manifest` file to only keep files whose normalized path
@@ -58,10 +90,22 @@ pub fn filter_manifest_by_prefix(
         };
         let norm = name.replace('\\', "/");
         if norm.to_ascii_lowercase().starts_with(&prefix_norm) {
+            if !is_safe_manifest_path(&norm) {
+                bail!("manifest contains unsafe file path: {norm}");
+            }
             mapping.filename = Some(norm);
             if let Some(link) = mapping.linktarget.as_deref() {
-                if encrypted && !link.is_empty() {
-                    mapping.linktarget = Some(decrypt_manifest_filename(link, depot_key)?);
+                if !link.is_empty() {
+                    let target = if encrypted {
+                        decrypt_manifest_filename(link, depot_key)?
+                    } else {
+                        link.to_string()
+                    };
+                    let norm_target = target.replace('\\', "/");
+                    if !is_safe_manifest_path(&norm_target) {
+                        bail!("manifest contains unsafe link target: {norm_target}");
+                    }
+                    mapping.linktarget = Some(norm_target);
                 }
             }
             kept.push(mapping);
@@ -233,5 +277,40 @@ mod tests {
             out_payload.mappings[0].filename.as_deref(),
             Some("assets/shaders/common.frag")
         );
+    }
+
+    #[test]
+    fn rejects_manifest_path_traversal_and_oversized_zip() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let key = [0x42u8; 32];
+        let payload = ContentManifestPayload {
+            mappings: vec![FileMapping {
+                filename: Some(r"assets\..\..\evil.dll".to_string()),
+                ..Default::default()
+            }],
+        };
+        let metadata = ContentManifestMetadata {
+            depot_id: Some(431961),
+            gid_manifest: Some(1000),
+            filenames_encrypted: Some(false),
+            ..Default::default()
+        };
+        let raw = encode_raw_manifest(&payload, &metadata);
+        assert!(filter_manifest_by_prefix(&raw, &key, "assets/").is_err());
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            writer
+                .start_file("manifest.bin", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&vec![b'A'; 1024]).unwrap();
+            writer.finish().unwrap();
+        }
+        let zip_bytes = buf.into_inner();
+        assert!(unpack_cdn_manifest_with_limit(&zip_bytes, 512).is_err());
+        assert_eq!(unpack_cdn_manifest_with_limit(&zip_bytes, 1024).unwrap().len(), 1024);
     }
 }

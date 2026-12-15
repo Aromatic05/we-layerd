@@ -6,8 +6,8 @@ pub mod vdf_depots;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::Cursor,
-    path::{Path, PathBuf},
+    io::{Cursor, Read},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -1232,6 +1232,79 @@ async fn run_ugc_depot_download(
     Ok(())
 }
 
+const MAX_LEGACY_UGC_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_LEGACY_UGC_ZIP_ENTRIES: usize = 10_000;
+const MAX_LEGACY_UGC_ZIP_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_LEGACY_UGC_ZIP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn validate_legacy_ugc_url(file_url: &str) -> Result<()> {
+    let parsed = reqwest::Url::parse(file_url)
+        .with_context(|| format!("invalid legacy UGC download URL: {file_url}"))?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        bail!("refusing non-HTTPS legacy UGC download URL");
+    }
+    Ok(())
+}
+
+fn has_windows_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn extract_ugc_zip_safely(
+    bytes: &[u8],
+    item_dir: &Path,
+    max_entries: usize,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .context("failed to open legacy UGC ZIP archive")?;
+    if archive.len() > max_entries {
+        bail!("legacy UGC ZIP archive exceeds maximum entry count ({max_entries})");
+    }
+
+    let mut total_extracted = 0u64;
+    for i in 0..archive.len() {
+        let file = archive.by_index(i)?;
+        let entry_name = file.name().context("invalid legacy UGC ZIP entry name")?.into_owned();
+        if file.is_symlink()
+            || file.unix_mode().is_some_and(|mode| (mode & 0o170000) == 0o120000)
+        {
+            bail!("legacy UGC ZIP archive contains disallowed symlink entry: {entry_name}");
+        }
+        if has_windows_drive_prefix(&entry_name) {
+            bail!("legacy UGC ZIP archive contains unsafe path: {entry_name}");
+        }
+        let Some(enclosed) = file.enclosed_name() else {
+            bail!("legacy UGC ZIP archive contains unsafe path: {entry_name}");
+        };
+        if !enclosed.components().all(|c| matches!(c, Component::Normal(_))) {
+            bail!("legacy UGC ZIP archive contains non-normal path component: {entry_name}");
+        }
+
+        let dest = item_dir.join(enclosed);
+        if file.is_dir() {
+            fs::create_dir_all(&dest)?;
+        } else {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let remaining_total = max_total_bytes.saturating_sub(total_extracted);
+            let allowed = max_file_bytes.min(remaining_total);
+            let mut out = fs::File::create(&dest)?;
+            let copied = std::io::copy(&mut file.take(allowed.saturating_add(1)), &mut out)?;
+            if copied > allowed {
+                drop(out);
+                let _ = fs::remove_file(&dest);
+                bail!("legacy UGC ZIP archive exceeded maximum extraction size limit");
+            }
+            total_extracted = total_extracted.saturating_add(copied);
+        }
+    }
+    Ok(())
+}
+
 async fn run_ugc_direct_download(
     http: reqwest::Client,
     item_id: u64,
@@ -1240,7 +1313,9 @@ async fn run_ugc_direct_download(
     item_dir: PathBuf,
     downloads: Arc<Mutex<HashMap<u64, ActiveDownload>>>,
 ) -> Result<()> {
-    let resp = http
+    validate_legacy_ugc_url(file_url)?;
+
+    let mut resp = http
         .get(file_url)
         .send()
         .await
@@ -1249,6 +1324,11 @@ async fn run_ugc_direct_download(
         bail!("legacy UGC download failed with HTTP {}", resp.status());
     }
     let total = resp.content_length().unwrap_or(0);
+    if total > MAX_LEGACY_UGC_DOWNLOAD_BYTES {
+        bail!(
+            "legacy UGC file exceeds maximum download size ({MAX_LEGACY_UGC_DOWNLOAD_BYTES} bytes)"
+        );
+    }
     if let Ok(mut map) = downloads.lock() {
         if let Some(entry) = map.get_mut(&item_id) {
             entry.state.download_pending = false;
@@ -1258,39 +1338,39 @@ async fn run_ugc_direct_download(
         }
     }
 
-    let bytes = resp.bytes().await.context("failed to read legacy UGC response")?;
-    if let Ok(mut map) = downloads.lock() {
-        if let Some(entry) = map.get_mut(&item_id) {
-            entry.state.bytes_downloaded = bytes.len() as u64;
+    let mut bytes = Vec::with_capacity((total as usize).min(1024 * 1024));
+    while let Some(chunk) = resp.chunk().await.context("failed to read legacy UGC response")? {
+        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_LEGACY_UGC_DOWNLOAD_BYTES {
+            bail!(
+                "legacy UGC file exceeded maximum download size ({MAX_LEGACY_UGC_DOWNLOAD_BYTES} bytes)"
+            );
+        }
+        bytes.extend_from_slice(&chunk);
+        if let Ok(mut map) = downloads.lock() {
+            if let Some(entry) = map.get_mut(&item_id) {
+                entry.state.bytes_downloaded = bytes.len() as u64;
+            }
         }
     }
 
     fs::create_dir_all(&item_dir).context("failed to create workshop item directory")?;
     if bytes.len() >= 4 && &bytes[..2] == b"PK" {
-        let mut archive = zip::ZipArchive::new(Cursor::new(&bytes))
-            .context("failed to open legacy UGC ZIP archive")?;
-        for i in 0..archive.len() {
-            tokio::task::yield_now().await;
-            let mut file = archive.by_index(i)?;
-            let Some(enclosed) = file.enclosed_name() else {
-                continue;
-            };
-            let dest = item_dir.join(enclosed);
-            if file.is_dir() {
-                fs::create_dir_all(&dest)?;
-            } else {
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut out = fs::File::create(&dest)?;
-                std::io::copy(&mut file, &mut out)?;
-            }
-        }
+        tokio::task::spawn_blocking(move || {
+            extract_ugc_zip_safely(
+                &bytes,
+                &item_dir,
+                MAX_LEGACY_UGC_ZIP_ENTRIES,
+                MAX_LEGACY_UGC_ZIP_FILE_BYTES,
+                MAX_LEGACY_UGC_ZIP_TOTAL_BYTES,
+            )
+        })
+        .await
+        .context("legacy UGC extraction task panicked")??;
     } else {
         let fallback_name = Path::new(filename)
             .file_name()
             .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
+            .filter(|n| !n.is_empty() && *n != "." && *n != "..")
             .unwrap_or("content.bin");
         fs::write(item_dir.join(fallback_name), &bytes)?;
     }
@@ -1386,5 +1466,58 @@ mod tests {
         publish_directory(retry, &source, &target).unwrap();
         assert!(target.join("new").is_file());
         assert!(!target.join("old").exists());
+    }
+
+    #[test]
+    fn legacy_ugc_url_and_zip_extraction_reject_unsafe_inputs() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        assert!(validate_legacy_ugc_url("https://steamusercontent.com/ugc/123").is_ok());
+        assert!(validate_legacy_ugc_url("http://steamusercontent.com/ugc/123").is_err());
+        assert!(validate_legacy_ugc_url("file:///etc/passwd").is_err());
+
+        let make_zip = |entries: Vec<(&str, &[u8], Option<u32>)>| -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut writer = zip::ZipWriter::new(&mut buf);
+                for (name, data, mode) in entries {
+                    let mut opts = SimpleFileOptions::default();
+                    if let Some(m) = mode {
+                        opts = opts.unix_permissions(m);
+                    }
+                    writer.start_file(name, opts).unwrap();
+                    writer.write_all(data).unwrap();
+                }
+                writer.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let ok_zip = make_zip(vec![("project.json", b"{}", None), ("sub/a.txt", b"hi", None)]);
+        extract_ugc_zip_safely(&ok_zip, temp.path(), 10, 1024, 2048).unwrap();
+        assert_eq!(fs::read(temp.path().join("sub/a.txt")).unwrap(), b"hi");
+
+        let traversal_zip = make_zip(vec![("../escape.txt", b"bad", None)]);
+        assert!(extract_ugc_zip_safely(&traversal_zip, temp.path(), 10, 1024, 2048).is_err());
+
+        let symlink_zip = {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut writer = zip::ZipWriter::new(&mut buf);
+                writer
+                    .add_symlink("link.txt", "/etc/passwd", SimpleFileOptions::default())
+                    .unwrap();
+                writer.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+        assert!(extract_ugc_zip_safely(&symlink_zip, temp.path(), 10, 1024, 2048).is_err());
+
+        let bomb_zip = make_zip(vec![("big.bin", &[b'X'; 512], None)]);
+        assert!(extract_ugc_zip_safely(&bomb_zip, temp.path(), 10, 256, 2048).is_err());
+        assert!(extract_ugc_zip_safely(&bomb_zip, temp.path(), 10, 1024, 256).is_err());
+        assert!(extract_ugc_zip_safely(&ok_zip, temp.path(), 1, 1024, 2048).is_err());
     }
 }
