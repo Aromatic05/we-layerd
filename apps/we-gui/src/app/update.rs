@@ -288,12 +288,12 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AssetsPathChanged(value) => {
             app.ui_settings.assets_path = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::WorkshopPathChanged(value) => {
             app.ui_settings.workshop_path = value.clone();
-            super::settings::sync(app);
+            persist_global_settings(app);
             if Path::new(&value).is_dir() {
                 return queue_library_scan(app, value);
             }
@@ -302,12 +302,12 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::RendererLibraryPathChanged(value) => {
             app.ui_settings.renderer_library_path = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::RendererCachePathChanged(value) => {
             app.ui_settings.renderer_cache_path = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::PickAssetsPath => {
@@ -328,7 +328,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             if let Some(path) = path {
                 if let Some(root) = normalize_wallpaper_engine_root(&path) {
                     app.ui_settings.assets_path = root.display().to_string();
-                    super::settings::sync(app);
+                    persist_global_settings(app);
                     if let Some(id) = app.workshop.apply_after_assets.take() {
                         if app.workshop.dialog == Some(WorkshopDialog::Assets) {
                             app.workshop.dialog = None;
@@ -351,24 +351,29 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::WorkshopPathPicked(path) => {
             if let Some(path) = path {
                 app.ui_settings.workshop_path = path.display().to_string();
-                super::settings::sync(app);
+                persist_global_settings(app);
                 return queue_library_scan(app, app.ui_settings.workshop_path.clone());
             }
             Task::none()
         }
         Message::FpsLimitChanged(value) => {
+            let valid = value.parse::<u32>().is_ok();
             app.ui_settings.fps_limit = value;
-            super::settings::sync(app);
+            if valid {
+                persist_global_settings(app);
+            } else {
+                super::settings::sync(app);
+            }
             Task::none()
         }
         Message::InteractiveToggled(value) => {
             app.ui_settings.interactive = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::InputModeSelected(mode) => {
             app.ui_settings.input_mode = mode;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::ForceSceneAudioLoopToggled(value) => {
@@ -386,12 +391,12 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ShowFpsToggled(value) => {
             app.ui_settings.show_fps = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::ScaleModeSelected(value) => {
             app.ui_settings.scale_mode = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::MediaIntegrationToggled(value) => {
@@ -440,12 +445,12 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::PreferDmabufToggled(value) => {
             app.ui_settings.prefer_dmabuf = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::AllowShmFallbackToggled(value) => {
             app.ui_settings.allow_shm_fallback = value;
-            super::settings::sync(app);
+            persist_global_settings(app);
             Task::none()
         }
         Message::AutostartStatusLoaded(result) => {
@@ -1538,6 +1543,15 @@ fn reload_running_config(app: &mut App) -> Result<(), String> {
 
     app.runtime_child = runtime::restart(&app.config_path, &mut app.runtime_child)?;
     Ok(())
+}
+
+fn persist_global_settings(app: &mut App) {
+    super::settings::sync(app);
+    if let Err(error) = config::persist_global_launch_settings(&app.config_path, &app.launch_settings)
+    {
+        app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
+        eprintln!("failed to save config: {error}");
+    }
 }
 
 fn persist_host_integration_settings(app: &mut App) -> bool {

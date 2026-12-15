@@ -246,13 +246,7 @@ pub(crate) fn persist_wallpaper_profiles(app: &App) -> Result<(), String> {
 
 pub(crate) fn persist_playback_config(app: &App) -> Result<(), String> {
     if !app.outputs.is_empty() || !app.launch_settings.outputs.is_empty() {
-        return config::persist_wallpapers_playlists_profiles_and_outputs(
-            &app.config_path,
-            &app.launch_settings.wallpapers,
-            &app.launch_settings.playlists,
-            &app.launch_settings.profiles,
-            &app.launch_settings.outputs,
-        );
+        return config::persist_multi_output_playback(&app.config_path, &app.launch_settings);
     }
     let Some(selected_id) = app.selected_id.as_deref() else {
         return Ok(());

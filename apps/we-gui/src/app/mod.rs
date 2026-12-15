@@ -1084,4 +1084,58 @@ mod tests {
         let _ = update::update(&mut app, Message::EscapePressed);
         assert!(app.notice.is_none());
     }
+
+    #[test]
+    fn global_settings_persist_immediately_and_survive_multi_output_save() {
+        let mut app = property_test_app();
+        app.outputs = vec!["DP-1".into(), "HDMI-A-1".into()];
+
+        let _ = update::update(&mut app, Message::AssetsPathChanged("/opt/we".into()));
+        let _ = update::update(&mut app, Message::WorkshopPathChanged("/opt/workshop".into()));
+        let _ = update::update(
+            &mut app,
+            Message::RendererLibraryPathChanged("/opt/libwe.so".into()),
+        );
+        let _ = update::update(&mut app, Message::RendererCachePathChanged("/opt/cache".into()));
+        let _ = update::update(&mut app, Message::FpsLimitChanged("120".into()));
+        let _ = update::update(&mut app, Message::InteractiveToggled(false));
+        let _ = update::update(
+            &mut app,
+            Message::InputModeSelected(we_core::config::InputMode::BackgroundProxy),
+        );
+        let _ = update::update(&mut app, Message::ShowFpsToggled(true));
+        let _ = update::update(&mut app, Message::ScaleModeSelected(ScaleModeOption::Fit));
+        let _ = update::update(&mut app, Message::PreferDmabufToggled(false));
+        let _ = update::update(&mut app, Message::AllowShmFallbackToggled(true));
+
+        let loaded =
+            we_core::config::load_launch_settings(&app.config_path).expect("reload saved settings");
+        assert_eq!(loaded.assets_path, "/opt/we");
+        assert_eq!(loaded.workshop_path, "/opt/workshop");
+        assert_eq!(loaded.renderer_library_path, "/opt/libwe.so");
+        assert_eq!(loaded.renderer_cache_path, "/opt/cache");
+        assert_eq!(loaded.fps_limit, 120);
+        assert!(!loaded.interactive);
+        assert_eq!(loaded.input_mode, we_core::config::InputMode::BackgroundProxy);
+        assert!(loaded.show_fps);
+        assert_eq!(loaded.scale_mode, ScaleMode::Fit);
+        assert!(!loaded.prefer_dmabuf);
+        assert!(loaded.allow_shm_fallback);
+
+        // Also ensure multi-output playback save keeps every global setting intact.
+        app.launch_settings.outputs.insert(
+            "DP-1".into(),
+            we_core::config::OutputBinding::wallpaper("100", "/opt/workshop/100"),
+        );
+        super::detail_update::persist_playback_config(&app)
+            .expect("multi-output persist_playback_config");
+        let after_playback =
+            we_core::config::load_launch_settings(&app.config_path).expect("reload after playback");
+        assert_eq!(after_playback.fps_limit, 120);
+        assert_eq!(after_playback.scale_mode, ScaleMode::Fit);
+        assert_eq!(after_playback.workshop_path, "/opt/workshop");
+        assert_eq!(after_playback.outputs.len(), 1);
+
+        let _ = std::fs::remove_dir_all(app.config_path.parent().unwrap());
+    }
 }

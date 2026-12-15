@@ -131,6 +131,8 @@ pub struct GeneralConfig {
     pub transition_duration_ms: u32,
     #[serde(default)]
     pub force_scene_audio_loop: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workshop_path: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -613,6 +615,7 @@ impl Default for GeneralConfig {
             transition: TransitionMode::default(),
             transition_duration_ms: default_transition_duration_ms(),
             force_scene_audio_loop: false,
+            workshop_path: String::new(),
         }
     }
 }
@@ -662,6 +665,7 @@ pub fn build_config(settings: &LaunchSettings, project_json: &Path) -> AppConfig
     cfg.general.transition = settings.transition;
     cfg.general.transition_duration_ms = settings.transition_duration_ms.clamp(50, 5000);
     cfg.general.force_scene_audio_loop = settings.force_scene_audio_loop;
+    cfg.general.workshop_path = settings.workshop_path.clone();
     cfg.renderer.library_path = settings.renderer_library_path.clone();
     cfg.renderer.cache_path = settings.renderer_cache_path.clone();
     cfg.renderer.prefer_dmabuf = settings.prefer_dmabuf;
@@ -747,7 +751,11 @@ pub fn load_launch_settings(path: &Path) -> Result<LaunchSettings> {
             .unwrap_or_else(|| Path::new(""))
             .display()
             .to_string(),
-        workshop_path: derive_workshop_root(&cfg.renderer.source),
+        workshop_path: if !cfg.general.workshop_path.trim().is_empty() {
+            cfg.general.workshop_path
+        } else {
+            derive_workshop_root(&cfg.renderer.source)
+        },
         renderer_library_path: cfg.renderer.library_path,
         renderer_cache_path: cfg.renderer.cache_path,
         prefer_dmabuf: cfg.renderer.prefer_dmabuf,
@@ -976,6 +984,113 @@ pub fn save_playlists_profiles_and_outputs(
     root.insert(
         "outputs".to_string(),
         toml::Value::try_from(outputs).context("failed to serialize output bindings")?,
+    );
+    save_config_document(path, &document)
+}
+
+fn apply_global_launch_settings(
+    root: &mut toml::map::Map<String, toml::Value>,
+    settings: &LaunchSettings,
+) -> Result<()> {
+    let general = root
+        .entry("general".to_string())
+        .or_insert_with(|| toml::Value::Table(Default::default()));
+    let Some(general_table) = general.as_table_mut() else {
+        bail!("[general] in config must be a TOML table");
+    };
+    general_table.insert("interactive".to_string(), toml::Value::Boolean(settings.interactive));
+    general_table.insert(
+        "input_mode".to_string(),
+        toml::Value::try_from(settings.input_mode).context("failed to serialize input_mode")?,
+    );
+    general_table.insert("show_fps".to_string(), toml::Value::Boolean(settings.show_fps));
+    general_table.insert(
+        "scale_mode".to_string(),
+        toml::Value::try_from(settings.scale_mode).context("failed to serialize scale_mode")?,
+    );
+    general_table.insert(
+        "force_scene_audio_loop".to_string(),
+        toml::Value::Boolean(settings.force_scene_audio_loop),
+    );
+    let workshop_path = settings.workshop_path.trim();
+    if workshop_path.is_empty() {
+        general_table.remove("workshop_path");
+    } else {
+        general_table.insert(
+            "workshop_path".to_string(),
+            toml::Value::String(workshop_path.to_string()),
+        );
+    }
+
+    let renderer = root
+        .entry("renderer".to_string())
+        .or_insert_with(|| toml::Value::Table(Default::default()));
+    let Some(renderer_table) = renderer.as_table_mut() else {
+        bail!("[renderer] in config must be a TOML table");
+    };
+    renderer_table.insert(
+        "library_path".to_string(),
+        toml::Value::String(settings.renderer_library_path.clone()),
+    );
+    renderer_table.insert(
+        "cache_path".to_string(),
+        toml::Value::String(settings.renderer_cache_path.clone()),
+    );
+    renderer_table.insert(
+        "prefer_dmabuf".to_string(),
+        toml::Value::Boolean(settings.prefer_dmabuf),
+    );
+    renderer_table.insert(
+        "allow_shm_fallback".to_string(),
+        toml::Value::Boolean(settings.allow_shm_fallback),
+    );
+    renderer_table.insert(
+        "max_fps".to_string(),
+        toml::Value::Integer(i64::from(settings.fps_limit.clamp(1, 360))),
+    );
+    let assets_path = settings.assets_path.trim();
+    let formatted_assets = if assets_path.is_empty() {
+        String::new()
+    } else {
+        Path::new(assets_path).join("assets").display().to_string()
+    };
+    renderer_table.insert("assets_path".to_string(), toml::Value::String(formatted_assets));
+    Ok(())
+}
+
+pub fn save_global_launch_settings(path: &Path, settings: &LaunchSettings) -> Result<()> {
+    let mut document = load_config_document(path)?;
+    let Some(root) = document.as_table_mut() else {
+        bail!("config root in {} must be a TOML table", path.display());
+    };
+    apply_global_launch_settings(root, settings)?;
+    save_config_document(path, &document)
+}
+
+pub fn save_multi_output_playback_config(path: &Path, settings: &LaunchSettings) -> Result<()> {
+    let mut document = load_config_document(path)?;
+    let Some(root) = document.as_table_mut() else {
+        bail!("config root in {} must be a TOML table", path.display());
+    };
+    apply_global_launch_settings(root, settings)?;
+    root.insert(
+        "wallpapers".to_string(),
+        toml::Value::try_from(&settings.wallpapers)
+            .context("failed to serialize wallpaper profiles")?,
+    );
+    root.insert(
+        "playlists".to_string(),
+        toml::Value::try_from(&settings.playlists).context("failed to serialize playlists")?,
+    );
+    root.insert(
+        "profiles".to_string(),
+        toml::Value::try_from(&settings.profiles)
+            .context("failed to serialize output profiles")?,
+    );
+    root.insert(
+        "outputs".to_string(),
+        toml::Value::try_from(&settings.outputs)
+            .context("failed to serialize output bindings")?,
     );
     save_config_document(path, &document)
 }
@@ -1767,6 +1882,69 @@ fullscreen = "pause"
         let value = toml::from_str::<toml::Value>(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["renderer"]["source"].as_str(), Some("/keep"));
         assert_eq!(value["custom"]["number"].as_integer(), Some(12));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn multi_output_playback_and_global_settings_persist_without_clobbering_fallback_source() {
+        let path = unique_temp_path("multi-output-global-settings.toml");
+        fs::write(
+            &path,
+            "[renderer]\nsource = \"/keep/fallback\"\nassets_path = \"/old/assets\"\n\n[custom]\nkeep = 7\n",
+        )
+        .expect("write initial config");
+
+        let mut settings = LaunchSettings {
+            assets_path: "/opt/wallpaper_engine".to_string(),
+            workshop_path: "/mnt/steam/workshop/content/431960".to_string(),
+            renderer_library_path: "/opt/libwe.so".to_string(),
+            renderer_cache_path: "/tmp/we-cache".to_string(),
+            prefer_dmabuf: false,
+            allow_shm_fallback: true,
+            interactive: false,
+            input_mode: InputMode::BackgroundProxy,
+            fps_limit: 144,
+            show_fps: true,
+            scale_mode: ScaleMode::Stretch,
+            force_scene_audio_loop: true,
+            ..LaunchSettings::default()
+        };
+        settings.outputs.insert(
+            "DP-1".to_string(),
+            OutputBinding::wallpaper("42", "/mnt/steam/workshop/content/431960/42"),
+        );
+
+        super::save_multi_output_playback_config(&path, &settings)
+            .expect("save multi-output playback config");
+
+        let raw = fs::read_to_string(&path).expect("read saved config");
+        let doc = toml::from_str::<toml::Value>(&raw).expect("valid TOML");
+        assert_eq!(doc["renderer"]["source"].as_str(), Some("/keep/fallback"));
+        assert_eq!(doc["custom"]["keep"].as_integer(), Some(7));
+
+        let loaded = load_launch_settings(&path).expect("reload launch settings");
+        assert_eq!(loaded.assets_path, "/opt/wallpaper_engine");
+        assert_eq!(loaded.workshop_path, "/mnt/steam/workshop/content/431960");
+        assert_eq!(loaded.renderer_library_path, "/opt/libwe.so");
+        assert_eq!(loaded.renderer_cache_path, "/tmp/we-cache");
+        assert!(!loaded.prefer_dmabuf);
+        assert!(loaded.allow_shm_fallback);
+        assert!(!loaded.interactive);
+        assert_eq!(loaded.input_mode, InputMode::BackgroundProxy);
+        assert_eq!(loaded.fps_limit, 144);
+        assert!(loaded.show_fps);
+        assert_eq!(loaded.scale_mode, ScaleMode::Stretch);
+        assert!(loaded.force_scene_audio_loop);
+        assert_eq!(loaded.outputs, settings.outputs);
+
+        settings.fps_limit = 90;
+        settings.show_fps = false;
+        super::save_global_launch_settings(&path, &settings).expect("save global settings");
+        let reloaded = load_launch_settings(&path).expect("reload after global patch");
+        assert_eq!(reloaded.fps_limit, 90);
+        assert!(!reloaded.show_fps);
+        assert_eq!(reloaded.outputs, settings.outputs);
+
         let _ = fs::remove_file(path);
     }
 }
