@@ -2,7 +2,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -17,7 +16,8 @@ use we_renderer::{FillMode, InputEvent, RenderConfig, RuntimeSettings, Source};
 use windows_sys::Win32::{
     Foundation::POINT,
     UI::WindowsAndMessaging::{
-        DispatchMessageW, GetCursorPos, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        DispatchMessageW, GetCursorPos, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage,
+        MSG, PM_REMOVE, QS_ALLINPUT,
     },
 };
 
@@ -119,9 +119,13 @@ impl WallpaperBackend for WindowsBackend {
 
         let mut manual_paused = false;
         let exit_reason;
+        let mut cached_desired_cfg =
+            ctx.desired_cfg.lock().map(|g| g.clone()).unwrap_or_else(|_| ctx.cfg.clone());
         let mut last_tick = Instant::now();
         let mut last_topology_check = Instant::now();
         let mut last_status_publish = Instant::now();
+        let mut last_session_tick = Instant::now() - Duration::from_secs(1);
+        let mut last_cursor_move = Instant::now() - Duration::from_secs(10);
 
         loop {
             pump_win32_messages();
@@ -204,6 +208,7 @@ impl WallpaperBackend for WindowsBackend {
                     ControlCommand::LiveUpdate => {
                         if let Ok(desired) = ctx.desired_cfg.lock().map(|g| g.clone()) {
                             apply_live_update(&mut outputs, &library_path, &desired, manual_paused);
+                            cached_desired_cfg = desired;
                         }
                     }
                 }
@@ -222,14 +227,12 @@ impl WallpaperBackend for WindowsBackend {
 
             // Check playlist timers
             let now = Instant::now();
-            let desired_snapshot =
-                ctx.desired_cfg.lock().map(|g| g.clone()).unwrap_or_else(|_| ctx.cfg.clone());
             for out in &mut outputs {
                 if let Some(pl) = out.playlist.as_mut() {
                     if let Some(selection) = pl.due_selection(now, |_| true) {
                         let src = selection.source.clone();
                         if let Err(err) =
-                            start_scene_session(out, &library_path, &src, &desired_snapshot)
+                            start_scene_session(out, &library_path, &src, &cached_desired_cfg)
                         {
                             warn!(output = %out.info.name, error = %err, "playlist switch failed");
                         }
@@ -238,7 +241,7 @@ impl WallpaperBackend for WindowsBackend {
             }
 
             // Apply host integration policies (window rules, session lock/idle, battery adaptive FPS/pause/mute)
-            let base_fps = effective_fps(&desired_snapshot);
+            let base_fps = effective_fps(&cached_desired_cfg);
             let mut status_dirty = false;
             for out in &mut outputs {
                 let snap = ctx.host_integrations.snapshot_for_output(&out.info.name);
@@ -295,13 +298,25 @@ impl WallpaperBackend for WindowsBackend {
                 publish_status(&mut ctx, &outputs, manual_paused);
             }
 
-            // Forward mouse cursor if interactive
-            if ctx.cfg.general.interactive && !manual_paused {
-                forward_cursor_position(&mut outputs);
+            // Forward mouse cursor if interactive and any active scene session exists
+            let has_active_scene = !manual_paused
+                && outputs
+                    .iter()
+                    .any(|o| !o.paused && matches!(o.player, Some(WindowsOutputPlayer::Scene(_))));
+            if cached_desired_cfg.general.interactive && has_active_scene {
+                if forward_cursor_position(&mut outputs) {
+                    last_cursor_move = Instant::now();
+                }
             }
 
-            // Tick active renderer sessions
-            if !manual_paused {
+            // Tick active renderer sessions. On Windows, the C++ scene renderer drives its own
+            // render thread via FrameTimer, so session.tick() only needs a low-rate heartbeat for
+            // diagnostics/state synchronization rather than spinning at 60Hz.
+            let any_unpresented = outputs.iter().any(|o| !o.paused && o.presented_frames == 0);
+            let run_session_tick =
+                any_unpresented || last_session_tick.elapsed() >= Duration::from_millis(250);
+            if !manual_paused && run_session_tick {
+                last_session_tick = Instant::now();
                 let mut first_frame_presented = false;
                 for out in &mut outputs {
                     if !out.paused {
@@ -342,12 +357,29 @@ impl WallpaperBackend for WindowsBackend {
                 }
             }
 
-            // Pace loop (~60Hz cap for message pumping; renderer internally paces to target fps)
-            let target_fps = effective_fps(ctx.cfg).clamp(15, 120) as u64;
-            let frame_budget = Duration::from_micros(1_000_000 / target_fps);
+            // Wait adaptively for Win32 messages or the next poll interval. Using
+            // MsgWaitForMultipleObjects wakes immediately on WM_DISPLAYCHANGE / TaskbarCreated
+            // while avoiding 60Hz idle wakeups when paused, playing video/web, or when the mouse
+            // is stationary.
+            let all_paused = manual_paused || outputs.iter().all(|o| o.paused);
+            let target_interval = if all_paused {
+                Duration::from_millis(250)
+            } else if has_active_scene && cached_desired_cfg.general.interactive {
+                if last_cursor_move.elapsed() < Duration::from_secs(1) {
+                    let poll_hz = base_fps.clamp(15, 60) as u64;
+                    Duration::from_micros(1_000_000 / poll_hz)
+                } else {
+                    Duration::from_millis(100)
+                }
+            } else {
+                Duration::from_millis(150)
+            };
             let elapsed = last_tick.elapsed();
-            if elapsed < frame_budget {
-                thread::sleep(frame_budget - elapsed);
+            if elapsed < target_interval {
+                let wait_ms = (target_interval - elapsed).as_millis().clamp(1, 500) as u32;
+                unsafe {
+                    MsgWaitForMultipleObjects(0, std::ptr::null(), 0, wait_ms, QS_ALLINPUT);
+                }
             }
             last_tick = Instant::now();
         }
@@ -404,11 +436,12 @@ fn pump_win32_messages() {
     }
 }
 
-fn forward_cursor_position(outputs: &mut [WindowsOutputSession]) {
+fn forward_cursor_position(outputs: &mut [WindowsOutputSession]) -> bool {
     let mut pt = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut pt) } == 0 {
-        return;
+        return false;
     }
+    let mut moved = false;
     for out in outputs {
         if out.paused {
             continue;
@@ -428,6 +461,7 @@ fn forward_cursor_position(outputs: &mut [WindowsOutputSession]) {
         {
             out.last_mouse_x = norm_x;
             out.last_mouse_y = norm_y;
+            moved = true;
             if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
                 let _ = session
                     .session
@@ -435,6 +469,7 @@ fn forward_cursor_position(outputs: &mut [WindowsOutputSession]) {
             }
         }
     }
+    moved
 }
 
 fn fill_mode_from_config(mode: WallpaperFillMode) -> FillMode {

@@ -649,12 +649,14 @@ impl GnomeToplevelMonitor {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) struct WindowsToplevelMonitor;
+pub(crate) struct WindowsToplevelMonitor {
+    pid_cache: std::collections::HashMap<u32, String>,
+}
 
 #[cfg(target_os = "windows")]
 impl WindowsToplevelMonitor {
     pub(crate) fn connect() -> Result<Self> {
-        Ok(Self)
+        Ok(Self { pid_cache: std::collections::HashMap::new() })
     }
 
     pub(crate) fn poll(
@@ -689,10 +691,12 @@ impl WindowsToplevelMonitor {
             .map(|o| o.name)
             .collect();
 
-        struct EnumCtx {
+        struct EnumCtx<'a> {
             foreground: HWND,
             outputs: BTreeSet<String>,
             activities: Vec<ToplevelActivity>,
+            pid_cache: &'a mut std::collections::HashMap<u32, String>,
+            seen_pids: std::collections::HashSet<u32>,
         }
 
         unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
@@ -779,7 +783,19 @@ impl WindowsToplevelMonitor {
 
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
-            let app_id = query_process_stem(pid).unwrap_or(class_name);
+            let app_id = if pid != 0 {
+                ctx.seen_pids.insert(pid);
+                if let Some(cached) = ctx.pid_cache.get(&pid) {
+                    cached.clone()
+                } else if let Some(stem) = query_process_stem(pid) {
+                    ctx.pid_cache.insert(pid, stem.clone());
+                    stem
+                } else {
+                    class_name
+                }
+            } else {
+                class_name
+            };
 
             ctx.activities.push(ToplevelActivity {
                 outputs: vec![output_name],
@@ -818,11 +834,15 @@ impl WindowsToplevelMonitor {
             foreground: unsafe { GetForegroundWindow() },
             outputs: std::mem::take(&mut outputs),
             activities: Vec::new(),
+            pid_cache: &mut self.pid_cache,
+            seen_pids: std::collections::HashSet::new(),
         };
         unsafe {
-            EnumWindows(Some(enum_proc), (&mut ctx as *mut EnumCtx) as LPARAM);
+            EnumWindows(Some(enum_proc), (&mut ctx as *mut EnumCtx<'_>) as LPARAM);
         }
-        Ok((ctx.outputs.into_iter().collect(), ctx.activities))
+        let EnumCtx { outputs, activities, seen_pids, .. } = ctx;
+        self.pid_cache.retain(|pid, _| seen_pids.contains(pid));
+        Ok((outputs.into_iter().collect(), activities))
     }
 }
 
