@@ -4,7 +4,11 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     os::fd::AsRawFd,
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    time::Duration,
 };
 use std::{
     path::{Path, PathBuf},
@@ -19,6 +23,11 @@ use std::os::{linux::net::SocketAddrExt, unix::net::SocketAddr};
 use anyhow::Context;
 use anyhow::{anyhow, Result};
 use we_core::config::OutputBinding;
+
+const IPC_MAX_REQUEST_BYTES: usize = 64 * 1024;
+const IPC_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(unix)]
+const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlCommand {
@@ -300,19 +309,35 @@ impl ControlServer {
                 let Ok(mut stream) = stream else {
                     continue;
                 };
-                let mut buf = String::new();
-                if stream.read_to_string(&mut buf).is_err() {
+                if let Err(err) = verify_peer_credentials(&stream) {
+                    tracing::warn!(%err, "rejecting unauthorized IPC client");
                     continue;
                 }
-                let response = dispatch_control_request(
-                    &buf,
-                    &tx,
-                    &*status_provider,
-                    &*command_handler,
-                    &*switch_config_handler,
-                    &*playlist_handler,
-                    &*profile_handler,
-                );
+                let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
+                let response = match read_bounded_to_string(&mut stream, IPC_MAX_REQUEST_BYTES) {
+                    Ok(buf) => dispatch_control_request(
+                        &buf,
+                        &tx,
+                        &*status_provider,
+                        &*command_handler,
+                        &*switch_config_handler,
+                        &*playlist_handler,
+                        &*profile_handler,
+                    ),
+                    Err(BoundedReadError::TooLarge) => {
+                        tracing::warn!(
+                            max_bytes = IPC_MAX_REQUEST_BYTES,
+                            "rejecting oversized IPC request"
+                        );
+                        "ERR request too large\n".to_string()
+                    }
+                    Err(BoundedReadError::Io(err)) => {
+                        tracing::debug!(%err, "failed to read IPC request");
+                        continue;
+                    }
+                    Err(BoundedReadError::InvalidUtf8) => "ERR invalid utf-8 request\n".to_string(),
+                };
                 let _ = stream.write_all(response.as_bytes());
             }
         });
@@ -407,12 +432,14 @@ fn send_request(request: &str) -> Result<String> {
     for endpoint in control_endpoints() {
         match connect_stream(&endpoint) {
             Ok(mut stream) => {
+                let _ = stream.set_read_timeout(Some(IPC_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IPC_IO_TIMEOUT));
                 stream
                     .write_all(request.as_bytes())
                     .with_context(|| format!("failed to send IPC request '{request}'"))?;
                 let _ = stream.shutdown(Shutdown::Write);
-                let mut response = String::new();
-                stream.read_to_string(&mut response).context("failed to read IPC response")?;
+                let response = read_bounded_to_string(&mut stream, IPC_MAX_RESPONSE_BYTES)
+                    .map_err(|err| anyhow!("failed to read IPC response: {err}"))?;
                 return Ok(response);
             }
             Err(err) => {
@@ -499,6 +526,12 @@ fn send_request(request: &str) -> Result<String> {
                 std::ptr::null_mut(),
             )
         };
+        if response.len().saturating_add(read as usize) > IPC_MAX_RESPONSE_BYTES {
+            unsafe { CloseHandle(handle) };
+            return Err(anyhow!(
+                "IPC response exceeded maximum size of {IPC_MAX_RESPONSE_BYTES} bytes"
+            ));
+        }
         response.extend_from_slice(&chunk[..read as usize]);
         if ok != 0 {
             break;
@@ -568,6 +601,108 @@ fn acquire_windows_instance_lock() -> Result<WindowsInstanceLock> {
 }
 
 #[cfg(windows)]
+struct OwnerOnlySecurityDescriptor {
+    _token_user_buf: Vec<u8>,
+    _acl_buf: Vec<u32>,
+    sd: Box<windows_sys::Win32::Security::SECURITY_DESCRIPTOR>,
+}
+
+#[cfg(windows)]
+impl OwnerOnlySecurityDescriptor {
+    fn for_current_user() -> Result<Self> {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, GetLastError, GENERIC_ALL, HANDLE},
+            Security::{
+                AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
+                InitializeSecurityDescriptor, SetSecurityDescriptorDacl, TokenUser,
+                ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, SECURITY_DESCRIPTOR, TOKEN_QUERY,
+                TOKEN_USER,
+            },
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        };
+
+        const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+
+        let mut token: HANDLE = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(anyhow!("OpenProcessToken failed (win32 error {err})"));
+        }
+
+        let mut needed: u32 = 0;
+        unsafe {
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            let err = unsafe { GetLastError() };
+            unsafe { CloseHandle(token) };
+            return Err(anyhow!("GetTokenInformation size query failed (win32 error {err})"));
+        }
+
+        let mut token_user_buf = vec![0u8; needed as usize];
+        let got_info = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                token_user_buf.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            )
+        };
+        unsafe { CloseHandle(token) };
+        if got_info == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(anyhow!("GetTokenInformation failed (win32 error {err})"));
+        }
+
+        let token_user = unsafe { &*(token_user_buf.as_ptr().cast::<TOKEN_USER>()) };
+        let user_sid = token_user.User.Sid;
+        let sid_len = unsafe { GetLengthSid(user_sid) } as usize;
+        let acl_size = std::mem::size_of::<ACL>()
+            + std::mem::size_of::<ACCESS_ALLOWED_ACE>()
+            + sid_len
+            - std::mem::size_of::<u32>();
+        let acl_words = acl_size.div_ceil(std::mem::size_of::<u32>());
+        let mut acl_buf = vec![0u32; acl_words];
+        let acl_ptr = acl_buf.as_mut_ptr().cast::<ACL>();
+        let acl_byte_len = (acl_words * std::mem::size_of::<u32>()) as u32;
+
+        if unsafe { InitializeAcl(acl_ptr, acl_byte_len, ACL_REVISION) } == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(anyhow!("InitializeAcl failed (win32 error {err})"));
+        }
+        if unsafe { AddAccessAllowedAce(acl_ptr, ACL_REVISION, GENERIC_ALL, user_sid) } == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(anyhow!("AddAccessAllowedAce failed (win32 error {err})"));
+        }
+
+        let mut sd = Box::new(unsafe { std::mem::zeroed::<SECURITY_DESCRIPTOR>() });
+        let sd_ptr = (&mut *sd as *mut SECURITY_DESCRIPTOR).cast();
+        if unsafe { InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION) } == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(anyhow!("InitializeSecurityDescriptor failed (win32 error {err})"));
+        }
+        if unsafe { SetSecurityDescriptorDacl(sd_ptr, 1, acl_ptr, 0) } == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(anyhow!("SetSecurityDescriptorDacl failed (win32 error {err})"));
+        }
+
+        Ok(Self { _token_user_buf: token_user_buf, _acl_buf: acl_buf, sd })
+    }
+
+    fn security_attributes(&mut self) -> windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+        windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>()
+                as u32,
+            lpSecurityDescriptor: (&mut *self.sd
+                as *mut windows_sys::Win32::Security::SECURITY_DESCRIPTOR)
+                .cast(),
+            bInheritHandle: 0,
+        }
+    }
+}
+
+#[cfg(windows)]
 fn run_windows_pipe_server<F, H, S, P, R>(
     pipe_name: Vec<u16>,
     tx: Sender<ControlCommand>,
@@ -587,24 +722,39 @@ fn run_windows_pipe_server<F, H, S, P, R>(
         Foundation::{
             CloseHandle, GetLastError, ERROR_MORE_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
         },
-        Storage::FileSystem::{FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX},
+        Storage::FileSystem::{
+            FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_ACCESS_DUPLEX,
+        },
         System::Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
-            PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
         },
     };
+
+    let mut owner_sd = match OwnerOnlySecurityDescriptor::for_current_user() {
+        Ok(sd) => sd,
+        Err(err) => {
+            tracing::error!(%err, "failed to construct owner-only DACL for Windows IPC pipe");
+            return;
+        }
+    };
+    let sa = owner_sd.security_attributes();
 
     let pipe = loop {
         let handle = unsafe {
             CreateNamedPipeW(
                 pipe_name.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_MESSAGE
+                    | PIPE_READMODE_MESSAGE
+                    | PIPE_WAIT
+                    | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65536,
                 65536,
                 0,
-                std::ptr::null(),
+                &sa,
             )
         };
         if handle != INVALID_HANDLE_VALUE {
@@ -620,6 +770,7 @@ fn run_windows_pipe_server<F, H, S, P, R>(
             let mut req_bytes = Vec::new();
             let mut chunk = [0u8; 4096];
             let mut read_ok = true;
+            let mut oversized = false;
             loop {
                 let mut read: u32 = 0;
                 let ok = unsafe {
@@ -631,6 +782,10 @@ fn run_windows_pipe_server<F, H, S, P, R>(
                         std::ptr::null_mut(),
                     )
                 };
+                if req_bytes.len().saturating_add(read as usize) > IPC_MAX_REQUEST_BYTES {
+                    oversized = true;
+                    break;
+                }
                 req_bytes.extend_from_slice(&chunk[..read as usize]);
                 if ok != 0 {
                     break;
@@ -641,7 +796,24 @@ fn run_windows_pipe_server<F, H, S, P, R>(
                 read_ok = false;
                 break;
             }
-            if read_ok {
+            if oversized {
+                tracing::warn!(
+                    max_bytes = IPC_MAX_REQUEST_BYTES,
+                    "rejecting oversized Windows IPC request"
+                );
+                let response = "ERR request too large\n";
+                let mut written: u32 = 0;
+                unsafe {
+                    WriteFile(
+                        pipe,
+                        response.as_ptr(),
+                        response.len() as u32,
+                        &mut written,
+                        std::ptr::null_mut(),
+                    );
+                    FlushFileBuffers(pipe);
+                }
+            } else if read_ok {
                 let req_str = String::from_utf8_lossy(&req_bytes);
                 let response = dispatch_control_request(
                     &req_str,
@@ -706,24 +878,124 @@ fn default_endpoint() -> Result<Endpoint> {
 }
 
 #[cfg(unix)]
-fn control_endpoints() -> Vec<Endpoint> {
-    #[cfg(target_os = "linux")]
-    {
-        vec![
-            Endpoint::Abstract(abstract_socket_name()),
-            Endpoint::Path(
-                default_socket_path()
-                    .unwrap_or_else(|_| PathBuf::from("/tmp/we-layerd-control.sock")),
-            ),
-        ]
-    }
+#[derive(Debug)]
+enum BoundedReadError {
+    Io(io::Error),
+    TooLarge,
+    InvalidUtf8,
+}
 
-    #[cfg(not(target_os = "linux"))]
-    {
-        vec![Endpoint::Path(
-            default_socket_path().unwrap_or_else(|_| PathBuf::from("/tmp/we-layerd-control.sock")),
-        )]
+#[cfg(unix)]
+impl std::fmt::Display for BoundedReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "{err}"),
+            Self::TooLarge => write!(f, "payload exceeded maximum size"),
+            Self::InvalidUtf8 => write!(f, "payload is not valid UTF-8"),
+        }
     }
+}
+
+#[cfg(unix)]
+fn read_bounded_to_string(
+    reader: &mut impl Read,
+    max_bytes: usize,
+) -> std::result::Result<String, BoundedReadError> {
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    reader.take(limit).read_to_end(&mut buf).map_err(BoundedReadError::Io)?;
+    if buf.len() > max_bytes {
+        return Err(BoundedReadError::TooLarge);
+    }
+    String::from_utf8(buf).map_err(|_| BoundedReadError::InvalidUtf8)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_peer_credentials(stream: &UnixStream) -> Result<()> {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error())
+            .context("failed to query SO_PEERCRED on IPC client");
+    }
+    if len as usize != std::mem::size_of::<libc::ucred>() {
+        return Err(anyhow!("unexpected SO_PEERCRED payload size"));
+    }
+    let expected_uid = unsafe { libc::geteuid() };
+    if cred.uid != expected_uid {
+        return Err(anyhow!(
+            "rejected IPC connection from unauthorized uid {} (expected {})",
+            cred.uid,
+            expected_uid
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+fn verify_peer_credentials(stream: &UnixStream) -> Result<()> {
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error()).context("failed to query getpeereid on IPC client");
+    }
+    let expected_uid = unsafe { libc::geteuid() };
+    if euid != expected_uid {
+        return Err(anyhow!(
+            "rejected IPC connection from unauthorized uid {} (expected {})",
+            euid,
+            expected_uid
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))
+))]
+fn verify_peer_credentials(_stream: &UnixStream) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_private_dir_all(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("failed to set 0700 permissions on {}", dir.display()))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn control_endpoints() -> Vec<Endpoint> {
+    let mut endpoints = Vec::new();
+    #[cfg(target_os = "linux")]
+    endpoints.push(Endpoint::Abstract(abstract_socket_name()));
+    if let Ok(path) = default_socket_path() {
+        endpoints.push(Endpoint::Path(path));
+    }
+    endpoints
 }
 
 #[cfg(unix)]
@@ -743,8 +1015,7 @@ fn bind_listener(endpoint: &Endpoint) -> Result<UnixListener> {
 #[cfg(unix)]
 fn bind_file_listener(socket_path: &Path) -> Result<UnixListener> {
     if let Some(parent) = socket_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
+        create_private_dir_all(parent)?;
     }
 
     if socket_path.exists() {
@@ -754,8 +1025,11 @@ fn bind_file_listener(socket_path: &Path) -> Result<UnixListener> {
         let _ = fs::remove_file(socket_path);
     }
 
-    UnixListener::bind(socket_path)
-        .with_context(|| format!("failed to bind IPC socket {}", socket_path.display()))
+    let listener = UnixListener::bind(socket_path)
+        .with_context(|| format!("failed to bind IPC socket {}", socket_path.display()))?;
+    fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("failed to set 0600 permissions on {}", socket_path.display()))?;
+    Ok(listener)
 }
 
 #[cfg(unix)]
@@ -797,8 +1071,7 @@ fn ipc_runtime_dir() -> Result<PathBuf> {
 fn acquire_instance_lock() -> Result<fs::File> {
     let lock_path = instance_lock_path()?;
     if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
+        create_private_dir_all(parent)?;
     }
 
     let file = fs::OpenOptions::new()
@@ -806,6 +1079,7 @@ fn acquire_instance_lock() -> Result<fs::File> {
         .truncate(false)
         .read(true)
         .write(true)
+        .mode(0o600)
         .open(&lock_path)
         .with_context(|| format!("failed to open lock file {}", lock_path.display()))?;
 
@@ -917,5 +1191,56 @@ mod tests {
         );
         // A stray word keeps the request invalid rather than aliasing pause.
         assert_eq!(ControlRequest::parse("mute all"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_to_string_enforces_size_and_utf8_limits() {
+        use super::{read_bounded_to_string, BoundedReadError};
+        use std::io::Cursor;
+
+        let mut ok = Cursor::new(b"status".to_vec());
+        assert_eq!(read_bounded_to_string(&mut ok, 6).unwrap(), "status");
+
+        let mut too_large = Cursor::new(b"1234567".to_vec());
+        assert!(matches!(
+            read_bounded_to_string(&mut too_large, 6),
+            Err(BoundedReadError::TooLarge)
+        ));
+
+        let mut bad_utf8 = Cursor::new(vec![0xff, 0xfe]);
+        assert!(matches!(
+            read_bounded_to_string(&mut bad_utf8, 6),
+            Err(BoundedReadError::InvalidUtf8)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_file_listener_sets_private_permissions_and_verifies_same_uid_peer() {
+        use super::{bind_file_listener, verify_peer_credentials};
+        use std::{
+            fs,
+            os::unix::{fs::PermissionsExt, net::UnixStream},
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir()
+            .join(format!("we-layerd-ipc-test-{}-{stamp}", std::process::id()));
+        let sock_path = dir.join("control.sock");
+
+        let listener = bind_file_listener(&sock_path).expect("bind file listener");
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let sock_mode = fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(sock_mode, 0o600);
+
+        let _client = UnixStream::connect(&sock_path).expect("connect to socket");
+        let (server_stream, _) = listener.accept().expect("accept client");
+        verify_peer_credentials(&server_stream).expect("same uid should be accepted");
+
+        drop(listener);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
