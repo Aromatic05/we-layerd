@@ -31,6 +31,7 @@ use crate::{
             },
             outputs::{enumerate_outputs, WindowsOutputInfo},
             video::WindowsVideoPlayer,
+            web::WindowsWebPlayer,
         },
     },
     config::Config,
@@ -267,10 +268,16 @@ impl WallpaperBackend for WindowsBackend {
 
                 if snap.audio_generation != out.audio_generation {
                     out.audio_generation = snap.audio_generation;
-                    if let Some(WindowsOutputPlayer::Scene(session)) = out.player.as_mut() {
-                        if session.supports_audio_samples() {
-                            let _ = session.push_audio_samples(&snap.audio);
+                    match out.player.as_mut() {
+                        Some(WindowsOutputPlayer::Scene(session)) => {
+                            if session.supports_audio_samples() {
+                                let _ = session.push_audio_samples(&snap.audio);
+                            }
                         }
+                        Some(WindowsOutputPlayer::Web(web)) => {
+                            web.push_audio_samples(&snap.audio);
+                        }
+                        _ => {}
                     }
                 }
 
@@ -317,6 +324,12 @@ impl WallpaperBackend for WindowsBackend {
                                     out.presented_frames = out.presented_frames.saturating_add(1);
                                 }
                             }
+                            Some(WindowsOutputPlayer::Web(_)) => {
+                                if out.presented_frames == 0 {
+                                    first_frame_presented = true;
+                                }
+                                out.presented_frames = out.presented_frames.saturating_add(1);
+                            }
                             None => {}
                         }
                     }
@@ -349,12 +362,14 @@ impl WallpaperBackend for WindowsBackend {
 enum WindowsOutputPlayer {
     Scene(RendererSession),
     Video(WindowsVideoPlayer),
+    Web(WindowsWebPlayer),
 }
 
 fn stop_player(player: WindowsOutputPlayer) {
     match player {
         WindowsOutputPlayer::Scene(session) => session.stop(),
         WindowsOutputPlayer::Video(video) => drop(video),
+        WindowsOutputPlayer::Web(web) => drop(web),
     }
 }
 
@@ -497,6 +512,32 @@ fn start_scene_session(
         return Ok(());
     }
 
+    if let Some((html_path, dir_path, project_json)) = resolve_web_source_path(&source_path) {
+        let initial_props = build_web_initial_properties_json(
+            project_json.as_deref(),
+            cfg.renderer.options_json.as_deref(),
+        );
+        let web = WindowsWebPlayer::new(
+            out.host.hwnd_ptr() as isize,
+            out.info.width,
+            out.info.height,
+            &html_path,
+            &dir_path,
+            initial_props.as_deref(),
+            out.configured_muted,
+            cfg.renderer.volume,
+        )?;
+        out.source = raw_source.to_string();
+        out.wallpaper_type = WallpaperType::Web;
+        out.applied_muted = out.configured_muted;
+        out.paused = false;
+        out.media_generation = 0;
+        out.audio_generation = 0;
+        out.presented_frames = 0;
+        out.player = Some(WindowsOutputPlayer::Web(web));
+        return Ok(());
+    }
+
     let assets_path = if cfg.renderer.assets_path.trim().is_empty() {
         we_core::steam::discover_wallpaper_engine_path()
             .map(|p| p.join("assets"))
@@ -580,6 +621,76 @@ fn resolve_video_source_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_web_extension(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("html" | "htm")
+    )
+}
+
+fn resolve_web_source_path(path: &Path) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+    if path.is_dir() {
+        if let Ok(Some(entry)) = scan_workshop_wallpaper_dir(path) {
+            if entry.ty == WallpaperType::Web {
+                if let Some(html_path) = entry.source_file.filter(|p| p.is_file()) {
+                    let pj = path.join("project.json");
+                    return Some((html_path, path.to_path_buf(), pj.is_file().then_some(pj)));
+                }
+            }
+        }
+        return None;
+    }
+    if path.is_file() && is_web_extension(path) {
+        let dir_path = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        return Some((path.to_path_buf(), dir_path, None));
+    }
+    None
+}
+
+fn build_web_initial_properties_json(
+    project_json: Option<&Path>,
+    options_json: Option<&str>,
+) -> Option<String> {
+    let mut merged = serde_json::Map::new();
+    if let Some(pj_path) = project_json {
+        if let Ok(raw) = fs::read_to_string(pj_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(props) = val
+                    .get("general")
+                    .and_then(|g| g.get("properties"))
+                    .and_then(|p| p.as_object())
+                {
+                    for (k, v) in props {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(raw_opt) = options_json.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_opt) {
+            if let Some(obj) = val.as_object() {
+                for (k, v) in obj {
+                    let entry = if v.is_object() && v.get("value").is_some() {
+                        v.clone()
+                    } else {
+                        serde_json::json!({ "value": v })
+                    };
+                    merged.insert(k.clone(), entry);
+                }
+            }
+        }
+    }
+    if merged.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&serde_json::Value::Object(merged)).ok()
+    }
+}
+
 fn path_to_uri(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
@@ -598,6 +709,7 @@ fn set_output_paused(out: &mut WindowsOutputSession, paused: bool) {
             }
         }
         Some(WindowsOutputPlayer::Video(video)) => video.set_paused(paused),
+        Some(WindowsOutputPlayer::Web(web)) => web.set_paused(paused),
         None => {}
     }
 }
@@ -612,6 +724,7 @@ fn apply_output_mute(out: &mut WindowsOutputSession, muted: bool) {
             let _ = session.set_muted(muted);
         }
         Some(WindowsOutputPlayer::Video(video)) => video.set_muted(muted),
+        Some(WindowsOutputPlayer::Web(web)) => web.set_audio(muted, 1.0),
         None => {}
     }
 }
@@ -653,6 +766,14 @@ fn apply_live_update(
                 video.set_volume(cfg.renderer.volume);
                 video.set_muted(cfg.renderer.muted);
                 video.set_speed(cfg.renderer.speed);
+            }
+            Some(WindowsOutputPlayer::Web(web)) => {
+                web.set_audio(cfg.renderer.muted, cfg.renderer.volume);
+                if let Some(props) =
+                    build_web_initial_properties_json(None, cfg.renderer.options_json.as_deref())
+                {
+                    web.apply_user_properties(&props);
+                }
             }
             None => {}
         }
@@ -740,6 +861,7 @@ fn publish_status(
         };
         runtime.audio_integration_supported = match out.player.as_ref() {
             Some(WindowsOutputPlayer::Scene(session)) => session.supports_audio_samples(),
+            Some(WindowsOutputPlayer::Web(_)) => true,
             _ => false,
         };
         (ctx.status_sink)(RuntimeStatusSnapshot {

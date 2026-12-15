@@ -18,7 +18,9 @@ use windows::{
             MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_PLAYING,
             MF_MEDIA_ENGINE_PLAYBACK_HWND, MF_VERSION,
         },
-        System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        },
     },
 };
 
@@ -26,7 +28,7 @@ static MF_INIT: Once = Once::new();
 
 fn ensure_mf_started() {
     MF_INIT.call_once(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Err(err) = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
             warn!(error = %err, "MFStartup failed");
         }

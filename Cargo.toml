@@ -43,6 +43,7 @@ zbus = "5.16"
 cc = "1.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.33"
 windows = { version = "0.58", features = [
     "Foundation",
     "Foundation_Collections",
@@ -50,6 +51,7 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
     "implement",
 ] }
 windows-core = "0.58"
