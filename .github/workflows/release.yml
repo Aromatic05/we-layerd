@@ -969,7 +969,9 @@ jobs:
           test -n "$(find release-assets -maxdepth 1 -type f -name '*.dmg' -print -quit)"
           test -n "$(find release-assets -maxdepth 1 -type f -name '*-windows-x64.zip' -print -quit)"
           test -n "$(find release-assets -maxdepth 1 -type f -name '*-windows-arm64.zip' -print -quit)"
-          sha256sum release-assets/* > release-assets/SHA256SUMS
+          rm -f release-assets/SHA256SUMS
+          (cd release-assets && sha256sum -- * > ../SHA256SUMS)
+          mv SHA256SUMS release-assets/SHA256SUMS
 
       - name: Create or update GitHub Release
         shell: bash

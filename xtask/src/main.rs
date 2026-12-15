@@ -56,19 +56,20 @@ fn install(args: PrefixArgs) {
         "build release binaries for installation",
     );
 
-    let stage_root = workspace_root.join("target/we-renderer-upstream/install");
+    let target_dir = cargo_target_dir(&workspace_root);
+    let stage_root = target_dir.join("we-renderer-upstream/install");
     let install_root = resolve_install_root(&effective_prefix);
 
     install_artifact(
-        &workspace_root.join("target/release/we-layerd"),
+        &target_dir.join("release/we-layerd"),
         &install_root.join("bin/we-layerd"),
     );
     install_artifact(
-        &workspace_root.join("target/release/we-gui"),
+        &target_dir.join("release/we-gui"),
         &install_root.join("bin/we-gui"),
     );
     install_artifact(
-        &workspace_root.join("target/release/we-workshop-helper"),
+        &target_dir.join("release/we-workshop-helper"),
         &install_root.join("bin/we-workshop-helper"),
     );
     install_artifact(
@@ -191,8 +192,18 @@ fn configure_release_build<'a>(
     command
 }
 
+fn cargo_target_dir(workspace_root: &Path) -> PathBuf {
+    match env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => {
+            let path = PathBuf::from(dir);
+            if path.is_absolute() { path } else { workspace_root.join(path) }
+        }
+        _ => workspace_root.join("target"),
+    }
+}
+
 fn read_configured_prefix(workspace_root: &Path) -> Result<PathBuf, String> {
-    let path = workspace_root.join("target/we-renderer-upstream/install-prefix.txt");
+    let path = cargo_target_dir(workspace_root).join("we-renderer-upstream/install-prefix.txt");
     let raw = fs::read_to_string(&path)
         .map_err(|err| format!("failed to read {}: {}", path.display(), err))?;
     Ok(PathBuf::from(raw.trim()))

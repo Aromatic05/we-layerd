@@ -58,6 +58,7 @@ fn main() {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
     println!("cargo:rerun-if-changed=.gitmodules");
+    println!("cargo:rerun-if-env-changed=CARGO_TARGET_DIR");
     println!("cargo:rerun-if-env-changed=CEF_ROOT");
     println!("cargo:rerun-if-env-changed=CMAKE_BUILD_PARALLEL_LEVEL");
     println!("cargo:rerun-if-env-changed=WE_LAYERD_INSTALL_PREFIX");
@@ -65,6 +66,7 @@ fn main() {
 
     let workspace_root =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"));
+    let target_dir = cargo_target_dir(&workspace_root);
     let install_prefix = configured_install_prefix();
     if let Some(install_root) = env::var_os("WE_LAYERD_PREBUILT_RENDERER_ROOT").map(PathBuf::from) {
         validate_renderer_install(&install_root);
@@ -72,7 +74,7 @@ fn main() {
             println!("cargo:rustc-env=WE_LAYERD_RENDERER_INSTALL_ROOT={}", install_root.display());
         }
         println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
-        persist_install_prefix(&workspace_root, &install_prefix)
+        persist_install_prefix(&target_dir, &install_prefix)
             .expect("failed to persist configured install prefix");
         return;
     }
@@ -83,8 +85,8 @@ fn main() {
     }
     emit_upstream_rerun_hints(&upstream_root);
 
-    let build_root = workspace_root.join("target/we-renderer-upstream/build");
-    let install_root = workspace_root.join("target/we-renderer-upstream/install");
+    let build_root = target_dir.join("we-renderer-upstream/build");
+    let install_root = target_dir.join("we-renderer-upstream/install");
     ensure_recursive_submodules(&upstream_root);
     reset_cmake_cache_if_source_changed(&build_root, &upstream_root)
         .expect("failed to reset stale cmake cache");
@@ -148,7 +150,7 @@ fn main() {
         println!("cargo:rustc-env=WE_LAYERD_RENDERER_INSTALL_ROOT={}", install_root.display());
     }
     println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
-    persist_install_prefix(&workspace_root, &install_prefix)
+    persist_install_prefix(&target_dir, &install_prefix)
         .expect("failed to persist configured install prefix");
     }
 }
@@ -236,18 +238,32 @@ fn ensure_cmake_cache_value(cache_path: &Path, key: &str, expected: &str) -> std
 fn configured_install_prefix() -> PathBuf {
     let default_prefix = expand_tilde(PathBuf::from("~/.local"));
     let expanded = match env::var_os("WE_LAYERD_INSTALL_PREFIX") {
-        Some(value) => expand_tilde(PathBuf::from(value)),
-        None => default_prefix.clone(),
+        Some(value) if !value.is_empty() => expand_tilde(PathBuf::from(value)),
+        _ => default_prefix,
     };
-    if expanded == default_prefix || expanded == Path::new("/usr") {
-        return expanded;
+    if !expanded.is_absolute() {
+        panic!(
+            "unsupported install prefix {}; expected an absolute path (for example ~/.local or /usr)",
+            expanded.display()
+        );
     }
-    panic!("unsupported install prefix {}; expected ~/.local or /usr", expanded.display());
+    expanded
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn persist_install_prefix(workspace_root: &Path, install_prefix: &Path) -> std::io::Result<()> {
-    let path = workspace_root.join("target/we-renderer-upstream/install-prefix.txt");
+fn cargo_target_dir(workspace_root: &Path) -> PathBuf {
+    match env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => {
+            let path = PathBuf::from(dir);
+            if path.is_absolute() { path } else { workspace_root.join(path) }
+        }
+        _ => workspace_root.join("target"),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn persist_install_prefix(target_dir: &Path, install_prefix: &Path) -> std::io::Result<()> {
+    let path = target_dir.join("we-renderer-upstream/install-prefix.txt");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
