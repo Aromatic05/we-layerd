@@ -23,7 +23,7 @@ use crate::{
             rename_playlist, set_default_duration_ms, set_entry_duration_ms, set_mode,
         },
         runtime_status::{NoticeLevel, RuntimeStatus},
-        ui_state::{AnimatedPreview, MainView, Sidebar},
+        ui_state::{AnimatedPreview, MainView, PendingConfirm, Sidebar},
         workshop::{WorkshopDialog, WorkshopMessage},
     },
     platform::tray,
@@ -1078,8 +1078,43 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             app.notice = None;
             Task::none()
         }
+        Message::SettingsTabSelected(tab) => {
+            app.settings_tab = tab;
+            Task::none()
+        }
+        Message::ConfirmRequested(action) => {
+            app.pending_confirm = Some(action);
+            Task::none()
+        }
+        Message::ConfirmCancelled => {
+            app.pending_confirm = None;
+            Task::none()
+        }
+        Message::ConfirmAccepted => {
+            let Some(action) = app.pending_confirm.take() else {
+                return Task::none();
+            };
+            match action {
+                PendingConfirm::ResetProperties => {
+                    super::detail_update::update(app, wallpaper_detail::DetailMessage::ResetProperties)
+                }
+                PendingConfirm::DeletePlaylist(name) => {
+                    app.playlist_selected = Some(name);
+                    update(app, Message::PlaylistDelete)
+                }
+                PendingConfirm::DeleteProfile(name) => {
+                    app.profile_selected = Some(name);
+                    update(app, Message::ProfileDelete)
+                }
+                PendingConfirm::DeleteSceneRule => {
+                    super::scene_update::update(app, Message::SceneDelete)
+                }
+            }
+        }
         Message::EscapePressed => {
-            if app.workshop.auth_modal_open {
+            if app.pending_confirm.is_some() {
+                app.pending_confirm = None;
+            } else if app.workshop.auth_modal_open {
                 return super::workshop_update::update(app, WorkshopMessage::CloseAuthModal);
             } else if app.workshop.dialog.is_some() {
                 return super::workshop_update::update(app, WorkshopMessage::DismissDialog);

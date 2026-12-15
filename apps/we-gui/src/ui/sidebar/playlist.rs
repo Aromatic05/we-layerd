@@ -199,7 +199,11 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         .on_press(Message::PlaylistRename)
                         .style(super::detail::outlined_button_style),
                     button(text(language.text(Text::DeletePlaylist)))
-                        .on_press(Message::PlaylistDelete)
+                        .on_press(Message::ConfirmRequested(
+                            crate::domain::ui_state::PendingConfirm::DeletePlaylist(
+                                name.to_string(),
+                            ),
+                        ))
                         .style(button::danger),
                 ]
                 .spacing(6),

@@ -20,7 +20,7 @@ use crate::{
         runtime_status::{NoticeLevel, RuntimeStatus, UiNotice},
         scene_editor::SceneEditor,
         settings::{ScaleModeOption, UiSettings},
-        ui_state::{AnimatedPreview, GifFrame, MainView, Pane, Sidebar},
+        ui_state::{AnimatedPreview, GifFrame, MainView, Pane, PendingConfirm, SettingsTab, Sidebar},
         workshop::{WorkshopMessage, WorkshopState},
     },
     platform::tray,
@@ -42,6 +42,7 @@ pub(crate) struct App {
     pub launch_settings: LaunchSettings,
     pub ui_settings: UiSettings,
     pub show_settings: bool,
+    pub settings_tab: SettingsTab,
     pub sidebar: Option<Sidebar>,
     pub detail_tab: crate::ui::sidebar::detail::DetailTab,
     pub property_filter: crate::domain::property_search::PropertyFilter,
@@ -69,6 +70,8 @@ pub(crate) struct App {
     pub output_geometry: std::collections::BTreeMap<String, (u32, u32)>,
     /// Pending "wallpaper shape doesn't match" confirmation: one line per display.
     pub aspect_confirm: Option<Vec<String>>,
+    /// Pending confirmation dialog for destructive actions.
+    pub pending_confirm: Option<PendingConfirm>,
     pub selected_outputs: BTreeSet<String>,
     pub running_source: Option<String>,
     pub language: Language,
@@ -322,5 +325,9 @@ pub(crate) enum Message {
     StopCompleted(bool),
     PlaybackControlCompleted { pause: bool, result: Result<(), String> },
     SceneReloadCompleted(Result<bool, String>),
+    SettingsTabSelected(SettingsTab),
+    ConfirmRequested(PendingConfirm),
+    ConfirmAccepted,
+    ConfirmCancelled,
     Workshop(WorkshopMessage),
 }

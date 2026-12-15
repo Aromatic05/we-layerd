@@ -43,6 +43,7 @@ pub enum DetailMessage {
     PropertyChanged { key: String, value: Value },
     PickPath { key: String, directory: bool },
     PathPicked { key: String, path: Option<String> },
+    RequestResetProperties,
     ResetProperties,
     PropertySearchChanged(String),
     ModifiedPropertiesToggled(bool),

@@ -61,6 +61,12 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         DetailMessage::ToggleOutput(output) => {
             return super::update::update(app, Message::ToggleOutput(output))
         }
+        DetailMessage::RequestResetProperties => {
+            return super::update::update(
+                app,
+                Message::ConfirmRequested(crate::domain::ui_state::PendingConfirm::ResetProperties),
+            );
+        }
         _ => {}
     }
     if let DetailMessage::PickPath { key, directory } = message {
@@ -103,6 +109,7 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         | DetailMessage::TogglePlayback
         | DetailMessage::Stop
         | DetailMessage::ToggleOutput(_)
+        | DetailMessage::RequestResetProperties
         | DetailMessage::PropertySearchChanged(_)
         | DetailMessage::ModifiedPropertiesToggled(_)
         | DetailMessage::InternalPropertiesToggled(_)

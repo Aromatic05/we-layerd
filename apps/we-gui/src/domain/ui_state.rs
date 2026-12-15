@@ -24,6 +24,22 @@ pub(crate) enum Sidebar {
     Scenes,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    General,
+    Integrations,
+    Diagnostics,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingConfirm {
+    ResetProperties,
+    DeletePlaylist(String),
+    DeleteProfile(String),
+    DeleteSceneRule,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct GifFrame {
     pub handle: image::Handle,

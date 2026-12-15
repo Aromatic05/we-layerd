@@ -591,6 +591,18 @@ pub(crate) enum Text {
     WorkshopNextPage,
     WorkshopBackToLibrary,
     WorkshopDownloadedNotice,
+    SettingsTabGeneral,
+    SettingsTabIntegrations,
+    SettingsTabDiagnostics,
+    ConfirmResetPropertiesTitle,
+    ConfirmResetPropertiesBody,
+    ConfirmDeletePlaylistTitle,
+    ConfirmDeletePlaylistBody,
+    ConfirmDeleteProfileTitle,
+    ConfirmDeleteProfileBody,
+    ConfirmDeleteSceneRuleTitle,
+    ConfirmDeleteSceneRuleBody,
+    ConfirmActionProceed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

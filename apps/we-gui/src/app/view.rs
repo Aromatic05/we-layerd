@@ -9,7 +9,7 @@ use crate::{
     domain::{
         i18n::Text,
         runtime_status::{NoticeLevel, RuntimeStatus},
-        ui_state::{MainView, Pane, Sidebar},
+        ui_state::{MainView, Pane, PendingConfirm, Sidebar},
     },
     ui::sidebar::{detail, playlist, profile, scenes, settings},
 };
@@ -38,6 +38,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
     let content: Element<'_, Message> = match &app.aspect_confirm {
         Some(warnings) => stack![content, aspect_confirm_dialog(app, warnings)].into(),
+        None => content,
+    };
+    let content: Element<'_, Message> = match &app.pending_confirm {
+        Some(action) => stack![content, destructive_confirm_dialog(app, action)].into(),
         None => content,
     };
 
@@ -116,6 +120,7 @@ fn sidebar_view(app: &App, sidebar: Sidebar) -> Element<'_, Message> {
     match sidebar {
         Sidebar::Settings => settings::build_settings_overlay(
             &app.ui_settings,
+            app.settings_tab,
             app.language,
             &app.runtime_status,
             &app.doctor_entries,
@@ -197,6 +202,65 @@ fn aspect_confirm_dialog<'a>(app: &'a App, warnings: &'a [String]) -> Element<'a
     .padding(20)
     .style(section_style);
 
+    opaque(
+        center(card).style(|_theme| container::Style {
+            background: Some(iced::Background::Color(iced::Color { a: 0.55, ..iced::Color::BLACK })),
+            ..Default::default()
+        }),
+    )
+}
+
+fn destructive_confirm_dialog<'a>(
+    app: &'a App,
+    action: &'a PendingConfirm,
+) -> Element<'a, Message> {
+    use crate::ui::sidebar::detail::{outlined_button_style, section_style};
+    use iced::widget::{button, center, column, opaque, row};
+
+    let language = app.language;
+    let (title, body, subject) = match action {
+        PendingConfirm::ResetProperties => (
+            language.text(Text::ConfirmResetPropertiesTitle),
+            language.text(Text::ConfirmResetPropertiesBody),
+            None,
+        ),
+        PendingConfirm::DeletePlaylist(name) => (
+            language.text(Text::ConfirmDeletePlaylistTitle),
+            language.text(Text::ConfirmDeletePlaylistBody),
+            Some(name.as_str()),
+        ),
+        PendingConfirm::DeleteProfile(name) => (
+            language.text(Text::ConfirmDeleteProfileTitle),
+            language.text(Text::ConfirmDeleteProfileBody),
+            Some(name.as_str()),
+        ),
+        PendingConfirm::DeleteSceneRule => (
+            language.text(Text::ConfirmDeleteSceneRuleTitle),
+            language.text(Text::ConfirmDeleteSceneRuleBody),
+            None,
+        ),
+    };
+    let mut inner = column![text(title).size(18)].spacing(10).max_width(460);
+    if let Some(name) = subject {
+        inner = inner.push(text(name).size(14).color(colors().accent));
+    }
+    inner = inner
+        .push(text(body).size(13).color(colors().fg_dim))
+        .push(
+            row![
+                button(text(language.text(Text::AspectConfirmCancel)).size(14))
+                    .on_press(Message::ConfirmCancelled)
+                    .padding([8, 16])
+                    .style(outlined_button_style),
+                button(text(language.text(Text::ConfirmActionProceed)).size(14))
+                    .on_press(Message::ConfirmAccepted)
+                    .padding([8, 16])
+                    .style(button::danger),
+            ]
+            .spacing(10),
+        );
+
+    let card = container(inner).padding(20).style(section_style);
     opaque(
         center(card).style(|_theme| container::Style {
             background: Some(iced::Background::Color(iced::Color { a: 0.55, ..iced::Color::BLACK })),

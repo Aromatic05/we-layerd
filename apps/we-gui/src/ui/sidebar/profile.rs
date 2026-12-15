@@ -100,7 +100,11 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                             .on_press(Message::ProfileRename)
                             .style(detail::outlined_button_style),
                         button(text(language.text(Text::DeleteProfile)).size(13))
-                            .on_press(Message::ProfileDelete)
+                            .on_press(Message::ConfirmRequested(
+                                crate::domain::ui_state::PendingConfirm::DeleteProfile(
+                                    name.to_string(),
+                                ),
+                            ))
                             .style(button::danger),
                     ]
                     .spacing(8),

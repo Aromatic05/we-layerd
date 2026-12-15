@@ -5,6 +5,7 @@ use crate::{
         i18n::{Language, Localized, Text},
         runtime_status::RuntimeStatus,
         settings::{ScaleModeOption, UiSettings},
+        ui_state::SettingsTab,
         workshop::{WorkshopMessage, WorkshopState},
     },
     services::runtime::{DoctorEntry, DoctorSeverity},
@@ -18,7 +19,7 @@ use crate::{
 };
 use iced::{
     widget::{button, checkbox, column, container, pick_list, row, scrollable, text, text_input},
-    Background, Border, Element, Fill, Theme,
+    Background, Border, Color, Element, Fill, Theme,
 };
 use we_core::config::{InputMode, RuntimeRuleAction};
 use we_workshop::protocol::AuthState;
@@ -27,6 +28,7 @@ use we_workshop::protocol::AuthState;
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub fn build_settings_overlay<'a>(
     ui_settings: &'a UiSettings,
+    active_tab: SettingsTab,
     language: Language,
     runtime_status: &'a RuntimeStatus,
     doctor_entries: &'a [DoctorEntry],
@@ -41,10 +43,140 @@ pub fn build_settings_overlay<'a>(
     gui_autostart_error: Option<&'a str>,
     workshop: &'a WorkshopState,
 ) -> Element<'a, Message> {
+    let tabs = row![
+        settings_tab_button(
+            language.text(Text::SettingsTabGeneral),
+            "settings.tab.general",
+            SettingsTab::General,
+            active_tab,
+        ),
+        settings_tab_button(
+            language.text(Text::SettingsTabIntegrations),
+            "settings.tab.integrations",
+            SettingsTab::Integrations,
+            active_tab,
+        ),
+        settings_tab_button(
+            language.text(Text::SettingsTabDiagnostics),
+            "settings.tab.diagnostics",
+            SettingsTab::Diagnostics,
+            active_tab,
+        ),
+    ]
+    .spacing(8)
+    .wrap()
+    .vertical_spacing(6);
+
+    let tab_body: Element<'a, Message> = match active_tab {
+        SettingsTab::General => build_general_tab(
+            ui_settings,
+            language,
+            autostart_enabled,
+            autostart_system_managed,
+            autostart_pending,
+            autostart_error,
+            gui_autostart_enabled,
+            gui_autostart_pending,
+            gui_autostart_error,
+            workshop,
+        ),
+        SettingsTab::Integrations => build_integrations_tab(ui_settings, language),
+        SettingsTab::Diagnostics => build_diagnostics_tab(
+            ui_settings,
+            language,
+            runtime_status,
+            doctor_entries,
+            doctor_pending,
+            doctor_error,
+        ),
+    };
+
+    let content = column![
+        row![
+            column![
+                text(language.text(Text::Settings)).size(26),
+                text(language.text(Text::SettingsSubtitle)).size(13).color(colors().fg_dim),
+            ]
+            .spacing(3)
+            .width(Fill),
+            container(crate::ui::close_button(Message::SettingsPressed)).id("settings.close"),
+        ]
+        .align_y(iced::Alignment::Center),
+        tabs,
+        tab_body,
+    ]
+    .spacing(12);
+    container(
+        scrollable(container(content).padding(iced::Padding {
+            top: 0.0,
+            right: 18.0,
+            bottom: 0.0,
+            left: 0.0,
+        }))
+        .height(Fill)
+        .direction(iced::widget::scrollable::Direction::Vertical(
+            iced::widget::scrollable::Scrollbar::new().width(12).margin(6).scroller_width(6),
+        ))
+        .style(scrollbar::md_style),
+    )
+    .width(Fill)
+    .height(Fill)
+    .padding(18)
+    .style(sidebar_style)
+    .into()
+}
+
+fn settings_tab_button<'a>(
+    label: &'a str,
+    id: &'static str,
+    tab: SettingsTab,
+    active: SettingsTab,
+) -> Element<'a, Message> {
+    container(
+        button(crate::ui::pill_text(label, 13.0))
+            .on_press(Message::SettingsTabSelected(tab))
+            .padding([8, 12])
+            .style(move |_theme, status| {
+                let selected = tab == active;
+                let background = if selected {
+                    colors().accent_container
+                } else if matches!(status, button::Status::Hovered) {
+                    colors().hover
+                } else {
+                    Color::TRANSPARENT
+                };
+                button::Style {
+                    background: Some(Background::Color(background)),
+                    text_color: if selected {
+                        colors().on_accent_container
+                    } else {
+                        colors().fg_dim
+                    },
+                    border: Border { radius: 20.0.into(), ..Default::default() },
+                    ..Default::default()
+                }
+            }),
+    )
+    .id(id)
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn build_general_tab<'a>(
+    ui_settings: &'a UiSettings,
+    language: Language,
+    autostart_enabled: bool,
+    autostart_system_managed: bool,
+    autostart_pending: bool,
+    autostart_error: Option<&'a str>,
+    gui_autostart_enabled: bool,
+    gui_autostart_pending: bool,
+    gui_autostart_error: Option<&'a str>,
+    workshop: &'a WorkshopState,
+) -> Element<'a, Message> {
     let assets_path_display = format_path_for_display(&ui_settings.assets_path, 64);
     let workshop_path_display = format_path_for_display(&ui_settings.workshop_path, 64);
-    let library_path_display = format_path_for_display(&ui_settings.renderer_library_path, 64);
-    let cache_path_display = format_path_for_display(&ui_settings.renderer_cache_path, 64);
     let scale_options = vec![
         Localized::new(ScaleModeOption::Fit, language.text(Text::ScaleFit)),
         Localized::new(ScaleModeOption::Cover, language.text(Text::ScaleCover)),
@@ -52,6 +184,7 @@ pub fn build_settings_overlay<'a>(
     ];
     let selected_scale =
         scale_options.iter().find(|option| option.value == ui_settings.scale_mode).cloned();
+    #[cfg(target_os = "linux")]
     let input_mode_options = vec![
         Localized::new(InputMode::Direct, language.text(Text::WallpaperInputModeDirect)),
         Localized::new(
@@ -59,19 +192,10 @@ pub fn build_settings_overlay<'a>(
             language.text(Text::WallpaperInputModeBackgroundProxy),
         ),
     ];
+    #[cfg(target_os = "linux")]
     let selected_input_mode =
         input_mode_options.iter().find(|option| option.value == ui_settings.input_mode).cloned();
-    let rule_options = vec![
-        Localized::new(RuntimeRuleAction::Keep, language.text(Text::RuleKeep)),
-        Localized::new(RuntimeRuleAction::Mute, language.text(Text::RuleMute)),
-        Localized::new(RuntimeRuleAction::Pause, language.text(Text::RulePause)),
-    ];
-    let selected_focused_rule =
-        rule_options.iter().find(|option| option.value == ui_settings.rule_focused).cloned();
-    let selected_maximized_rule =
-        rule_options.iter().find(|option| option.value == ui_settings.rule_maximized).cloned();
-    let selected_fullscreen_rule =
-        rule_options.iter().find(|option| option.value == ui_settings.rule_fullscreen).cloned();
+
     let autostart_checkbox = checkbox(autostart_enabled)
         .label(language.text(Text::StartOnLogin))
         .style(md_checkbox_style);
@@ -194,73 +318,7 @@ pub fn build_settings_overlay<'a>(
             );
     }
 
-    let mut integrations_section = column![section_title(language.text(Text::HostIntegrations))]
-        .spacing(12);
-    #[cfg(not(target_os = "macos"))]
-    {
-        integrations_section = integrations_section
-            .push(
-                container(
-                    checkbox(ui_settings.media_integration)
-                        .label(language.text(Text::MediaIntegration))
-                        .on_toggle(Message::MediaIntegrationToggled)
-                        .style(md_checkbox_style),
-                )
-                .id("settings.integrations.media"),
-            )
-            .push(
-                text(language.text(Text::MediaIntegrationDescription))
-                    .size(12)
-                    .color(colors().fg_dim),
-            );
-    }
-    integrations_section = integrations_section
-        .push(
-            container(
-                checkbox(ui_settings.audio_spectrum)
-                    .label(language.text(Text::AudioSpectrum))
-                    .on_toggle(Message::AudioSpectrumToggled)
-                    .style(md_checkbox_style),
-            )
-            .id("settings.integrations.audio"),
-        )
-        .push(
-            text(language.text(Text::AudioSpectrumDescription))
-                .size(12)
-                .color(colors().fg_dim),
-        );
-    #[cfg(target_os = "linux")]
-    {
-        integrations_section = integrations_section
-            .push(text(language.text(Text::AudioMonitorSource)).size(14))
-            .push(
-                row![
-                    text_input("@DEFAULT_MONITOR@", &ui_settings.audio_source)
-                        .id("settings.integrations.audio-source")
-                        .on_input(Message::AudioSourceChanged)
-                        .on_submit(Message::AudioSourceApply)
-                        .padding([14, 10])
-                        .style(md_text_input_style)
-                        .width(Fill),
-                    button(text(language.text(Text::Apply)).size(14))
-                        .on_press(Message::AudioSourceApply)
-                        .style(outlined_button_style),
-                ]
-                .spacing(10),
-            );
-    }
-
-    let content = column![
-        row![
-            column![
-                text(language.text(Text::Settings)).size(26),
-                text(language.text(Text::SettingsSubtitle)).size(13).color(colors().fg_dim),
-            ]
-            .spacing(3)
-            .width(Fill),
-            container(crate::ui::close_button(Message::SettingsPressed)).id("settings.close"),
-        ]
-        .align_y(iced::Alignment::Center),
+    column![
         section_title(language.text(Text::Language)),
         container(
             pick_list(Language::ALL.to_vec(), Some(language), Message::LanguageSelected,)
@@ -287,7 +345,7 @@ pub fn build_settings_overlay<'a>(
             .id("settings.assets-path.browse"),
         ]
         .spacing(10),
-        text(assets_path_display).size(12),
+        text(assets_path_display).size(12).color(colors().fg_dim),
         text(language.text(Text::WorkshopPath)).size(14),
         row![
             text_input("/path/to/workshop/content/431960", &ui_settings.workshop_path)
@@ -305,7 +363,7 @@ pub fn build_settings_overlay<'a>(
             .id("settings.workshop-path.browse"),
         ]
         .spacing(10),
-        text(workshop_path_display).size(12),
+        text(workshop_path_display).size(12).color(colors().fg_dim),
         section_title(language.text(Text::SteamAccountSection)),
         if workshop.backend_mode == we_workshop::protocol::BackendMode::SteamClient {
             row![text(language.text(Text::SteamClientManaged)).size(13)].wrap()
@@ -361,21 +419,6 @@ pub fn build_settings_overlay<'a>(
             }
             steam_row.wrap().vertical_spacing(8)
         },
-        section_title(language.text(Text::Renderer)),
-        text(language.text(Text::RendererLibrary)).size(14),
-        text_input(language.text(Text::AutomaticSearch), &ui_settings.renderer_library_path)
-            .id("settings.renderer-library")
-            .on_input(Message::RendererLibraryPathChanged)
-            .padding([14, 10])
-            .style(md_text_input_style),
-        text(library_path_display).size(12),
-        text(language.text(Text::RendererCachePath)).size(14),
-        text_input("~/.cache/we-layerd/renderer", &ui_settings.renderer_cache_path)
-            .id("settings.renderer-cache")
-            .on_input(Message::RendererCachePathChanged)
-            .padding([14, 10])
-            .style(md_text_input_style),
-        text(cache_path_display).size(12),
         section_title(language.text(Text::Presentation)),
         text(language.text(Text::FrameRateLimit)).size(14),
         text_input("60", &ui_settings.fps_limit)
@@ -394,6 +437,84 @@ pub fn build_settings_overlay<'a>(
         )
         .id("settings.scale-mode"),
         behaviour_section,
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn build_integrations_tab<'a>(
+    ui_settings: &'a UiSettings,
+    language: Language,
+) -> Element<'a, Message> {
+    let rule_options = vec![
+        Localized::new(RuntimeRuleAction::Keep, language.text(Text::RuleKeep)),
+        Localized::new(RuntimeRuleAction::Mute, language.text(Text::RuleMute)),
+        Localized::new(RuntimeRuleAction::Pause, language.text(Text::RulePause)),
+    ];
+    let selected_focused_rule =
+        rule_options.iter().find(|option| option.value == ui_settings.rule_focused).cloned();
+    let selected_maximized_rule =
+        rule_options.iter().find(|option| option.value == ui_settings.rule_maximized).cloned();
+    let selected_fullscreen_rule =
+        rule_options.iter().find(|option| option.value == ui_settings.rule_fullscreen).cloned();
+
+    let mut integrations_section =
+        column![section_title(language.text(Text::HostIntegrations))].spacing(12);
+    #[cfg(not(target_os = "macos"))]
+    {
+        integrations_section = integrations_section
+            .push(
+                container(
+                    checkbox(ui_settings.media_integration)
+                        .label(language.text(Text::MediaIntegration))
+                        .on_toggle(Message::MediaIntegrationToggled)
+                        .style(md_checkbox_style),
+                )
+                .id("settings.integrations.media"),
+            )
+            .push(
+                text(language.text(Text::MediaIntegrationDescription))
+                    .size(12)
+                    .color(colors().fg_dim),
+            );
+    }
+    integrations_section = integrations_section
+        .push(
+            container(
+                checkbox(ui_settings.audio_spectrum)
+                    .label(language.text(Text::AudioSpectrum))
+                    .on_toggle(Message::AudioSpectrumToggled)
+                    .style(md_checkbox_style),
+            )
+            .id("settings.integrations.audio"),
+        )
+        .push(
+            text(language.text(Text::AudioSpectrumDescription))
+                .size(12)
+                .color(colors().fg_dim),
+        );
+    #[cfg(target_os = "linux")]
+    {
+        integrations_section = integrations_section
+            .push(text(language.text(Text::AudioMonitorSource)).size(14))
+            .push(
+                row![
+                    text_input("@DEFAULT_MONITOR@", &ui_settings.audio_source)
+                        .id("settings.integrations.audio-source")
+                        .on_input(Message::AudioSourceChanged)
+                        .on_submit(Message::AudioSourceApply)
+                        .padding([14, 10])
+                        .style(md_text_input_style)
+                        .width(Fill),
+                    button(text(language.text(Text::Apply)).size(14))
+                        .on_press(Message::AudioSourceApply)
+                        .style(outlined_button_style),
+                ]
+                .spacing(10),
+            );
+    }
+
+    column![
         integrations_section,
         section_title(language.text(Text::RuntimeRules)),
         text(language.text(Text::FocusedWindowRule)).size(14),
@@ -440,6 +561,38 @@ pub fn build_settings_overlay<'a>(
                 .style(md_checkbox_style),
         )
         .id("settings.rules.all-outputs"),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn build_diagnostics_tab<'a>(
+    ui_settings: &'a UiSettings,
+    language: Language,
+    runtime_status: &'a RuntimeStatus,
+    doctor_entries: &'a [DoctorEntry],
+    doctor_pending: bool,
+    doctor_error: Option<&'a str>,
+) -> Element<'a, Message> {
+    let library_path_display = format_path_for_display(&ui_settings.renderer_library_path, 64);
+    let cache_path_display = format_path_for_display(&ui_settings.renderer_cache_path, 64);
+
+    column![
+        section_title(language.text(Text::Renderer)),
+        text(language.text(Text::RendererLibrary)).size(14),
+        text_input(language.text(Text::AutomaticSearch), &ui_settings.renderer_library_path)
+            .id("settings.renderer-library")
+            .on_input(Message::RendererLibraryPathChanged)
+            .padding([14, 10])
+            .style(md_text_input_style),
+        text(library_path_display).size(12).color(colors().fg_dim),
+        text(language.text(Text::RendererCachePath)).size(14),
+        text_input("~/.cache/we-layerd/renderer", &ui_settings.renderer_cache_path)
+            .id("settings.renderer-cache")
+            .on_input(Message::RendererCachePathChanged)
+            .padding([14, 10])
+            .style(md_text_input_style),
+        text(cache_path_display).size(12).color(colors().fg_dim),
         section_title(language.text(Text::IntegrationRuntimeStatus)),
         integration_runtime_view(runtime_status, language),
         section_title(language.text(Text::EnvironmentDiagnostics)),
@@ -453,24 +606,7 @@ pub fn build_settings_overlay<'a>(
             .width(Fill)
             .style(status_box_style),
     ]
-    .spacing(10);
-    container(
-        scrollable(container(content).padding(iced::Padding {
-            top: 0.0,
-            right: 18.0,
-            bottom: 0.0,
-            left: 0.0,
-        }))
-        .height(Fill)
-        .direction(iced::widget::scrollable::Direction::Vertical(
-            iced::widget::scrollable::Scrollbar::new().width(12).margin(6).scroller_width(6),
-        ))
-        .style(scrollbar::md_style),
-    )
-    .width(Fill)
-    .height(Fill)
-    .padding(18)
-    .style(sidebar_style)
+    .spacing(10)
     .into()
 }
 

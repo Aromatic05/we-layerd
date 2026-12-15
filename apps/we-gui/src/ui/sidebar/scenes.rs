@@ -283,7 +283,9 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                         .padding([8, 12])
                         .style(outlined_button_style),
                     button(text(language.text(Text::SceneDelete)).size(13))
-                        .on_press(Message::SceneDelete)
+                        .on_press(Message::ConfirmRequested(
+                            crate::domain::ui_state::PendingConfirm::DeleteSceneRule,
+                        ))
                         .padding([8, 12])
                         .style(button::danger),
                 ]

@@ -385,5 +385,17 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::WorkshopNextPage => "下一页",
         Text::WorkshopBackToLibrary => "本地库",
         Text::WorkshopDownloadedNotice => "创意工坊壁纸已下载并自动加入本地库。",
+        Text::SettingsTabGeneral => "常规",
+        Text::SettingsTabIntegrations => "规则与集成",
+        Text::SettingsTabDiagnostics => "诊断与状态",
+        Text::ConfirmResetPropertiesTitle => "重置全部属性？",
+        Text::ConfirmResetPropertiesBody => "这将清除此壁纸的所有自定义属性，包括当前受条件隐藏的属性值。",
+        Text::ConfirmDeletePlaylistTitle => "删除播放列表？",
+        Text::ConfirmDeletePlaylistBody => "这将永久删除该播放列表，并清除指向它的显示器绑定。",
+        Text::ConfirmDeleteProfileTitle => "删除配置档？",
+        Text::ConfirmDeleteProfileBody => "这将永久删除该多屏布局配置档。",
+        Text::ConfirmDeleteSceneRuleTitle => "删除场景规则？",
+        Text::ConfirmDeleteSceneRuleBody => "从编辑器中移除当前选中的智能场景规则。",
+        Text::ConfirmActionProceed => "确认",
     }
 }

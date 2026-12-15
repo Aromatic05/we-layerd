@@ -389,5 +389,17 @@ pub(super) fn text(key: Text) -> &'static str {
         Text::WorkshopNextPage => "Next",
         Text::WorkshopBackToLibrary => "Library",
         Text::WorkshopDownloadedNotice => "Workshop wallpaper downloaded and added to your library.",
+        Text::SettingsTabGeneral => "General",
+        Text::SettingsTabIntegrations => "Rules & Integrations",
+        Text::SettingsTabDiagnostics => "Diagnostics",
+        Text::ConfirmResetPropertiesTitle => "Reset all properties?",
+        Text::ConfirmResetPropertiesBody => "This clears every customized property for this wallpaper, including values currently hidden by conditions.",
+        Text::ConfirmDeletePlaylistTitle => "Delete playlist?",
+        Text::ConfirmDeletePlaylistBody => "This permanently removes the playlist and clears any display bindings pointing to it.",
+        Text::ConfirmDeleteProfileTitle => "Delete profile?",
+        Text::ConfirmDeleteProfileBody => "This permanently removes the saved multi-monitor layout.",
+        Text::ConfirmDeleteSceneRuleTitle => "Delete scene rule?",
+        Text::ConfirmDeleteSceneRuleBody => "Remove the selected Smart Scene rule from the editor.",
+        Text::ConfirmActionProceed => "Confirm",
     }
 }

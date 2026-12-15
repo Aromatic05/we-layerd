@@ -137,6 +137,7 @@ mod tests {
             launch_settings: LaunchSettings::default(),
             ui_settings: test_ui_settings(),
             show_settings: true,
+            settings_tab: crate::domain::ui_state::SettingsTab::General,
             sidebar: None,
             detail_tab: DetailTab::Actions,
             property_filter: Default::default(),
@@ -164,6 +165,7 @@ mod tests {
             outputs: Vec::new(),
             output_geometry: Default::default(),
             aspect_confirm: None,
+            pending_confirm: None,
             selected_outputs: Default::default(),
             running_source: None,
             language: Language::English,
@@ -317,6 +319,7 @@ mod tests {
             launch_settings: LaunchSettings::default(),
             ui_settings: test_ui_settings(),
             show_settings: true,
+            settings_tab: crate::domain::ui_state::SettingsTab::General,
             sidebar: None,
             detail_tab: DetailTab::Actions,
             property_filter: Default::default(),
@@ -344,6 +347,7 @@ mod tests {
             outputs: Vec::new(),
             output_geometry: Default::default(),
             aspect_confirm: None,
+            pending_confirm: None,
             selected_outputs: Default::default(),
             running_source: None,
             language: Language::English,
@@ -448,6 +452,7 @@ mod tests {
             launch_settings: LaunchSettings::default(),
             ui_settings: test_ui_settings(),
             show_settings: false,
+            settings_tab: crate::domain::ui_state::SettingsTab::General,
             sidebar: None,
             detail_tab: DetailTab::Actions,
             property_filter: Default::default(),
@@ -475,6 +480,7 @@ mod tests {
             outputs: Vec::new(),
             output_geometry: Default::default(),
             aspect_confirm: None,
+            pending_confirm: None,
             selected_outputs: Default::default(),
             running_source: None,
             language: Language::English,
@@ -795,6 +801,7 @@ mod tests {
             launch_settings: LaunchSettings::default(),
             ui_settings: test_ui_settings(),
             show_settings: false,
+            settings_tab: crate::domain::ui_state::SettingsTab::General,
             sidebar: None,
             detail_tab: DetailTab::Actions,
             property_filter: Default::default(),
@@ -822,6 +829,7 @@ mod tests {
             outputs: Vec::new(),
             output_geometry: Default::default(),
             aspect_confirm: None,
+            pending_confirm: None,
             selected_outputs: Default::default(),
             running_source: None,
             language: Language::English,
@@ -1136,6 +1144,44 @@ mod tests {
         assert_eq!(after_playback.scale_mode, ScaleMode::Fit);
         assert_eq!(after_playback.workshop_path, "/opt/workshop");
         assert_eq!(after_playback.outputs.len(), 1);
+
+        let _ = std::fs::remove_dir_all(app.config_path.parent().unwrap());
+    }
+
+    #[test]
+    fn settings_tabs_and_destructive_confirm_flow_work_as_expected() {
+        use crate::domain::ui_state::{PendingConfirm, SettingsTab};
+        use crate::ui::sidebar::detail::DetailMessage;
+        let mut app = property_test_app();
+        assert_eq!(app.settings_tab, SettingsTab::General);
+
+        let _ = update::update(&mut app, Message::SettingsTabSelected(SettingsTab::Diagnostics));
+        assert_eq!(app.settings_tab, SettingsTab::Diagnostics);
+
+        // Requesting reset opens confirmation instead of immediately wiping properties.
+        app.selected_id = Some("wp-1".into());
+        app.launch_settings
+            .wallpapers
+            .entry("wp-1".into())
+            .or_default()
+            .user_properties
+            .insert("speed".into(), serde_json::json!(2.0));
+        let _ = super::detail_update::update(&mut app, DetailMessage::RequestResetProperties);
+        assert_eq!(app.pending_confirm, Some(PendingConfirm::ResetProperties));
+        assert!(!app.launch_settings.wallpapers["wp-1"].user_properties.is_empty());
+
+        // Escape dismisses confirmation without closing the sidebar or wiping properties.
+        app.sidebar = Some(crate::domain::ui_state::Sidebar::Detail);
+        let _ = update::update(&mut app, Message::EscapePressed);
+        assert_eq!(app.pending_confirm, None);
+        assert_eq!(app.sidebar, Some(crate::domain::ui_state::Sidebar::Detail));
+        assert!(!app.launch_settings.wallpapers["wp-1"].user_properties.is_empty());
+
+        // Accepting confirmation performs the reset.
+        let _ = super::detail_update::update(&mut app, DetailMessage::RequestResetProperties);
+        let _ = update::update(&mut app, Message::ConfirmAccepted);
+        assert_eq!(app.pending_confirm, None);
+        assert!(app.launch_settings.wallpapers["wp-1"].user_properties.is_empty());
 
         let _ = std::fs::remove_dir_all(app.config_path.parent().unwrap());
     }

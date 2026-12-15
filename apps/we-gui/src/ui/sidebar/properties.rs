@@ -97,7 +97,7 @@ pub(crate) fn toolbar<'a>(
                 // Reset all also clears overrides currently hidden by author conditions.
                 .on_press_maybe(
                     (!settings.user_properties.is_empty())
-                        .then_some(DetailMessage::ResetProperties)
+                        .then_some(DetailMessage::RequestResetProperties)
                 )
                 .padding([6, 10])
                 .style(detail::outlined_button_style),
