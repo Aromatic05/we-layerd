@@ -121,3 +121,48 @@ fn main() -> Result<()> {
         },
     }
 }
+
+#[cfg(test)]
+mod windows_icon_tests {
+    include!("../windows/ico_to_res.rs");
+
+    #[test]
+    fn windows_ico_compiles_into_valid_aligned_win32_res() {
+        let ico = include_bytes!("../windows/we-gui.ico");
+        let res = compile_ico_to_res(ico).expect("windows/we-gui.ico must compile into .res");
+        assert_eq!(res.len() % 4, 0, ".res file must be 4-byte aligned");
+        // Verify 32-byte Win32 .res signature header.
+        assert_eq!(&res[0..8], &[0, 0, 0, 0, 32, 0, 0, 0]);
+        assert_eq!(&res[8..16], &[0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0]);
+
+        // Walk all resource entries and check RT_ICON (3) and RT_GROUP_ICON (14).
+        let mut offset = 32usize;
+        let mut icon_ids = Vec::new();
+        let mut group_icon_payload = None;
+        while offset < res.len() {
+            let data_size = u32::from_le_bytes(res[offset..offset + 4].try_into().unwrap()) as usize;
+            let header_size =
+                u32::from_le_bytes(res[offset + 4..offset + 8].try_into().unwrap()) as usize;
+            assert_eq!(header_size, 32);
+            let res_type = u16::from_le_bytes([res[offset + 10], res[offset + 11]]);
+            let res_id = u16::from_le_bytes([res[offset + 14], res[offset + 15]]);
+            let payload_start = offset + header_size;
+            let payload_end = payload_start + data_size;
+            assert!(payload_end <= res.len());
+            match res_type {
+                3 => icon_ids.push(res_id),
+                14 => {
+                    assert_eq!(res_id, 1);
+                    group_icon_payload = Some(&res[payload_start..payload_end]);
+                }
+                other => panic!("unexpected resource type {other}"),
+            }
+            offset = (payload_end + 3) & !3;
+        }
+        assert_eq!(offset, res.len());
+        assert_eq!(icon_ids, vec![1, 2, 3, 4, 5, 6, 7]);
+        let group = group_icon_payload.expect("RT_GROUP_ICON entry must be present");
+        assert_eq!(u16::from_le_bytes([group[4], group[5]]), 7);
+        assert_eq!(group.len(), 6 + 7 * 14);
+    }
+}

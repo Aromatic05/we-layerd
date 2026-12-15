@@ -1,11 +1,11 @@
 use std::{
-    env,
+    env, fs,
     path::{Path, PathBuf},
 };
-#[cfg(not(target_os = "windows"))]
-use std::fs;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use std::process::Command;
+
+include!("windows/ico_to_res.rs");
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -13,10 +13,22 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-env-changed=WE_LAYERD_INSTALL_PREFIX");
         println!("cargo:rerun-if-changed=windows/we-layerd.manifest");
-        let manifest_path = PathBuf::from(
-            env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"),
-        )
-        .join("windows/we-layerd.manifest");
+        println!("cargo:rerun-if-changed=windows/we-gui.ico");
+        println!("cargo:rerun-if-changed=windows/ico_to_res.rs");
+        let manifest_dir =
+            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"));
+        let manifest_path = manifest_dir.join("windows/we-layerd.manifest");
+        let ico_path = manifest_dir.join("windows/we-gui.ico");
+        let ico_bytes = fs::read(&ico_path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", ico_path.display()));
+        let res_bytes = compile_ico_to_res(&ico_bytes)
+            .unwrap_or_else(|err| panic!("failed to compile {}: {err}", ico_path.display()));
+        let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must be set"));
+        let res_path = out_dir.join("we-layerd-icon.res");
+        fs::write(&res_path, res_bytes)
+            .unwrap_or_else(|err| panic!("failed to write {}: {err}", res_path.display()));
+
+        println!("cargo:rustc-link-arg-bin=we-layerd={}", res_path.display());
         println!("cargo:rustc-link-arg-bin=we-layerd=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg-bin=we-layerd=/MANIFESTINPUT:{}",

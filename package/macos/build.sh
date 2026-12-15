@@ -158,24 +158,41 @@ EOF
 
 sed "s/@VERSION@/${VERSION}/g" "${ROOT_DIR}/package/macos/Info.plist.in" > "${APP_DIR}/Contents/Info.plist"
 
-# Generate AppIcon.icns from SVG logo if qlmanage + sips + iconutil succeed
+# Generate AppIcon.icns deterministically from the pre-rendered 1024px PNG
+# (avoids headless CI failures with qlmanage) with qlmanage fallback.
+LOGO_PNG="${ROOT_DIR}/apps/we-gui/assets/we-gui-logo-1024.png"
 SVG_LOGO="${ROOT_DIR}/apps/we-gui/assets/we-gui-logo.svg"
-if [[ -f "${SVG_LOGO}" ]] && command -v qlmanage >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
-    ICON_TMP="$(mktemp -d)"
-    trap 'rm -rf "${ICON_TMP}"' EXIT
+ICON_TMP="$(mktemp -d)"
+BASE_PNG=""
+if [[ -f "${LOGO_PNG}" ]]; then
+    BASE_PNG="${LOGO_PNG}"
+elif [[ -f "${SVG_LOGO}" ]] && command -v qlmanage >/dev/null 2>&1; then
     if qlmanage -t -s 1024 -o "${ICON_TMP}" "${SVG_LOGO}" >/dev/null 2>&1; then
-        BASE_PNG="${ICON_TMP}/$(basename "${SVG_LOGO}").png"
-        if [[ -f "${BASE_PNG}" ]]; then
-            ICONSET="${ICON_TMP}/AppIcon.iconset"
-            mkdir -p "${ICONSET}"
-            for sz in 16 32 128 256 512; do
-                sips -z "${sz}" "${sz}" "${BASE_PNG}" --out "${ICONSET}/icon_${sz}x${sz}.png" >/dev/null
-                sz2=$((sz * 2))
-                sips -z "${sz2}" "${sz2}" "${BASE_PNG}" --out "${ICONSET}/icon_${sz}x${sz}@2x.png" >/dev/null
-            done
-            iconutil -c icns "${ICONSET}" -o "${APP_DIR}/Contents/Resources/AppIcon.icns" || true
+        candidate="${ICON_TMP}/$(basename "${SVG_LOGO}").png"
+        if [[ -f "${candidate}" ]]; then
+            BASE_PNG="${candidate}"
         fi
     fi
+fi
+
+if [[ -z "${BASE_PNG}" ]]; then
+    rm -rf "${ICON_TMP}"
+    echo "ERROR: Missing icon source (${LOGO_PNG} / ${SVG_LOGO})" >&2
+    exit 1
+fi
+
+ICONSET="${ICON_TMP}/AppIcon.iconset"
+mkdir -p "${ICONSET}"
+for sz in 16 32 128 256 512; do
+    sips -z "${sz}" "${sz}" "${BASE_PNG}" --out "${ICONSET}/icon_${sz}x${sz}.png" >/dev/null
+    sz2=$((sz * 2))
+    sips -z "${sz2}" "${sz2}" "${BASE_PNG}" --out "${ICONSET}/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil -c icns "${ICONSET}" -o "${APP_DIR}/Contents/Resources/AppIcon.icns"
+rm -rf "${ICON_TMP}"
+if [[ ! -s "${APP_DIR}/Contents/Resources/AppIcon.icns" ]]; then
+    echo "ERROR: Failed to generate ${APP_DIR}/Contents/Resources/AppIcon.icns" >&2
+    exit 1
 fi
 
 echo "==> Ad-hoc code signing bundle..."

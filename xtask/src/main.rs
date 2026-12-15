@@ -84,6 +84,14 @@ fn install(args: PrefixArgs) {
         &workspace_root.join("contrib/gnome-shell-extension").join(GNOME_EXTENSION_UUID),
         &install_root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
     );
+    install_data_file(
+        &workspace_root.join("apps/we-gui/assets/we-gui.desktop"),
+        &install_root.join("share/applications/we-gui.desktop"),
+    );
+    install_data_file(
+        &workspace_root.join("apps/we-gui/assets/we-gui-logo.svg"),
+        &install_root.join("share/icons/hicolor/scalable/apps/we-gui.svg"),
+    );
 }
 
 fn uninstall(args: PrefixArgs) {
@@ -114,16 +122,18 @@ fn uninstall_targets(install_root: &Path) -> Vec<PathBuf> {
         install_root.join("bin/we-workshop-helper"),
         install_root.join("lib/libwallpaper-engine-renderer.so"),
         install_root.join("lib/we-cef-helper"),
+        install_root.join("share/applications/we-gui.desktop"),
+        install_root.join("share/icons/hicolor/scalable/apps/we-gui.svg"),
         install_root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
     ]
 }
 
 fn remove_installation(install_root: &Path) {
     let targets = uninstall_targets(install_root);
-    for target in &targets[..5] {
+    for target in &targets[..7] {
         remove_file_if_present(target);
     }
-    remove_tree_if_present(&targets[5]);
+    remove_tree_if_present(&targets[7]);
 }
 
 fn remove_file_if_present(path: &Path) {
@@ -234,6 +244,20 @@ fn install_artifact(source: &Path, destination: &Path) {
         Command::new("strip").arg("--strip-unneeded").arg(destination),
         &format!("strip {}", destination.display()),
     );
+}
+
+fn install_data_file(source: &Path, destination: &Path) {
+    if !source.is_file() {
+        panic!("missing install data file {}", source.display());
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|err| panic!("failed to create {}: {}", parent.display(), err));
+    }
+    fs::copy(source, destination).unwrap_or_else(|err| {
+        panic!("failed to copy {} to {}: {}", source.display(), destination.display(), err)
+    });
+    set_mode(destination, 0o644);
 }
 
 fn install_tree(source: &Path, destination: &Path) {
@@ -349,6 +373,8 @@ mod tests {
                 root.join("bin/we-workshop-helper"),
                 root.join("lib/libwallpaper-engine-renderer.so"),
                 root.join("lib/we-cef-helper"),
+                root.join("share/applications/we-gui.desktop"),
+                root.join("share/icons/hicolor/scalable/apps/we-gui.svg"),
                 root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
             ]
         );
@@ -357,7 +383,7 @@ mod tests {
     #[test]
     fn uninstall_is_idempotent_and_preserves_unrelated_files() {
         let root = temporary_directory("uninstall");
-        for target in uninstall_targets(&root).into_iter().take(5) {
+        for target in uninstall_targets(&root).into_iter().take(7) {
             fs::create_dir_all(target.parent().expect("target must have a parent"))
                 .expect("failed to create target parent");
             fs::write(&target, b"installed").expect("failed to create installed file");
