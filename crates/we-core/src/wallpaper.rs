@@ -1,10 +1,13 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    io::Read,
+    path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::Deserialize;
+
+const MAX_PROJECT_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
 pub mod properties;
 pub mod settings;
@@ -94,10 +97,51 @@ pub fn scan_workshop_wallpaper_by_id(
     id: &str,
 ) -> Result<Option<WallpaperEntry>> {
     let trimmed = id.trim();
-    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+    if !is_single_normal_segment(trimmed) {
         return Ok(None);
     }
     scan_workshop_wallpaper_dir(&workshop_app_root.join(trimmed))
+}
+
+fn is_single_normal_segment(segment: &str) -> bool {
+    if segment.is_empty() || segment.contains('/') || segment.contains('\\') {
+        return false;
+    }
+    let mut components = Path::new(segment).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+fn has_windows_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn resolve_contained_relative_path(base: &Path, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || has_windows_drive_prefix(trimmed) {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut relative = PathBuf::new();
+    for component in Path::new(&normalized).components() {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        return None;
+    }
+    let candidate = base.join(relative);
+    if candidate.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) {
+        let canonical_base = fs::canonicalize(base).ok()?;
+        let canonical_target = fs::canonicalize(&candidate).ok()?;
+        if !canonical_target.starts_with(&canonical_base) {
+            return None;
+        }
+    }
+    Some(candidate)
 }
 
 pub fn scan_workshop_wallpaper_dir(path: &Path) -> Result<Option<WallpaperEntry>> {
@@ -116,8 +160,7 @@ pub fn scan_workshop_wallpaper_dir(path: &Path) -> Result<Option<WallpaperEntry>
 
     let meta = parse_project_json(&project_json)?;
     let ty = parse_type(&meta.r#type);
-    let source_file =
-        if meta.file.trim().is_empty() { None } else { Some(path.join(meta.file)) };
+    let source_file = resolve_contained_relative_path(path, &meta.file);
     let preview = detect_preview_image(path);
     Ok(Some(WallpaperEntry {
         id,
@@ -148,7 +191,8 @@ pub fn verify_workshop_wallpaper_dir(wallpaper_dir: &Path) -> WallpaperVerificat
         .map(|meta| meta.file.trim().to_string())
         .filter(|file| !file.is_empty());
     let main_file_exists = match declared_main_file.as_deref() {
-        Some(rel) => wallpaper_dir.join(rel).is_file(),
+        Some(rel) => resolve_contained_relative_path(wallpaper_dir, rel)
+            .is_some_and(|candidate| candidate.is_file()),
         None => parsed.is_some(),
     };
 
@@ -172,15 +216,20 @@ fn directory_size_stats(root: &Path) -> (u64, u64) {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if meta.is_dir() {
+            if file_type.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
                 stack.push(path);
-            } else if meta.is_file() {
-                file_count += 1;
-                total_bytes = total_bytes.saturating_add(meta.len());
+            } else if file_type.is_file() {
+                if let Ok(meta) = fs::symlink_metadata(&path) {
+                    file_count += 1;
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                }
             }
         }
     }
@@ -188,9 +237,22 @@ fn directory_size_stats(root: &Path) -> (u64, u64) {
 }
 
 fn parse_project_json(path: &Path) -> Result<ProjectJson> {
-    let raw =
-        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let parsed = serde_json::from_str::<ProjectJson>(&raw)
+    let file =
+        fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut raw = Vec::new();
+    file.take(MAX_PROJECT_JSON_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if raw.len() as u64 > MAX_PROJECT_JSON_BYTES {
+        bail!(
+            "{} exceeded maximum project.json size of {} bytes",
+            path.display(),
+            MAX_PROJECT_JSON_BYTES
+        );
+    }
+    let text = String::from_utf8(raw)
+        .with_context(|| format!("{} is not valid UTF-8", path.display()))?;
+    let parsed = serde_json::from_str::<ProjectJson>(&text)
         .with_context(|| format!("invalid JSON: {}", path.display()))?;
     Ok(parsed)
 }
@@ -306,6 +368,78 @@ mod tests {
         assert!(!broken.is_healthy());
         assert!(broken.project_json_valid);
         assert!(!broken.main_file_exists);
+
+        fs::remove_dir_all(&root).expect("cleanup temp root");
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_workshop_id_and_project_file() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock must be after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("we-layerd-traversal-{suffix}"));
+        let workshop = root.join("workshop");
+        let item_dir = workshop.join("111");
+        fs::create_dir_all(&item_dir).expect("create item dir");
+        fs::write(root.join("outside.json"), b"{}").expect("write outside file");
+        fs::write(
+            workshop.join("project.json"),
+            r#"{"title":"Parent","type":"scene","file":"scene.json"}"#,
+        )
+        .expect("write parent project.json");
+
+        assert!(scan_workshop_wallpaper_by_id(&workshop, ".").unwrap().is_none());
+        assert!(scan_workshop_wallpaper_by_id(&workshop, "..").unwrap().is_none());
+        assert!(scan_workshop_wallpaper_by_id(&workshop, "../outside").unwrap().is_none());
+        assert!(scan_workshop_wallpaper_by_id(&workshop, r"..\outside").unwrap().is_none());
+
+        for bad_file in ["../../outside.json", "/etc/passwd", r"C:\Windows\win.ini"] {
+            fs::write(
+                item_dir.join("project.json"),
+                format!(r#"{{"title":"Bad","type":"scene","file":{bad_file:?}}}"#),
+            )
+            .expect("write malicious project.json");
+
+            let entry = scan_workshop_wallpaper_by_id(&workshop, "111")
+                .expect("scan must succeed")
+                .expect("entry must exist");
+            assert_eq!(entry.source_file, None, "must reject unsafe file {bad_file}");
+
+            let verified = verify_workshop_wallpaper_dir(&item_dir);
+            assert!(!verified.is_healthy(), "must not mark {bad_file} as healthy");
+            assert!(!verified.main_file_exists);
+        }
+
+        fs::remove_dir_all(&root).expect("cleanup temp root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_symlink_cycles_and_rejects_escaping_file_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock must be after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("we-layerd-symlink-{suffix}"));
+        let item_dir = root.join("222");
+        fs::create_dir_all(&item_dir).expect("create item dir");
+        let outside = root.join("outside.json");
+        fs::write(&outside, b"{}").expect("write outside file");
+        symlink(&item_dir, item_dir.join("loop")).expect("create symlink cycle");
+        symlink(&outside, item_dir.join("escape.json")).expect("create escaping symlink");
+        fs::write(
+            item_dir.join("project.json"),
+            r#"{"title":"Escape","type":"scene","file":"escape.json"}"#,
+        )
+        .expect("write project.json");
+
+        let verified = verify_workshop_wallpaper_dir(&item_dir);
+        assert!(!verified.main_file_exists);
+        assert!(!verified.is_healthy());
+        assert_eq!(verified.file_count, 1);
 
         fs::remove_dir_all(&root).expect("cleanup temp root");
     }
