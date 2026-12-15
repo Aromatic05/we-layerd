@@ -1,6 +1,5 @@
 use std::{
     ffi::{c_char, c_void, CStr, CString},
-    fs,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
     time::Instant,
@@ -23,7 +22,9 @@ use crate::{
     ipc::{ControlCommand, OutputPlaylistAction, OutputPlaylistRequest, RuntimeLoopExit},
     runtime::{
         playlist::{self, PlaylistRuntime, PlaylistSelection},
-        renderer_session::RendererSession,
+        renderer_session::{
+            build_web_user_properties_json, extract_scene_user_properties_json, RendererSession,
+        },
         status::{
             FrameStats, OptionsJsonDiagnostics, PresentationStatus, RuntimeDiagnostics,
             RuntimeStatusSnapshot,
@@ -144,10 +145,23 @@ impl WallpaperBackend for MacosBackend {
         };
 
         let userdata = (&mut state as *mut MacosRunState<'_>) as *mut c_void;
-        // Render at logical 1.0x scale by default (1920x1242 on 14" Retina) for crisp visuals
-        // and low Apple Silicon GPU power draw.
+        // Render at each display's native Retina backing scale (capped at 2.0x in bridge.mm)
+        // unless overridden by WE_MACOS_RENDER_SCALE, and pace the tick timer to configured FPS.
+        let render_scale = std::env::var("WE_MACOS_RENDER_SCALE")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|&v| v.is_finite() && v > 0.0)
+            .unwrap_or(0.0);
+        let tick_hz = effective_fps(state.ctx.cfg).clamp(15, 60) as f64;
         unsafe {
-            we_macos_app_run(1.0, 1.0 / 30.0, on_start_cb, on_tick_cb, on_stop_cb, userdata);
+            we_macos_app_run(
+                render_scale,
+                1.0 / tick_hz,
+                on_start_cb,
+                on_tick_cb,
+                on_stop_cb,
+                userdata,
+            );
         }
 
         if let Some(err) = state.startup_error.take() {
@@ -185,7 +199,10 @@ struct OutputSession {
     paused: bool,
     configured_muted: bool,
     applied_muted: bool,
+    base_fps: i32,
+    applied_fps: i32,
     audio_generation: u64,
+    consecutive_tick_errors: u32,
     last_mouse_x: f32,
     last_mouse_y: f32,
 }
@@ -287,50 +304,6 @@ fn resolve_macos_source(source_uri: &str) -> (WallpaperType, ResolvedSource) {
     }
 
     (WallpaperType::Scene, ResolvedSource::Scene)
-}
-
-fn build_web_initial_properties_json(
-    project_json: Option<&Path>,
-    options_json: Option<&str>,
-) -> Option<String> {
-    let mut merged = serde_json::Map::new();
-
-    if let Some(pj_path) = project_json {
-        if let Ok(raw) = fs::read_to_string(pj_path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(props) = val
-                    .get("general")
-                    .and_then(|g| g.get("properties"))
-                    .and_then(|p| p.as_object())
-                {
-                    for (k, v) in props {
-                        merged.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some(raw_opt) = options_json.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_opt) {
-            if let Some(obj) = val.as_object() {
-                for (k, v) in obj {
-                    let entry = if v.is_object() && v.get("value").is_some() {
-                        v.clone()
-                    } else {
-                        serde_json::json!({ "value": v })
-                    };
-                    merged.insert(k.clone(), entry);
-                }
-            }
-        }
-    }
-
-    if merged.is_empty() {
-        None
-    } else {
-        serde_json::to_string(&serde_json::Value::Object(merged)).ok()
-    }
 }
 
 fn resolve_effective_config_for_output(
@@ -479,7 +452,9 @@ impl OutputSession {
 impl<'a> MacosRunState<'a> {
     fn start_surfaces(&mut self, surfaces: &[WeMacosSurfaceInfo]) -> Result<()> {
         if surfaces.is_empty() {
-            return Err(anyhow!("no active macOS displays found"));
+            warn!("no active macOS displays found; waiting in standby for display hotplug");
+            self.publish_status();
+            return Ok(());
         }
         for (idx, surf) in surfaces.iter().enumerate() {
             let name = unsafe { CStr::from_ptr(surf.name.as_ptr()) }
@@ -559,7 +534,7 @@ impl<'a> MacosRunState<'a> {
                     .context("web html path contains NUL byte")?;
                 let c_dir = CString::new(dir_path.to_string_lossy().as_bytes())
                     .context("web dir path contains NUL byte")?;
-                let initial_props = build_web_initial_properties_json(
+                let initial_props = build_web_user_properties_json(
                     project_json.as_deref(),
                     out_cfg.renderer.options_json.as_deref(),
                 );
@@ -657,7 +632,10 @@ impl<'a> MacosRunState<'a> {
             paused: false,
             configured_muted,
             applied_muted: muted,
+            base_fps: effective_fps(&out_cfg),
+            applied_fps: effective_fps(&out_cfg),
             audio_generation: 0,
+            consecutive_tick_errors: 0,
             last_mouse_x: -1.0,
             last_mouse_y: -1.0,
         })
@@ -836,19 +814,27 @@ impl<'a> MacosRunState<'a> {
                 continue;
             };
             let fps = effective_fps(&out_cfg);
+            out.base_fps = fps;
+            out.applied_fps = fps;
             out.configured_muted = out_cfg.renderer.muted || idx > 0;
             let Some(player) = &mut out.player else { continue };
             match player {
                 OutputPlayer::Scene(session) => {
-                    let _ = session.apply_runtime_settings(RuntimeSettings {
+                    if let Err(err) = session.apply_runtime_settings(RuntimeSettings {
                         fps: Some(fps),
                         speed: Some(out_cfg.renderer.speed),
                         volume: Some(out_cfg.renderer.volume),
                         muted: None,
                         fill_mode: Some(fill_mode_from_config(out_cfg.renderer.fill_mode)),
-                    });
-                    if let Some(json) = out_cfg.renderer.options_json.as_deref() {
-                        let _ = session.set_user_properties_json(json);
+                    }) {
+                        warn!(output = %out.name, error = %err, "failed to apply live scene runtime settings");
+                    }
+                    if let Some(props) =
+                        extract_scene_user_properties_json(out_cfg.renderer.options_json.as_deref())
+                    {
+                        if let Err(err) = session.set_user_properties_json(&props) {
+                            warn!(output = %out.name, error = %err, "failed to apply live scene user properties");
+                        }
                     }
                 }
                 OutputPlayer::Video { output_idx, volume, speed, fill_mode } => {
@@ -871,7 +857,7 @@ impl<'a> MacosRunState<'a> {
                         we_macos_web_set_audio(*output_idx, u8::from(out.applied_muted), *volume);
                     }
                     if let Some(props) =
-                        build_web_initial_properties_json(None, out_cfg.renderer.options_json.as_deref())
+                        build_web_user_properties_json(None, out_cfg.renderer.options_json.as_deref())
                     {
                         if let Ok(c_props) = CString::new(props.as_bytes()) {
                             unsafe {
@@ -948,7 +934,9 @@ impl<'a> MacosRunState<'a> {
 
         let global_sleep = state.screen_asleep != 0 || state.session_inactive != 0;
         let interactive = self.ctx.cfg.general.interactive;
+        let now = Instant::now();
         let mut status_dirty = false;
+        let mut needs_device_recovery = false;
 
         for (idx, out) in self.outputs.iter_mut().enumerate() {
             let snapshot = self.ctx.host_integrations.snapshot_for_output(&out.name);
@@ -958,7 +946,11 @@ impl<'a> MacosRunState<'a> {
             let occluded = !self.ignore_occlusion
                 && idx < 64
                 && ((state.occluded_mask & (1u64 << idx)) != 0);
-            let should_pause = self.manual_paused || global_sleep || occluded;
+            let should_pause =
+                self.manual_paused || global_sleep || occluded || snapshot.policy.pause;
+            if let Some(runtime) = out.playlist.as_mut() {
+                runtime.set_auto_paused(should_pause, now);
+            }
             if should_pause != out.paused {
                 status_dirty = true;
                 out.set_paused(should_pause);
@@ -968,6 +960,7 @@ impl<'a> MacosRunState<'a> {
                         manual = self.manual_paused,
                         sleep = global_sleep,
                         occluded = occluded,
+                        policy = snapshot.policy.pause,
                         "paused macOS wallpaper surface"
                     );
                 } else {
@@ -978,6 +971,20 @@ impl<'a> MacosRunState<'a> {
                 continue;
             }
 
+            let target_fps = snapshot
+                .fps_limit
+                .map(|cap| out.base_fps.min(cap.max(1) as i32))
+                .unwrap_or(out.base_fps);
+            if out.applied_fps != target_fps {
+                out.applied_fps = target_fps;
+                if let Some(OutputPlayer::Scene(session)) = &mut out.player {
+                    let _ = session.apply_runtime_settings(RuntimeSettings {
+                        fps: Some(target_fps),
+                        ..RuntimeSettings::default()
+                    });
+                }
+            }
+
             if self.ctx.cfg.integrations.audio_spectrum
                 && snapshot.audio_generation != out.audio_generation
             {
@@ -986,30 +993,56 @@ impl<'a> MacosRunState<'a> {
             }
 
             if interactive && out.logical_width > 0.0 && out.logical_height > 0.0 {
-                let nx = ((state.mouse_x - out.logical_x) / out.logical_width).clamp(0.0, 1.0) as f32;
-                let ny = (1.0 - (state.mouse_y - out.logical_y) / out.logical_height)
-                    .clamp(0.0, 1.0) as f32;
-                if (nx - out.last_mouse_x).abs() > 0.0005 || (ny - out.last_mouse_y).abs() > 0.0005 {
-                    out.last_mouse_x = nx;
-                    out.last_mouse_y = ny;
-                    match &mut out.player {
-                        Some(OutputPlayer::Scene(session)) => {
-                            let _ = session
-                                .session
-                                .send_input_event(InputEvent::PointerMove { x: nx, y: ny });
+                let in_bounds = state.mouse_x >= out.logical_x
+                    && state.mouse_x < out.logical_x + out.logical_width
+                    && state.mouse_y >= out.logical_y
+                    && state.mouse_y < out.logical_y + out.logical_height;
+                if in_bounds {
+                    let nx =
+                        ((state.mouse_x - out.logical_x) / out.logical_width).clamp(0.0, 1.0) as f32;
+                    let ny = (1.0 - (state.mouse_y - out.logical_y) / out.logical_height)
+                        .clamp(0.0, 1.0) as f32;
+                    if (nx - out.last_mouse_x).abs() > 0.0005
+                        || (ny - out.last_mouse_y).abs() > 0.0005
+                    {
+                        out.last_mouse_x = nx;
+                        out.last_mouse_y = ny;
+                        match &mut out.player {
+                            Some(OutputPlayer::Scene(session)) => {
+                                let _ = session
+                                    .session
+                                    .send_input_event(InputEvent::PointerMove { x: nx, y: ny });
+                            }
+                            Some(OutputPlayer::Web { output_idx, .. }) => unsafe {
+                                we_macos_web_pointer_move(*output_idx, nx as f64, ny as f64);
+                            },
+                            Some(OutputPlayer::Video { .. }) | None => {}
                         }
-                        Some(OutputPlayer::Web { output_idx, .. }) => unsafe {
-                            we_macos_web_pointer_move(*output_idx, nx as f64, ny as f64);
-                        },
-                        Some(OutputPlayer::Video { .. }) | None => {}
                     }
                 }
             }
             if let Some(OutputPlayer::Scene(session)) = &mut out.player {
-                if let Err(err) = session.tick() {
-                    warn!(output = %out.name, error = %err, "renderer tick error");
+                match session.tick() {
+                    Ok(()) => out.consecutive_tick_errors = 0,
+                    Err(err) => {
+                        out.consecutive_tick_errors = out.consecutive_tick_errors.saturating_add(1);
+                        warn!(
+                            output = %out.name,
+                            consecutive = out.consecutive_tick_errors,
+                            error = %err,
+                            "renderer tick error"
+                        );
+                        if out.consecutive_tick_errors >= 3 {
+                            needs_device_recovery = true;
+                        }
+                    }
                 }
             }
+        }
+        if needs_device_recovery {
+            warn!("consecutive renderer tick failures; restarting macOS backend");
+            self.exit_reason = RuntimeLoopExit::RestartCurrent;
+            return false;
         }
         if status_dirty {
             self.publish_status();
@@ -1029,28 +1062,31 @@ unsafe extern "C" fn on_start_cb(
     count: u32,
     userdata: *mut c_void,
 ) {
-    let state = &mut *(userdata as *mut MacosRunState<'_>);
-    let slice = if surfaces.is_null() || count == 0 {
-        &[]
-    } else {
-        std::slice::from_raw_parts(surfaces, count as usize)
-    };
-    if let Err(err) = state.start_surfaces(slice) {
-        state.startup_error = Some(err);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let state = &mut *(userdata as *mut MacosRunState<'_>);
+        let slice = if surfaces.is_null() || count == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(surfaces, count as usize)
+        };
+        if let Err(err) = state.start_surfaces(slice) {
+            state.startup_error = Some(err);
+        }
+    }));
 }
 
 unsafe extern "C" fn on_tick_cb(state_ptr: *const WeMacosTickState, userdata: *mut c_void) -> i32 {
-    let run_state = &mut *(userdata as *mut MacosRunState<'_>);
-    let tick_state = &*state_ptr;
-    if run_state.tick(tick_state) {
-        1
-    } else {
-        0
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let run_state = &mut *(userdata as *mut MacosRunState<'_>);
+        let tick_state = &*state_ptr;
+        i32::from(run_state.tick(tick_state))
+    }))
+    .unwrap_or(0)
 }
 
 unsafe extern "C" fn on_stop_cb(userdata: *mut c_void) {
-    let state = &mut *(userdata as *mut MacosRunState<'_>);
-    state.stop_all();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let state = &mut *(userdata as *mut MacosRunState<'_>);
+        state.stop_all();
+    }));
 }

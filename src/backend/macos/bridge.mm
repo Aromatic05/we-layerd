@@ -13,6 +13,18 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <xlocale.h>
+
+static NSString* escape_js_line_separators_ns(NSString* input) {
+    if (!input) return nil;
+    NSString* out = [input stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\\u2028"];
+    return [out stringByReplacingOccurrencesOfString:@"\u2029" withString:@"\\u2029"];
+}
+
+static int format_c_float(char* buf, size_t size, const char* fmt, double value) {
+    // Passing nullptr locale to snprintf_l uses the C locale (always '.' decimal point).
+    return snprintf_l(buf, size, nullptr, fmt, value);
+}
 
 extern "C" {
 
@@ -271,15 +283,18 @@ static NSString* const kWeWebBridgeInitScript = @R"JS(
 - (void)applyPendingState {
     if (!self.webView) return;
     if (self.pendingPropsJson.length > 0) {
+        NSString* safeJson = escape_js_line_separators_ns(self.pendingPropsJson);
         NSString* js = [NSString stringWithFormat:
             @"window.__weweb_applyUserProperties && window.__weweb_applyUserProperties(%@);",
-            self.pendingPropsJson];
+            safeJson];
         [self.webView evaluateJavaScript:js completionHandler:nil];
     }
+    char volBuf[24];
+    format_c_float(volBuf, sizeof(volBuf), "%.3f", static_cast<double>(self.volume));
     NSString* audioJs = [NSString stringWithFormat:
-        @"window.__weweb_setAudio && window.__weweb_setAudio(%s, %.3f);",
+        @"window.__weweb_setAudio && window.__weweb_setAudio(%s, %s);",
         self.muted ? "true" : "false",
-        self.volume];
+        volBuf];
     [self.webView evaluateJavaScript:audioJs completionHandler:nil];
     if (self.paused) {
         [self.webView evaluateJavaScript:@"window.__weweb_setPaused && window.__weweb_setPaused(true);"
@@ -373,11 +388,13 @@ static __weak WeLayerdMacosDelegate* g_active_delegate = nil;
     std::vector<CGDirectDisplayID> dids;
     dids.reserve(screens.count);
 
-    double scale = self.renderScale > 0.0 ? self.renderScale : 1.0;
     for (NSScreen* screen in screens) {
         WeMacosSurfaceInfo info {};
         if (!fill_output_name(screen, &info.display_id, info.name)) continue;
         NSRect frame = screen.frame;
+        double scale = self.renderScale > 0.0
+            ? self.renderScale
+            : std::clamp<double>(screen.backingScaleFactor, 1.0, 2.0);
         uint32_t renderW = (uint32_t)(std::llround(frame.size.width * scale) & ~1LL);
         uint32_t renderH = (uint32_t)(std::llround(frame.size.height * scale) & ~1LL);
         if (renderW < 2) renderW = 2;
@@ -798,7 +815,7 @@ void we_macos_web_push_audio(uint32_t output_idx, const float* samples, uint32_t
         for (uint32_t i = 0; i < count; ++i) {
             if (i > 0) js.push_back(',');
             float v = std::isfinite(samples[i]) ? std::clamp(samples[i], 0.0f, 1.0f) : 0.0f;
-            int len = std::snprintf(num, sizeof(num), "%.3f", v);
+            int len = format_c_float(num, sizeof(num), "%.3f", static_cast<double>(v));
             if (len > 0) js.append(num, static_cast<size_t>(len));
         }
         js += "]);";
@@ -819,10 +836,11 @@ void we_macos_web_apply_properties(uint32_t output_idx, const char* props_json) 
         if (!slot || !slot.webView) return;
         NSString* json = [NSString stringWithUTF8String:props_json];
         if (!json) return;
-        slot.pendingPropsJson = json;
+        NSString* safeJson = escape_js_line_separators_ns(json);
+        slot.pendingPropsJson = safeJson;
         NSString* js = [NSString stringWithFormat:
             @"window.__weweb_applyUserProperties && window.__weweb_applyUserProperties(%@);",
-            json];
+            safeJson];
         [slot.webView evaluateJavaScript:js completionHandler:nil];
     }
 }
@@ -849,10 +867,12 @@ void we_macos_web_set_audio(uint32_t output_idx, uint8_t muted, float volume) {
         if (!slot || !slot.webView) return;
         slot.muted = (muted != 0);
         slot.volume = std::clamp(volume, 0.0f, 1.0f);
+        char volBuf[24];
+        format_c_float(volBuf, sizeof(volBuf), "%.3f", static_cast<double>(slot.volume));
         NSString* js = [NSString stringWithFormat:
-            @"window.__weweb_setAudio && window.__weweb_setAudio(%s, %.3f);",
+            @"window.__weweb_setAudio && window.__weweb_setAudio(%s, %s);",
             slot.muted ? "true" : "false",
-            slot.volume];
+            volBuf];
         [slot.webView evaluateJavaScript:js completionHandler:nil];
     }
 }
@@ -863,11 +883,15 @@ void we_macos_web_pointer_move(uint32_t output_idx, double x_norm, double y_norm
         if (!d) return;
         WeLayerdWebSlot* slot = d.webSlots[@(output_idx)];
         if (!slot || !slot.webView || slot.paused) return;
+        char xBuf[24];
+        char yBuf[24];
+        format_c_float(xBuf, sizeof(xBuf), "%.4f", std::isfinite(x_norm) ? x_norm : 0.0);
+        format_c_float(yBuf, sizeof(yBuf), "%.4f", std::isfinite(y_norm) ? y_norm : 0.0);
         NSString* js = [NSString stringWithFormat:
-            @"(function(){var x=window.innerWidth*%.4f,y=window.innerHeight*%.4f;"
+            @"(function(){var x=window.innerWidth*%s,y=window.innerHeight*%s;"
              "var el=document.elementFromPoint(x,y)||document;"
              "el.dispatchEvent(new MouseEvent('mousemove',{clientX:x,clientY:y,bubbles:true}));})();",
-            x_norm, y_norm];
+            xBuf, yBuf];
         [slot.webView evaluateJavaScript:js completionHandler:nil];
     }
 }
