@@ -1,3 +1,8 @@
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+
 use anyhow::{Context, Result};
 
 use crate::{
@@ -10,7 +15,7 @@ use crate::{
         traits::BackendContext,
         wayland_common::{outputs, surface_role::SurfaceRole},
     },
-    ipc::RuntimeLoopExit,
+    ipc::{ControlCommand, RuntimeLoopExit},
 };
 
 pub(crate) const RENDERER_APP_ID: &str = "io.github.weLayerd.Renderer";
@@ -23,7 +28,15 @@ pub(crate) fn output_window_title(output: &str) -> String {
 
 pub(crate) fn run(ctx: BackendContext<'_>) -> Result<RuntimeLoopExit> {
     let bus_name = ctx.cfg.gnome.extension_dbus_name.clone();
-    let version = wait_for_extension(&bus_name, EXTENSION_STARTUP_WAIT)?;
+    let Some(version) = wait_for_extension(
+        &bus_name,
+        EXTENSION_STARTUP_WAIT,
+        ctx.shutdown_requested.as_ref(),
+        Some(ctx.control_rx),
+    )?
+    else {
+        return Ok(RuntimeLoopExit::Stop);
+    };
     if protocol::supports_output_windows(&version) {
         // One renderer window per output, each pinned by the extension to its
         // own monitor, sharing the layer-shell per-output worker orchestration.
@@ -44,17 +57,32 @@ const EXTENSION_STARTUP_WAIT: std::time::Duration = std::time::Duration::from_se
 /// At login the session can start the daemon before GNOME Shell has finished
 /// enabling extensions (and extensions are off while the screen is locked).
 /// Wait for the extension instead of failing, so the wallpaper is applied as
-/// soon as both sides are up.
-fn wait_for_extension(bus_name: &str, timeout: std::time::Duration) -> Result<String> {
+/// soon as both sides are up. Returns `Ok(None)` immediately if shutdown is requested.
+fn wait_for_extension(
+    bus_name: &str,
+    timeout: std::time::Duration,
+    shutdown_requested: &AtomicBool,
+    control_rx: Option<&mpsc::Receiver<ControlCommand>>,
+) -> Result<Option<String>> {
     let deadline = std::time::Instant::now() + timeout;
     let mut announced = false;
     loop {
+        if shutdown_requested.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        if let Some(rx) = control_rx {
+            while let Ok(cmd) = rx.try_recv() {
+                if matches!(cmd, ControlCommand::Stop) {
+                    return Ok(None);
+                }
+            }
+        }
         match dbus::ping_extension(bus_name) {
             Ok(version) => {
                 if announced {
                     tracing::info!(%version, "GNOME Shell extension is ready");
                 }
-                return Ok(version);
+                return Ok(Some(version));
             }
             Err(error) if std::time::Instant::now() >= deadline => return Err(error),
             Err(_) => {
@@ -65,7 +93,11 @@ fn wait_for_extension(bus_name: &str, timeout: std::time::Duration) -> Result<St
                     );
                     announced = true;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                let sleep_step = remaining.min(std::time::Duration::from_millis(100));
+                if !sleep_step.is_zero() {
+                    std::thread::sleep(sleep_step);
+                }
             }
         }
     }
@@ -104,13 +136,31 @@ mod tests {
 
     #[test]
     fn missing_extension_is_waited_for_then_reported() {
+        let shutdown = std::sync::atomic::AtomicBool::new(false);
         let started = std::time::Instant::now();
         let error = super::wait_for_extension(
             "io.github.weLayerd.DoesNotExist",
             std::time::Duration::from_millis(1200),
+            &shutdown,
+            None,
         )
         .expect_err("a missing extension must eventually fail");
         assert!(started.elapsed() >= std::time::Duration::from_millis(1200));
         assert!(error.to_string().contains("extension is not reachable"));
+    }
+
+    #[test]
+    fn extension_wait_exits_immediately_on_shutdown() {
+        let shutdown = std::sync::atomic::AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        let result = super::wait_for_extension(
+            "io.github.weLayerd.DoesNotExist",
+            std::time::Duration::from_secs(90),
+            &shutdown,
+            None,
+        )
+        .expect("shutdown should exit cleanly");
+        assert_eq!(result, None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
     }
 }

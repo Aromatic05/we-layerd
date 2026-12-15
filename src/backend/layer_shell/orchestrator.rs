@@ -431,16 +431,26 @@ pub(crate) fn run_with_surface(
     let mut workers = BTreeMap::<String, OutputWorker>::new();
     let mut failed_start_retries = BTreeMap::<String, FailedStartRetry>::new();
     let shared_hub = SharedFrameHub::default();
-    let mut last_discovery = Instant::now() - Duration::from_secs(2);
+    let mut topology = match outputs::OutputTopologyMonitor::connect() {
+        Ok(monitor) => Some(monitor),
+        Err(error) => {
+            warn!(%error, "initial Wayland topology monitor unavailable; will retry");
+            None
+        }
+    };
+    let mut last_reconnect_attempt = Instant::now() - Duration::from_secs(2);
 
-    reconcile_live_workers(
+    if let Err(error) = reconcile_live_workers(
         &mut ctx,
         &mut workers,
         &mut failed_start_retries,
         &shared_hub,
         &worker_event_tx,
         &surface,
-    )?;
+        &mut topology,
+    ) {
+        warn!(%error, "initial layer-shell output reconciliation failed; staying in standby");
+    }
 
     loop {
         if ctx.shutdown_requested.load(Ordering::Relaxed) {
@@ -479,6 +489,7 @@ pub(crate) fn run_with_surface(
                         &shared_hub,
                         &worker_event_tx,
                         &surface,
+                        &mut topology,
                     )?;
                 }
                 ControlCommand::Reconfigure => {
@@ -489,6 +500,7 @@ pub(crate) fn run_with_surface(
                         &shared_hub,
                         &worker_event_tx,
                         &surface,
+                        &mut topology,
                     )?;
                 }
                 // Handled globally in the IPC layer; nothing to forward here.
@@ -506,6 +518,7 @@ pub(crate) fn run_with_surface(
                         &shared_hub,
                         &worker_event_tx,
                         &surface,
+                        &mut topology,
                     ) {
                         let _ = request.reply.send(Err(error.to_string()));
                         continue;
@@ -559,8 +572,37 @@ pub(crate) fn run_with_surface(
             (ctx.status_sink)(snapshot);
         }
 
-        if last_discovery.elapsed() >= Duration::from_secs(1) {
-            last_discovery = Instant::now();
+        let mut should_reconcile = false;
+        if let Some(monitor) = topology.as_mut() {
+            match monitor.poll_changes() {
+                Ok(true) => should_reconcile = true,
+                Ok(false) => {}
+                Err(error) => {
+                    warn!(%error, "Wayland output topology monitor disconnected; will reconnect");
+                    topology = None;
+                    last_reconnect_attempt = Instant::now();
+                }
+            }
+        } else if last_reconnect_attempt.elapsed() >= Duration::from_secs(1) {
+            last_reconnect_attempt = Instant::now();
+            match outputs::OutputTopologyMonitor::connect() {
+                Ok(monitor) => {
+                    topology = Some(monitor);
+                    should_reconcile = true;
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "Wayland output topology monitor reconnect failed");
+                }
+            }
+        }
+
+        let now = Instant::now();
+        let retry_due = workers
+            .values()
+            .any(|worker| worker.handle.is_none() && failed_worker_retry_due(worker.retry_at, now))
+            || failed_start_retries.values().any(|retry| now >= retry.retry_at);
+
+        if should_reconcile || retry_due {
             if let Err(error) = reconcile_live_workers(
                 &mut ctx,
                 &mut workers,
@@ -568,6 +610,7 @@ pub(crate) fn run_with_surface(
                 &shared_hub,
                 &worker_event_tx,
                 &surface,
+                &mut topology,
             ) {
                 warn!(%error, "failed to reconcile layer-shell outputs; keeping existing workers");
             }
@@ -584,16 +627,25 @@ fn reconcile_live_workers(
     shared_hub: &SharedFrameHub,
     worker_event_tx: &mpsc::Sender<WorkerExit>,
     surface: &WorkerSurface,
+    topology: &mut Option<outputs::OutputTopologyMonitor>,
 ) -> Result<()> {
     let desired_config = ctx
         .desired_cfg
         .lock()
         .map_err(|_| anyhow::anyhow!("desired config lock poisoned"))?
         .clone();
+    if topology.is_none() {
+        if let Ok(monitor) = outputs::OutputTopologyMonitor::connect() {
+            *topology = Some(monitor);
+        }
+    }
     let (desired, spec_errors) = if matches!(surface, WorkerSurface::LayerShell)
         && desired_config.general.multi_output_mode != MultiOutputMode::Independent
     {
-        let layouts = outputs::list_output_layouts()?;
+        let layouts = match topology.as_ref() {
+            Some(monitor) => monitor.layouts(),
+            None => outputs::list_output_layouts().unwrap_or_default(),
+        };
         if layouts.len() >= 2 {
             match build_shared_output_specs(&desired_config, &layouts) {
                 Ok(specs) => (specs, BTreeMap::new()),
@@ -608,7 +660,10 @@ fn reconcile_live_workers(
             build_output_specs_with_errors(&desired_config, &names)
         }
     } else {
-        let discovered = outputs::list_output_names()?;
+        let discovered = match topology.as_ref() {
+            Some(monitor) => monitor.names(),
+            None => outputs::list_output_names().unwrap_or_default(),
+        };
         build_output_specs_with_errors(&desired_config, &discovered)
     };
     let now = Instant::now();

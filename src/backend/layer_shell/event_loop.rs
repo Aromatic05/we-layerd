@@ -1183,13 +1183,23 @@ pub(crate) fn run_follower_output(
                     status_sink(state.snapshot());
                     return Ok(exit);
                 }
-                ControlCommand::Pause
-                | ControlCommand::Resume
-                | ControlCommand::Mute
-                | ControlCommand::Unmute
-                | ControlCommand::LiveUpdate => {}
+                ControlCommand::Pause => {
+                    let was_paused = state.pause_state.effective();
+                    state.pause_state.set_manual(true);
+                    apply_pause_state(&mut state, was_paused);
+                    status_sink(state.snapshot());
+                }
+                ControlCommand::Resume => {
+                    let was_paused = state.pause_state.effective();
+                    state.pause_state.set_manual(false);
+                    apply_pause_state(&mut state, was_paused);
+                    status_sink(state.snapshot());
+                }
+                ControlCommand::Mute | ControlCommand::Unmute | ControlCommand::LiveUpdate => {}
             }
         }
+
+        let _ = apply_host_integrations(&mut state, &ctx.host_integrations);
 
         let input_events = state.pending_input_events.drain();
         if !input_events.is_empty() {
@@ -1197,6 +1207,11 @@ pub(crate) fn run_follower_output(
         }
 
         state.collect_released_buffers();
+        if state.frame_stats.presented > 0
+            && state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+        {
+            surface::step_fade_transition(&mut state, &qh, Instant::now(), true);
+        }
         receiver.set_reusable_mask(state.reusable_buffer_mask());
 
         if can_present_next_frame(&state) {
@@ -1232,9 +1247,19 @@ pub(crate) fn run_follower_output(
             },
             libc::pollfd { fd: wakeup_fd, events: renderer_poll_events(&state), revents: 0 },
         ];
-        let poll_result = poll_wayland(&mut poll_fds, 100)?;
+        let timeout_ms = if state.fade_transition.as_ref().is_some_and(FadeTransition::is_active) {
+            16
+        } else {
+            100
+        };
+        let poll_result = poll_wayland(&mut poll_fds, timeout_ms)?;
         if poll_result <= 0 {
             drop(read_guard);
+            if state.frame_stats.presented > 0
+                && state.fade_transition.as_ref().is_some_and(FadeTransition::is_active)
+            {
+                surface::step_fade_transition(&mut state, &qh, Instant::now(), true);
+            }
             continue;
         }
         if (poll_fds[0].revents & libc::POLLIN) != 0 {

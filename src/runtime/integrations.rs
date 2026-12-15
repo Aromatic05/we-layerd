@@ -1138,11 +1138,34 @@ fn spawn_power_collector(
         .name("we-layerd-power".to_string())
         .spawn(move || {
             while !shutdown.load(Ordering::Relaxed) {
-                let adaptive = desired_cfg.lock().map(|cfg| cfg.adaptive).unwrap_or_default();
-                let reading = detect_system_power_reading();
-                shared.update_power(reading, adaptive);
-                shared.update_appearance(detect_desktop_appearance());
-                let sleep_chunks = if adaptive.is_disabled() { 8 } else { 4 };
+                let (adaptive, needs_power, needs_appearance) = desired_cfg
+                    .lock()
+                    .map(|cfg| {
+                        let scene_needs_power = cfg.scenes.enabled
+                            && cfg.scenes.rules.iter().any(|rule| rule.power.is_some());
+                        let scene_needs_appearance = cfg.scenes.enabled
+                            && cfg.scenes.rules.iter().any(|rule| rule.appearance.is_some());
+                        let adaptive_needs_power = !cfg.adaptive.is_disabled();
+                        (
+                            cfg.adaptive,
+                            adaptive_needs_power || scene_needs_power,
+                            scene_needs_appearance,
+                        )
+                    })
+                    .unwrap_or((AdaptiveConfig::default(), false, false));
+
+                if needs_power {
+                    let reading = detect_system_power_reading();
+                    shared.update_power(reading, adaptive);
+                } else {
+                    shared.update_power(PowerReading::default(), adaptive);
+                }
+                if needs_appearance {
+                    shared.update_appearance(detect_desktop_appearance());
+                } else {
+                    shared.update_appearance(None);
+                }
+                let sleep_chunks = if needs_power || needs_appearance { 4 } else { 8 };
                 for _ in 0..sleep_chunks {
                     if shutdown.load(Ordering::Relaxed) {
                         break;

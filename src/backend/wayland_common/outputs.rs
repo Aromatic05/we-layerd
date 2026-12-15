@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io::ErrorKind, os::fd::AsRawFd};
 
 use anyhow::{anyhow, Context, Result};
 use wayland_client::{
+    backend::WaylandError,
     protocol::{
         wl_output::{self, WlOutput},
         wl_registry,
     },
-    Connection, Dispatch, QueueHandle,
+    Connection, Dispatch, EventQueue, QueueHandle,
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{
     zxdg_output_manager_v1::ZxdgOutputManagerV1,
@@ -286,6 +287,258 @@ fn probe_outputs() -> Result<OutputProbe> {
         return Err(anyhow!("compositor did not expose any named wl_output"));
     }
     Ok(probe)
+}
+
+#[derive(Default)]
+struct MonitorState {
+    xdg_output_manager: Option<ZxdgOutputManagerV1>,
+    wl_outputs: BTreeMap<u32, WlOutput>,
+    xdg_outputs: BTreeMap<u32, ZxdgOutputV1>,
+    names: BTreeMap<u32, String>,
+    modes: BTreeMap<u32, (i32, i32)>,
+    positions: BTreeMap<u32, (i32, i32)>,
+    logical_positions: BTreeMap<u32, (i32, i32)>,
+    logical_sizes: BTreeMap<u32, (i32, i32)>,
+    rotated: BTreeMap<u32, bool>,
+    pending_xdg_binds: Vec<(u32, WlOutput)>,
+    dirty: bool,
+    new_global_added: bool,
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for MonitorState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _data: &(),
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global { name, interface, version } => {
+                if interface == "zxdg_output_manager_v1" && state.xdg_output_manager.is_none() {
+                    let mgr = registry.bind::<ZxdgOutputManagerV1, _, _>(name, version.min(3), qh, ());
+                    for (out_name, wl_out) in state.pending_xdg_binds.drain(..) {
+                        let xdg = mgr.get_xdg_output(&wl_out, qh, out_name);
+                        state.xdg_outputs.insert(out_name, xdg);
+                    }
+                    state.xdg_output_manager = Some(mgr);
+                } else if interface == "wl_output" && version >= 4 {
+                    let output = registry.bind::<WlOutput, _, _>(name, 4, qh, name);
+                    if let Some(mgr) = state.xdg_output_manager.as_ref() {
+                        let xdg = mgr.get_xdg_output(&output, qh, name);
+                        state.xdg_outputs.insert(name, xdg);
+                    } else {
+                        state.pending_xdg_binds.push((name, output.clone()));
+                    }
+                    state.wl_outputs.insert(name, output);
+                    state.dirty = true;
+                    state.new_global_added = true;
+                }
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                let removed = state.wl_outputs.remove(&name).is_some()
+                    | state.names.remove(&name).is_some();
+                state.xdg_outputs.remove(&name);
+                state.modes.remove(&name);
+                state.positions.remove(&name);
+                state.logical_positions.remove(&name);
+                state.logical_sizes.remove(&name);
+                state.rotated.remove(&name);
+                state.pending_xdg_binds.retain(|(n, _)| *n != name);
+                if removed {
+                    state.dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, u32> for MonitorState {
+    fn event(
+        state: &mut Self,
+        _proxy: &WlOutput,
+        event: wl_output::Event,
+        global_name: &u32,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_output::Event::Name { name } => {
+                if state.names.insert(*global_name, name.clone()).as_deref() != Some(name.as_str()) {
+                    state.dirty = true;
+                }
+            }
+            wl_output::Event::Mode { flags, width, height, .. } => {
+                let current = matches!(flags, wayland_client::WEnum::Value(f) if f.contains(wl_output::Mode::Current));
+                if current && state.modes.insert(*global_name, (width, height)) != Some((width, height)) {
+                    state.dirty = true;
+                }
+            }
+            wl_output::Event::Geometry { x, y, transform, .. } => {
+                if state.positions.insert(*global_name, (x, y)) != Some((x, y)) {
+                    state.dirty = true;
+                }
+                let rotated = matches!(
+                    transform,
+                    wayland_client::WEnum::Value(
+                        wl_output::Transform::_90
+                            | wl_output::Transform::_270
+                            | wl_output::Transform::Flipped90
+                            | wl_output::Transform::Flipped270
+                    )
+                );
+                if state.rotated.insert(*global_name, rotated) != Some(rotated) {
+                    state.dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZxdgOutputManagerV1, ()> for MonitorState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZxdgOutputManagerV1,
+        _event: <ZxdgOutputManagerV1 as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZxdgOutputV1, u32> for MonitorState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        global_name: &u32,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zxdg_output_v1::Event::LogicalPosition { x, y }
+                if state.logical_positions.insert(*global_name, (x, y)) != Some((x, y)) =>
+            {
+                state.dirty = true;
+            }
+            zxdg_output_v1::Event::LogicalSize { width, height }
+                if state.logical_sizes.insert(*global_name, (width, height))
+                    != Some((width, height)) =>
+            {
+                state.dirty = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Persistent Wayland `wl_registry` monitor that tracks output hotplug and mode/layout changes
+/// over a single connection without opening a fresh Wayland connection every second.
+pub(crate) struct OutputTopologyMonitor {
+    _conn: Connection,
+    _registry: wl_registry::WlRegistry,
+    queue: EventQueue<MonitorState>,
+    state: MonitorState,
+}
+
+impl OutputTopologyMonitor {
+    pub(crate) fn connect() -> Result<Self> {
+        let conn = connection::connect_to_env()?;
+        let mut queue = conn.new_event_queue::<MonitorState>();
+        let qh = queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let mut state = MonitorState::default();
+        queue.roundtrip(&mut state).context("failed to read initial Wayland registry globals")?;
+        queue.roundtrip(&mut state).context("failed to read initial Wayland output properties")?;
+        state.dirty = false;
+        state.new_global_added = false;
+        Ok(Self { _conn: conn, _registry: registry, queue, state })
+    }
+
+    /// Non-blocking poll for `wl_registry`/`wl_output`/`zxdg_output_v1` events.
+    /// Returns `Ok(true)` if output topology or geometry changed since the previous poll.
+    pub(crate) fn poll_changes(&mut self) -> Result<bool> {
+        match self.queue.flush() {
+            Ok(()) => {}
+            Err(WaylandError::Io(err)) if err.kind() == ErrorKind::WouldBlock => {}
+            Err(err) => return Err(err).context("output topology monitor flush failed"),
+        }
+        self.queue
+            .dispatch_pending(&mut self.state)
+            .context("output topology monitor dispatch failed")?;
+
+        if let Some(read_guard) = self.queue.prepare_read() {
+            let mut pfd = libc::pollfd {
+                fd: read_guard.connection_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
+            if ready > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+                read_guard.read().context("output topology monitor read failed")?;
+                self.queue
+                    .dispatch_pending(&mut self.state)
+                    .context("output topology monitor dispatch failed")?;
+            } else {
+                drop(read_guard);
+            }
+        }
+
+        if std::mem::take(&mut self.state.new_global_added) {
+            self.queue
+                .roundtrip(&mut self.state)
+                .context("output topology monitor failed to fetch new output properties")?;
+        }
+        Ok(std::mem::take(&mut self.state.dirty))
+    }
+
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.state.names.values().cloned().collect()
+    }
+
+    pub(crate) fn layouts(&self) -> Vec<OutputLayout> {
+        self.state
+            .names
+            .iter()
+            .map(|(global, name)| {
+                let (raw_w, raw_h) = self.state.modes.get(global).copied().unwrap_or((0, 0));
+                let (pixel_w, pixel_h) = if self.state.rotated.get(global).copied().unwrap_or(false)
+                {
+                    (raw_h.max(0) as u32, raw_w.max(0) as u32)
+                } else {
+                    (raw_w.max(0) as u32, raw_h.max(0) as u32)
+                };
+                let (x, y) = self
+                    .state
+                    .logical_positions
+                    .get(global)
+                    .or_else(|| self.state.positions.get(global))
+                    .copied()
+                    .unwrap_or((0, 0));
+                let (layout_w, layout_h) = self
+                    .state
+                    .logical_sizes
+                    .get(global)
+                    .copied()
+                    .filter(|(w, h)| *w > 0 && *h > 0)
+                    .map(|(w, h)| (w as u32, h as u32))
+                    .unwrap_or((pixel_w.max(1), pixel_h.max(1)));
+                OutputLayout {
+                    name: name.clone(),
+                    x,
+                    y,
+                    layout_width: layout_w,
+                    layout_height: layout_h,
+                    pixel_width: pixel_w,
+                    pixel_height: pixel_h,
+                }
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

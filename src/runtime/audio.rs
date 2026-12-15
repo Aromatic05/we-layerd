@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::{
     thread,
@@ -35,6 +35,37 @@ impl StereoSpectrum {
     }
 }
 
+const MAX_SPECTRUM_WINDOW_FRAMES: usize = 4096;
+
+fn cached_full_hann_window() -> &'static ([f32; MAX_SPECTRUM_WINDOW_FRAMES], f32) {
+    static WINDOW: OnceLock<([f32; MAX_SPECTRUM_WINDOW_FRAMES], f32)> = OnceLock::new();
+    WINDOW.get_or_init(|| {
+        let mut weights = [0.0_f32; MAX_SPECTRUM_WINDOW_FRAMES];
+        let mut sum = 0.0_f32;
+        let denom = (MAX_SPECTRUM_WINDOW_FRAMES - 1) as f32;
+        for (index, slot) in weights.iter_mut().enumerate() {
+            let phase = std::f32::consts::TAU * index as f32 / denom;
+            let value = 0.5 - 0.5 * phase.cos();
+            *slot = value;
+            sum += value;
+        }
+        (weights, sum)
+    })
+}
+
+fn cached_goertzel_coefficients() -> &'static [f32; AUDIO_SPECTRUM_BINS] {
+    static COEFFS: OnceLock<[f32; AUDIO_SPECTRUM_BINS]> = OnceLock::new();
+    COEFFS.get_or_init(|| {
+        let mut coeffs = [0.0_f32; AUDIO_SPECTRUM_BINS];
+        for (bin, slot) in coeffs.iter_mut().enumerate() {
+            // omega = 2*pi * (nyquist * bin / N_BINS) / sample_rate = pi * bin / N_BINS
+            let omega = std::f32::consts::PI * bin as f32 / AUDIO_SPECTRUM_BINS as f32;
+            *slot = 2.0 * omega.cos();
+        }
+        coeffs
+    })
+}
+
 pub(crate) fn spectrum_from_interleaved_pcm(samples: &[f32], sample_rate: u32) -> StereoSpectrum {
     let mut left = [0.0; AUDIO_SPECTRUM_BINS];
     let mut right = [0.0; AUDIO_SPECTRUM_BINS];
@@ -42,34 +73,40 @@ pub(crate) fn spectrum_from_interleaved_pcm(samples: &[f32], sample_rate: u32) -
         return StereoSpectrum { left, right };
     }
 
-    let frame_count = (samples.len() / 2).min(4096);
+    let frame_count = (samples.len() / 2).min(MAX_SPECTRUM_WINDOW_FRAMES);
     if frame_count < 2 {
         return StereoSpectrum { left, right };
     }
     let start_frame = samples.len() / 2 - frame_count;
-    let mut window_sum = 0.0_f32;
-    let mut window = Vec::with_capacity(frame_count);
-    for index in 0..frame_count {
-        let phase = std::f32::consts::TAU * index as f32 / (frame_count - 1) as f32;
-        let value = 0.5 - 0.5 * phase.cos();
-        window.push(value);
-        window_sum += value;
-    }
+    let mut dynamic_window = Vec::new();
+    let (window, window_sum): (&[f32], f32) = if frame_count == MAX_SPECTRUM_WINDOW_FRAMES {
+        let (weights, sum) = cached_full_hann_window();
+        (weights.as_slice(), *sum)
+    } else {
+        dynamic_window.reserve(frame_count);
+        let mut sum = 0.0_f32;
+        let denom = (frame_count - 1) as f32;
+        for index in 0..frame_count {
+            let phase = std::f32::consts::TAU * index as f32 / denom;
+            let value = 0.5 - 0.5 * phase.cos();
+            dynamic_window.push(value);
+            sum += value;
+        }
+        (dynamic_window.as_slice(), sum)
+    };
     if window_sum <= f32::EPSILON {
         return StereoSpectrum { left, right };
     }
 
-    let nyquist = sample_rate as f32 * 0.5;
-    for exported_bin in 0..AUDIO_SPECTRUM_BINS {
-        let frequency = nyquist * exported_bin as f32 / AUDIO_SPECTRUM_BINS as f32;
-        let omega = std::f32::consts::TAU * frequency / sample_rate as f32;
-        let coefficient = 2.0 * omega.cos();
+    let normalize = 2.0 / window_sum;
+    let coeffs = cached_goertzel_coefficients();
+    for (exported_bin, &coefficient) in coeffs.iter().enumerate() {
         let mut left_prev = 0.0_f32;
         let mut left_prev2 = 0.0_f32;
         let mut right_prev = 0.0_f32;
         let mut right_prev2 = 0.0_f32;
 
-        for (offset, weight) in window.iter().copied().enumerate() {
+        for (offset, &weight) in window.iter().enumerate() {
             let frame = start_frame + offset;
             let left_sample = samples[frame * 2] * weight;
             let right_sample = samples[frame * 2 + 1] * weight;
@@ -81,7 +118,6 @@ pub(crate) fn spectrum_from_interleaved_pcm(samples: &[f32], sample_rate: u32) -
             right_prev = right_current;
         }
 
-        let normalize = 2.0 / window_sum;
         let left_power =
             left_prev2 * left_prev2 + left_prev * left_prev - coefficient * left_prev * left_prev2;
         let right_power = right_prev2 * right_prev2 + right_prev * right_prev
