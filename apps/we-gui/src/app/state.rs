@@ -313,7 +313,7 @@ pub(crate) enum Message {
     AspectConfirmCancel,
     OutputGeometryLoaded(Result<Vec<crate::services::runtime::OutputGeometry>, String>),
     ToggleOutput(String),
-    LiveUpdateCompleted,
+    LiveUpdateCompleted(Result<(), String>),
     DismissNotice,
     EscapePressed,
     RunDoctor,

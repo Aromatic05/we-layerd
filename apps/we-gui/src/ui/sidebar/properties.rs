@@ -341,20 +341,53 @@ fn control<'a>(
         }
         UserPropertyKind::Color => {
             let color = color_preview(current);
-            row![
-                container(text("")).width(30).height(30).style(move |_| container::Style {
-                    background: Some(Background::Color(color)),
-                    border: Border {
-                        radius: 5.0.into(),
-                        width: 1.0,
-                        color: colors().outline
-                    },
-                    ..Default::default()
+            let r = (color.r * 255.0).round() as u8;
+            let g = (color.g * 255.0).round() as u8;
+            let b = (color.b * 255.0).round() as u8;
+            let hex = format!("#{r:02X}{g:02X}{b:02X}");
+            let key_r = property.key.clone();
+            let key_g = property.key.clone();
+            let key_b = property.key.clone();
+            let key_text = property.key.clone();
+            column![
+                row![
+                    container(text("")).width(30).height(30).style(move |_| container::Style {
+                        background: Some(Background::Color(color)),
+                        border: Border {
+                            radius: 6.0.into(),
+                            width: 1.0,
+                            color: colors().outline
+                        },
+                        ..Default::default()
+                    }),
+                    text(hex).size(12).color(colors().fg_dim),
+                    text_input("#RRGGBB / 0.0 0.5 1.0", &value_text(current))
+                        .id(format!("detail.property.{}.value", property.key))
+                        .on_input(move |raw| DetailMessage::PropertyChanged {
+                            key: key_text.clone(),
+                            value: Value::String(normalize_color_input(&raw)),
+                        })
+                        .padding([9, 10])
+                        .size(14)
+                        .width(Fill)
+                        .style(detail::md_text_input_style),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                color_channel_slider("R", r, move |nr| DetailMessage::PropertyChanged {
+                    key: key_r.clone(),
+                    value: Value::String(format_rgb_normalized(nr, g, b)),
                 }),
-                text_control(property, current, language.text(Text::Value)),
+                color_channel_slider("G", g, move |ng| DetailMessage::PropertyChanged {
+                    key: key_g.clone(),
+                    value: Value::String(format_rgb_normalized(r, ng, b)),
+                }),
+                color_channel_slider("B", b, move |nb| DetailMessage::PropertyChanged {
+                    key: key_b.clone(),
+                    value: Value::String(format_rgb_normalized(r, g, nb)),
+                }),
             ]
-            .spacing(10)
-            .align_y(Alignment::Center)
+            .spacing(6)
             .into()
         }
         UserPropertyKind::Text => text_control(property, current, language.text(Text::Value)),
@@ -414,10 +447,50 @@ fn value_text(value: &Value) -> String {
     }
 }
 
+fn color_channel_slider<'a>(
+    label: &'static str,
+    value: u8,
+    on_change: impl Fn(u8) -> DetailMessage + 'a,
+) -> Element<'a, DetailMessage> {
+    row![
+        text(label).size(11).color(colors().fg_dim).width(14),
+        slider(0..=255, value, on_change).style(detail::md_slider_style).width(Fill),
+        text(format!("{value:3}")).size(11).color(colors().fg_dim).width(26),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn format_rgb_normalized(r: u8, g: u8, b: u8) -> String {
+    format!("{:.3} {:.3} {:.3}", f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)
+}
+
+fn parse_hex_color(raw: &str) -> Option<(u8, u8, u8)> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn normalize_color_input(raw: &str) -> String {
+    if let Some((r, g, b)) = parse_hex_color(raw) {
+        format_rgb_normalized(r, g, b)
+    } else {
+        raw.to_string()
+    }
+}
+
 fn color_preview(value: &Value) -> Color {
-    let values = value
-        .as_str()
-        .unwrap_or("")
+    let raw = value.as_str().unwrap_or("");
+    if let Some((r, g, b)) = parse_hex_color(raw) {
+        return Color::from_rgb8(r, g, b);
+    }
+    let values = raw
         .split_whitespace()
         .filter_map(|part| part.parse::<f32>().ok())
         .take(3)
@@ -557,5 +630,13 @@ mod tests {
             assert_eq!(tree.children.len(), 2);
             assert_eq!(input_state(&mut tree.children[0]).unwrap().is_focused(), focused == 1);
         }
+    }
+
+    #[test]
+    fn hex_color_input_normalizes_to_renderer_rgb_floats() {
+        assert_eq!(normalize_color_input("#FF8000"), "1.000 0.502 0.000");
+        assert_eq!(normalize_color_input("0.25 0.5 1.0"), "0.25 0.5 1.0");
+        assert_eq!(parse_hex_color("#00ff10"), Some((0, 255, 16)));
+        assert_eq!(parse_hex_color("#123"), None);
     }
 }

@@ -64,11 +64,16 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
         _ => {}
     }
     if let DetailMessage::PickPath { key, directory } = message {
-        let title = app.language.text(crate::domain::i18n::Text::SelectPropertyPath);
+        let title = app.language.text(crate::domain::i18n::Text::SelectPropertyPath).to_string();
         return Task::perform(
             async move {
-                let dialog = rfd::FileDialog::new().set_title(title);
-                let path = if directory { dialog.pick_folder() } else { dialog.pick_file() };
+                let path = tokio::task::spawn_blocking(move || {
+                    let dialog = rfd::FileDialog::new().set_title(&title);
+                    if directory { dialog.pick_folder() } else { dialog.pick_file() }
+                })
+                .await
+                .ok()
+                .flatten();
                 DetailMessage::PathPicked { key, path: path.map(|path| path.display().to_string()) }
             },
             Message::Detail,
@@ -172,7 +177,10 @@ pub(crate) fn update(app: &mut App, message: wallpaper_detail::DetailMessage) ->
     Task::none()
 }
 
-pub(crate) fn on_live_update_completed(app: &mut App) -> Task<Message> {
+pub(crate) fn on_live_update_completed(app: &mut App, result: Result<(), String>) -> Task<Message> {
+    if let Err(error) = result {
+        app.set_notice(NoticeLevel::Warning, error);
+    }
     if app.live_update_dirty && app.selected_wallpaper_is_running() && app.layerd_available {
         app.live_update_dirty = false;
         return dispatch_live_update(app);
@@ -183,11 +191,6 @@ pub(crate) fn on_live_update_completed(app: &mut App) -> Task<Message> {
 }
 
 fn schedule_live_update(app: &mut App) -> Task<Message> {
-    if let Err(error) = persist_playback_config(app) {
-        app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
-        eprintln!("failed to save config: {error}");
-        return Task::none();
-    }
     if app.live_update_in_flight {
         app.live_update_dirty = true;
         return Task::none();
@@ -206,9 +209,11 @@ fn dispatch_live_update(app: &mut App) -> Task<Message> {
     let config_path = app.config_path.clone();
     Task::perform(
         async move {
-            let _ = runtime::try_switch(&config_path);
+            tokio::task::spawn_blocking(move || runtime::try_switch_result(&config_path))
+                .await
+                .unwrap_or_else(|err| Err(format!("live update task failed: {err}")))
         },
-        |()| Message::LiveUpdateCompleted,
+        Message::LiveUpdateCompleted,
     )
 }
 

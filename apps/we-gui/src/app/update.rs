@@ -32,7 +32,7 @@ use crate::{
 };
 
 use super::{
-    detail_update::{persist_playback_config, persist_wallpaper_profiles, set_resolution_inputs},
+    detail_update::{persist_playback_config, set_resolution_inputs},
     state::OutputRuntimeState,
     App, Message,
 };
@@ -312,16 +312,31 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PickAssetsPath => {
-            let title = app.language.text(crate::domain::i18n::Text::SelectAssetsDirectory);
+            let title = app.language.text(crate::domain::i18n::Text::SelectAssetsDirectory).to_string();
             Task::perform(
-                async move { rfd::FileDialog::new().set_title(title).pick_folder() },
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        rfd::FileDialog::new().set_title(&title).pick_folder()
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
                 Message::AssetsPathPicked,
             )
         }
         Message::PickWorkshopPath => {
-            let title = app.language.text(crate::domain::i18n::Text::SelectWorkshopDirectory);
+            let title =
+                app.language.text(crate::domain::i18n::Text::SelectWorkshopDirectory).to_string();
             Task::perform(
-                async move { rfd::FileDialog::new().set_title(title).pick_folder() },
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        rfd::FileDialog::new().set_title(&title).pick_folder()
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
                 Message::WorkshopPathPicked,
             )
         }
@@ -1056,7 +1071,9 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::LiveUpdateCompleted => super::detail_update::on_live_update_completed(app),
+        Message::LiveUpdateCompleted(result) => {
+            super::detail_update::on_live_update_completed(app, result)
+        }
         Message::DismissNotice => {
             app.notice = None;
             Task::none()
@@ -1438,10 +1455,6 @@ pub(super) fn select_wallpaper(app: &mut App, index: usize, show_details: bool) 
     set_resolution_inputs(app, &profile);
     app.fps_input = profile.fps.to_string();
     sync_selected_outputs_for_wallpaper(app);
-    if let Err(error) = persist_wallpaper_profiles(app) {
-        app.set_status_notice(NoticeLevel::Error, RuntimeStatus::ConfigSaveFailed(error.clone()));
-        eprintln!("failed to save config: {error}");
-    }
     if show_details {
         app.sidebar = Some(Sidebar::Detail);
         app.detail_tab = wallpaper_detail::DetailTab::Actions;

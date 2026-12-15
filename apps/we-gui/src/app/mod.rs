@@ -888,7 +888,8 @@ mod tests {
         use crate::ui::sidebar::detail::DetailMessage;
         let mut app = property_test_app();
         property_fixture(&mut app);
-        let before = std::fs::read(&app.config_path).unwrap();
+        let before = std::fs::read(&app.config_path).ok();
+        assert_eq!(before, None, "passive wallpaper selection must not write config.toml");
         let profiles = app.launch_settings.wallpapers.clone();
         for message in [
             DetailMessage::PropertySearchChanged("amount".into()),
@@ -900,12 +901,12 @@ mod tests {
         assert_eq!(app.property_filter.query, "amount");
         assert!(app.property_filter.modified_only && app.property_filter.show_internal);
         assert_eq!(app.launch_settings.wallpapers, profiles);
-        assert_eq!(std::fs::read(&app.config_path).unwrap(), before);
+        assert_eq!(std::fs::read(&app.config_path).ok(), before);
         let _ = super::detail_update::update(&mut app, DetailMessage::ClearPropertyFilters);
         assert!(app.property_filter.query.is_empty());
         assert!(!app.property_filter.modified_only);
         assert!(app.property_filter.show_internal);
-        assert_eq!(std::fs::read(&app.config_path).unwrap(), before);
+        assert_eq!(std::fs::read(&app.config_path).ok(), before);
         // Selecting the same wallpaper preserves filters; switching wallpapers clears them.
         let _ = update::update(&mut app, Message::SelectWallpaper(0));
         assert!(app.property_filter.show_internal);

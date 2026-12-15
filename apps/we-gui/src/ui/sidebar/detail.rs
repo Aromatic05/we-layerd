@@ -129,47 +129,45 @@ pub fn view(state: DetailViewState<'_>) -> Element<'_, DetailMessage> {
         }
     };
 
-    let actions = container(
-        row![
-            container(icon_action(
-                include_bytes!("../../../assets/icons/check.svg"),
-                colors().on_accent,
-                language.text(Text::ApplyAndPlay),
-                DetailMessage::Apply,
-                primary_button_style,
-            ))
-            .id("detail.apply-and-play"),
-            container(icon_action(
-                if !is_running || is_paused {
-                    include_bytes!("../../../assets/icons/play_arrow.svg")
-                } else {
-                    include_bytes!("../../../assets/icons/pause.svg")
-                },
-                colors().on_accent_container,
-                if !is_running || is_paused {
-                    language.text(Text::Play)
-                } else {
-                    language.text(Text::Pause)
-                },
-                DetailMessage::TogglePlayback,
-                tonal_button_style,
-            ))
-            .id("detail.toggle-playback"),
-            container(icon_action(
-                include_bytes!("../../../assets/icons/stop.svg"),
-                colors().accent,
-                language.text(Text::Stop),
-                DetailMessage::Stop,
-                outlined_button_style,
-            ))
-            .id("detail.stop"),
-        ]
-        .spacing(12)
-        .wrap()
-        .vertical_spacing(8),
-    )
-    .width(Fill)
-    .align_x(Horizontal::Right);
+    let mut action_row = row![container(icon_action(
+        include_bytes!("../../../assets/icons/check.svg"),
+        colors().on_accent,
+        language.text(Text::ApplyAndPlay),
+        DetailMessage::Apply,
+        primary_button_style,
+    ))
+    .id("detail.apply-and-play")]
+    .spacing(12);
+    if is_running || is_paused {
+        action_row = action_row
+            .push(
+                container(icon_action(
+                    if is_paused {
+                        include_bytes!("../../../assets/icons/play_arrow.svg")
+                    } else {
+                        include_bytes!("../../../assets/icons/pause.svg")
+                    },
+                    colors().on_accent_container,
+                    if is_paused { language.text(Text::Play) } else { language.text(Text::Pause) },
+                    DetailMessage::TogglePlayback,
+                    tonal_button_style,
+                ))
+                .id("detail.toggle-playback"),
+            )
+            .push(
+                container(icon_action(
+                    include_bytes!("../../../assets/icons/stop.svg"),
+                    colors().accent,
+                    language.text(Text::Stop),
+                    DetailMessage::Stop,
+                    outlined_button_style,
+                ))
+                .id("detail.stop"),
+            );
+    }
+    let actions = container(action_row.wrap().vertical_spacing(8))
+        .width(Fill)
+        .align_x(Horizontal::Right);
 
     let mut content = column![
         row![
@@ -310,22 +308,24 @@ fn actions_view<'a>(
         .padding([10, 0])
         .into()
     };
-    let presentation = section(
-        language.text(Text::Display),
-        column![
-            field_label(language.text(Text::ApplyToDisplays)),
-            output_chips(outputs, selected_outputs, language),
-            field_label(language.text(Text::RenderResolution)),
-            container(
-                pick_list(resolution_options, selected_resolution, |option| {
-                    DetailMessage::ResolutionModeChanged(option.value)
-                },)
-                .padding([14, 10])
-                .width(Fill)
-                .style(md_pick_list_style)
-                .menu_style(md_menu_style),
-            )
-            .id("detail.resolution-mode"),
+    let mut presentation_col = column![
+        field_label(language.text(Text::ApplyToDisplays)),
+        output_chips(outputs, selected_outputs, language),
+        field_label(language.text(Text::RenderResolution)),
+        container(
+            pick_list(resolution_options, selected_resolution, |option| {
+                DetailMessage::ResolutionModeChanged(option.value)
+            })
+            .padding([14, 10])
+            .width(Fill)
+            .style(md_pick_list_style)
+            .menu_style(md_menu_style),
+        )
+        .id("detail.resolution-mode"),
+    ]
+    .spacing(10);
+    if resolution_mode == ResolutionMode::Fixed {
+        presentation_col = presentation_col.push(
             row![
                 text_input(language.text(Text::Width), resolution_width)
                     .id("detail.resolution-width")
@@ -341,34 +341,41 @@ fn actions_view<'a>(
                     .style(md_text_input_style),
             ]
             .spacing(8),
-            field_label(language.text(Text::Scaling)),
-            container(
-                pick_list(fill_options, selected_fill, |option| DetailMessage::FillModeChanged(
-                    option.value
-                ))
-                .padding([14, 10])
-                .width(Fill)
-                .style(md_pick_list_style)
-                .menu_style(md_menu_style),
-            )
-            .id("detail.scaling"),
-            field_label(language.text(Text::Rotation)),
-            container(
-                pick_list(
-                    vec![Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270],
-                    Some(settings.rotation_degrees),
-                    DetailMessage::RotationChanged
+        );
+    }
+    let presentation = section(
+        language.text(Text::Display),
+        presentation_col
+            .push(field_label(language.text(Text::Scaling)))
+            .push(
+                container(
+                    pick_list(fill_options, selected_fill, |option| {
+                        DetailMessage::FillModeChanged(option.value)
+                    })
+                    .padding([14, 10])
+                    .width(Fill)
+                    .style(md_pick_list_style)
+                    .menu_style(md_menu_style),
                 )
-                .padding([14, 10])
-                .width(Fill)
-                .style(md_pick_list_style)
-                .menu_style(md_menu_style),
+                .id("detail.scaling"),
             )
-            .id("detail.rotation"),
-            field_label(language.text(Text::FinalOutputMsaa)),
-            msaa_control,
-        ]
-        .spacing(10),
+            .push(field_label(language.text(Text::Rotation)))
+            .push(
+                container(
+                    pick_list(
+                        vec![Rotation::Deg0, Rotation::Deg90, Rotation::Deg180, Rotation::Deg270],
+                        Some(settings.rotation_degrees),
+                        DetailMessage::RotationChanged,
+                    )
+                    .padding([14, 10])
+                    .width(Fill)
+                    .style(md_pick_list_style)
+                    .menu_style(md_menu_style),
+                )
+                .id("detail.rotation"),
+            )
+            .push(field_label(language.text(Text::FinalOutputMsaa)))
+            .push(msaa_control),
     );
 
     column![playback, presentation].spacing(16).into()
