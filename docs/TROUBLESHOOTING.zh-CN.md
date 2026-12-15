@@ -19,10 +19,10 @@
 1. **在 `we-gui` 中**：打开 **设置（⚙ 设置）** 侧边栏，滚动到 **环境自检** 与 **渲染器诊断** 区域，即可查看守护进程实时状态、当前后端、各屏幕错误信息及 `we-layerd doctor` 输出。
 2. **在终端中**：
    ```bash
-   we-layerd doctor --config ~/.config/we-layerd/config.toml
-   we-layerd ctl status
+   we-layerd doctor                 # 默认读取 ~/.config/we-layerd/config.toml（可加 --json 输出 JSON）
+   we-layerd ctl status             # 可加 --json 输出 JSON
    ```
-   重点关注输出中的 `phase`、`last_error`、`renderer_version`、`output_count` 以及 `[integration_runtime]`。
+   当存在任意 `ERR` 自检项时 `we-layerd doctor` 会返回非零退出码。重点关注输出中的 `phase`、`last_error`、`renderer_version`、`output_count` 以及 `[integration_runtime]`。
 
 ## 黑屏或没有显示壁纸
 
@@ -37,7 +37,7 @@
 `we-layerd` 按以下顺序查找渲染器库：
 
 1. `config.toml` 中的 `renderer.library_path`
-2. macOS `.app` 应用包内的 `Frameworks/libwallpaper-engine-renderer.dylib`
+2. macOS `.app` 应用包内的 `Frameworks/libwallpaper-engine-renderer.dylib`，或 Windows 上与 `we-layerd.exe` 同级的 `wallpaper-engine-renderer.dll`
 3. `~/.local/lib/libwallpaper-engine-renderer.so`
 4. `/usr/lib/libwallpaper-engine-renderer.so` 及系统默认库路径
 
@@ -61,11 +61,12 @@ cargo build --locked --workspace --release
 - **运行时静音**：查看 `we-layerd ctl status` 中的 `[integration_runtime].manual_muted`。若处于静音状态，执行 `we-layerd ctl unmute` 或删除配置文件旁的 `<config>.runtime-mute`。
 - **Linux 音频频谱**：需要开启 `integrations.audio_spectrum = true`，且系统具备可用的 PipeWire/PulseAudio monitor（默认 `@DEFAULT_MONITOR@`）。
 - **macOS 音频频谱**：基于 CoreAudio Process Tap。首次开启时请在系统弹窗中授予 **系统音频录制（System Audio Recording）** 权限（或前往 **系统设置 → 隐私与安全性 → 录屏与系统录音** 开启），然后重启应用。
+- **Windows 音频频谱**：基于默认播放设备的 WASAPI 回环采集。
 
 ## 内置 Steam 创意工坊无法连接或下载
 
-- 内置创意工坊功能（`we-workshop-helper`）同时支持 **Linux** 与 **macOS**：
-  - **独立模式（macOS 以及未运行 Steam 客户端的 Linux）**：在 `we-gui` 内通过 Steam 二维码或账号密码直接登录。密码不会被保存，仅在系统钥匙串中保存登录令牌；下载创意工坊壁纸或场景共享资源 `assets/` 需要该 Steam 账号已拥有正版 Wallpaper Engine（`431960`）。
+- 内置创意工坊功能（`we-workshop-helper`）同时支持 **Linux**、**macOS** 与 **Windows**：
+  - **独立模式（Windows、macOS 以及未运行 Steam 客户端的 Linux）**：在 `we-gui` 内通过 Steam 二维码或账号密码直接登录。密码不会被保存，会话刷新令牌保存在系统钥匙串中（可用时），Steam Guard 设备认证数据缓存在用户缓存目录中；下载创意工坊壁纸或场景共享资源 `assets/` 需要该 Steam 账号已拥有正版 Wallpaper Engine（`431960`）。
   - **本地 Steam 客户端模式（Linux）**：本地 Steam 运行时自动接管。若提示找不到 `libsteam_api.so`，请确认已安装 Steam，或通过环境变量指定：`WE_STEAM_API_PATH=/path/to/libsteam_api.so`。
 - 若登录过期或 Steam Guard 验证超时，请退出登录或重新打开登录弹窗重试。
 

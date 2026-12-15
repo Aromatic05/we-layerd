@@ -1,6 +1,6 @@
 # 命令行、守护进程与自启动
 
-本文档介绍 `we-layerd` 的命令行控制、IPC 通信机制以及 Linux / macOS 开机自启动配置。
+本文档介绍 `we-layerd` 的命令行控制、IPC 通信机制以及 Linux / macOS / Windows 开机自启动配置。
 
 ## 目录
 
@@ -14,8 +14,9 @@
 
 ## IPC 通信与单实例锁
 
-- **Linux**：控制 IPC 默认使用抽象 Unix 套接字（`we-layerd.control.<uid>`），并保留 `$XDG_RUNTIME_DIR`（或 `/tmp/we-layerd-control.sock`）文件路径回退。
-- **macOS**：控制 IPC 使用用户运行时/临时目录下的 Unix 域套接字。
+- **Linux**：控制 IPC 默认使用带 `SO_PEERCRED` 同用户校验的抽象 Unix 套接字（`we-layerd.control.<uid>`），并保留 `$XDG_RUNTIME_DIR/we-layerd/control.sock`（或 `~/.config/we-layerd/control.sock`，目录 `0700`、文件 `0600`）私有套接字回退。
+- **macOS**：控制 IPC 使用 `~/.config/we-layerd/control.sock` 私有（`0700`/`0600`）Unix 域套接字，并启用 `getpeereid` 同用户校验。
+- **Windows**：控制 IPC 使用仅限本机（`PIPE_REJECT_REMOTE_CLIENTS`）且仅授权当前用户 SID 的命名管道。
 - 守护进程启动时会获取单实例锁；同一用户下重复启动会返回 `already running` 错误。
 
 ## 开机自启动（Linux 与 macOS）
@@ -44,9 +45,12 @@ systemctl --user enable --now we-layerd.service
 
 ### 启动与热更新配置
 
+省略 `--config` 时，`run`、`doctor` 与 `print-config` 会自动加载默认配置文件（Linux/macOS 为 `~/.config/we-layerd/config.toml`，Windows 为 `%APPDATA%\we-layerd\config.toml`）。可在子命令前传入 `-v`/`--verbose` 或 `--log-level <trace|debug|info|warn|error>` 调整日志级别。
+
 ```bash
-# 在前台启动守护进程
-we-layerd run --config ~/.config/we-layerd/config.toml
+# 在前台启动守护进程（省略 --config 时自动读取默认配置）
+we-layerd run
+we-layerd -v run --config ~/.config/we-layerd/config.toml
 
 # 使用更新后的配置重新配置正在运行的守护进程
 we-layerd switch --config ~/.config/we-layerd/config.toml
@@ -58,13 +62,13 @@ we-layerd reload-scenes --config ~/.config/we-layerd/config.toml
 ### 播放与运行时控制（`ctl`）
 
 ```bash
-we-layerd ctl status   # 查看守护进程、各屏幕、集成模块与智能场景实时状态
-we-layerd ctl pause    # 暂停播放（手动暂停不会被窗口规则解除）
-we-layerd ctl resume   # 恢复播放
-we-layerd ctl mute     # 实时全局静音（持久化到 <config>.runtime-mute）
-we-layerd ctl unmute   # 实时取消静音
-we-layerd ctl reload   # 重新加载当前配置
-we-layerd ctl stop     # 停止正在运行的守护进程
+we-layerd ctl status         # 查看守护进程、各屏幕、集成模块与智能场景实时状态（可加 --json）
+we-layerd ctl pause          # 暂停播放（手动暂停不会被窗口规则解除）
+we-layerd ctl resume         # 恢复播放
+we-layerd ctl mute           # 实时全局静音（持久化到 <config>.runtime-mute）
+we-layerd ctl unmute         # 实时取消静音
+we-layerd ctl reload         # 重新加载当前配置
+we-layerd ctl stop           # 停止正在运行的守护进程
 ```
 
 ### 播放列表与多屏方案
@@ -95,11 +99,13 @@ we-layerd profile apply "Work"
 ### 诊断与信息查看
 
 ```bash
-# 运行环境、合成器、渲染器与配置自检
-we-layerd doctor --config ~/.config/we-layerd/config.toml
+# 运行环境、合成器、IPC、Hook、场景、渲染器与配置自检（有 ERR 时返回非零退出码）
+we-layerd doctor
+we-layerd doctor --json
 
-# 以 TOML 输出最终生效的合并配置
-we-layerd print-config --config ~/.config/we-layerd/config.toml
+# 以 TOML 或 JSON 输出最终生效的合并配置
+we-layerd print-config
+we-layerd print-config --json
 
 # 以 JSON 列出检测到的显示器名称（加 --geometry 同时输出旋转后的逻辑尺寸）
 we-layerd outputs

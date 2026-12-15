@@ -1,6 +1,6 @@
 # CLI, Daemon & Autostart
 
-This guide covers command-line control of `we-layerd`, IPC behavior, and login autostart on Linux and macOS.
+This guide covers command-line control of `we-layerd`, IPC behavior, and login autostart on Linux, macOS, and Windows.
 
 ## Table of Contents
 
@@ -14,8 +14,9 @@ This guide covers command-line control of `we-layerd`, IPC behavior, and login a
 
 ## IPC and Single-Instance Locking
 
-- **Linux:** Control IPC uses an abstract Unix socket (`we-layerd.control.<uid>`) with a file-socket fallback under `$XDG_RUNTIME_DIR` (or `/tmp/we-layerd-control.sock`).
-- **macOS:** Control IPC uses a Unix domain socket under the user runtime/temp path.
+- **Linux:** Control IPC uses an abstract Unix socket (`we-layerd.control.<uid>`) with `SO_PEERCRED` UID verification and a private file-socket fallback under `$XDG_RUNTIME_DIR/we-layerd/control.sock` (or `~/.config/we-layerd/control.sock`, `0700`/`0600`).
+- **macOS:** Control IPC uses a private (`0700`/`0600`) Unix domain socket under `~/.config/we-layerd/control.sock` with `getpeereid` UID verification.
+- **Windows:** Control IPC uses a local-only Named Pipe (`PIPE_REJECT_REMOTE_CLIENTS`) restricted to the current user SID.
 - Daemon startup acquires an instance lock; launching a second daemon under the same user returns an `already running` error.
 
 ## Start on Login (Linux & macOS)
@@ -44,9 +45,12 @@ On macOS, closing the main window keeps wallpapers running from the menu bar, wh
 
 ### Running & Reconfiguring
 
+`run`, `doctor`, and `print-config` automatically load the default config file (`~/.config/we-layerd/config.toml` on Linux/macOS, or `%APPDATA%\we-layerd\config.toml` on Windows) when `--config` is omitted. Add `-v`/`--verbose` or `--log-level <trace|debug|info|warn|error>` before any subcommand to adjust logging verbosity.
+
 ```bash
-# Start the daemon in the foreground
-we-layerd run --config ~/.config/we-layerd/config.toml
+# Start the daemon in the foreground (uses default config when --config is omitted)
+we-layerd run
+we-layerd -v run --config ~/.config/we-layerd/config.toml
 
 # Reconfigure a running daemon with an updated config
 we-layerd switch --config ~/.config/we-layerd/config.toml
@@ -58,13 +62,13 @@ we-layerd reload-scenes --config ~/.config/we-layerd/config.toml
 ### Playback & Runtime Controls (`ctl`)
 
 ```bash
-we-layerd ctl status   # Print live daemon, output, integration, and scene status
-we-layerd ctl pause    # Pause playback (manual pause persists across rule changes)
-we-layerd ctl resume   # Resume playback
-we-layerd ctl mute     # Mute all outputs live (persisted in <config>.runtime-mute)
-we-layerd ctl unmute   # Restore audio live
-we-layerd ctl reload   # Reload the active configuration
-we-layerd ctl stop     # Stop the running daemon
+we-layerd ctl status         # Print live daemon, output, integration, and scene status (add --json for JSON)
+we-layerd ctl pause          # Pause playback (manual pause persists across rule changes)
+we-layerd ctl resume         # Resume playback
+we-layerd ctl mute           # Mute all outputs live (persisted in <config>.runtime-mute)
+we-layerd ctl unmute         # Restore audio live
+we-layerd ctl reload         # Reload the active configuration
+we-layerd ctl stop           # Stop the running daemon
 ```
 
 ### Playlists & Profiles
@@ -95,11 +99,13 @@ we-layerd profile apply "Work"
 ### Diagnostics & Inspection
 
 ```bash
-# Run environment, compositor, renderer, and config diagnostics
-we-layerd doctor --config ~/.config/we-layerd/config.toml
+# Run environment, compositor, IPC, hook, scene, renderer, and config diagnostics (exits non-zero on ERR)
+we-layerd doctor
+we-layerd doctor --json
 
-# Print the resolved effective configuration as TOML
-we-layerd print-config --config ~/.config/we-layerd/config.toml
+# Print the resolved effective configuration as TOML or JSON
+we-layerd print-config
+we-layerd print-config --json
 
 # List discovered display names as JSON (add --geometry for rotated on-screen sizes)
 we-layerd outputs

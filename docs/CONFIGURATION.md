@@ -126,7 +126,7 @@ msaa_samples = 1
 options_json = '{}'
 ```
 
-- `library_path`: leave empty for automatic lookup (`~/.local/lib`, `/usr/lib`, app bundle `Frameworks/` on macOS), or point to an explicit `libwallpaper-engine-renderer.so` / `.dylib`.
+- `library_path`: leave empty for automatic lookup (`~/.local/lib`, `/usr/lib`, app bundle `Frameworks/` on macOS, or alongside `we-layerd.exe` on Windows), or point to an explicit `libwallpaper-engine-renderer.so` / `.dylib` / `wallpaper-engine-renderer.dll`.
 - `source`: default Workshop item directory (may be empty when `[outputs]` bindings cover all monitors). Must be a wallpaper directory, not a standalone video file.
 - `assets_path`: path to Wallpaper Engine's `assets/` directory.
 - `fps` / `max_fps`: per-wallpaper target FPS and global upper bound.
@@ -139,6 +139,7 @@ options_json = '{}'
 ```toml
 [general]
 backend = "auto"
+# workshop_path = "/path/to/Steam/steamapps/workshop/content/431960"
 interactive = true
 input_mode = "direct"
 show_fps = false
@@ -151,11 +152,12 @@ force_scene_audio_loop = false
 ```
 
 - `backend`:
-  - `auto` (default): selects the native macOS backend on macOS, the GNOME extension backend on GNOME sessions, or `wlr-layer-shell` on other Wayland compositors.
+  - `auto` (default): selects the native Windows backend on Windows, the native macOS backend on macOS, the GNOME extension backend on GNOME sessions, or `wlr-layer-shell` on other Wayland compositors.
   - `gnome` / `force_layer_shell`: explicit Linux overrides.
+- `workshop_path`: optional custom directory containing Wallpaper Engine Workshop items (overrides automatic Steam library detection).
 - `interactive`: forwards pointer movement, clicks, and scroll events to interactive wallpapers.
 - `input_mode`: `"direct"` (default) or `"background_proxy"` (Niri backdrop input surface).
-- `scale_mode`: `"cover"`, `"fit"`, `"stretch"`, or `"center"`.
+- `scale_mode`: `"cover"`, `"fit"`, or `"stretch"`.
 - `multi_output_mode` (layer-shell):
   - `"independent"` (default): separate wallpaper or playlist per monitor.
   - `"clone"`: single shared renderer mirrored across all monitors.
@@ -180,7 +182,7 @@ fullscreen = "keep"
 ```
 
 - `media`: forwards MPRIS track metadata and playback status (Linux) to compatible scene/web wallpapers.
-- `audio_spectrum`: opt-in 64-bin stereo desktop audio spectrum (PipeWire/PulseAudio monitor on Linux; CoreAudio Process Tap on macOS).
+- `audio_spectrum`: opt-in 64-bin stereo desktop audio spectrum (PipeWire/PulseAudio monitor on Linux; CoreAudio Process Tap on macOS; WASAPI loopback on Windows).
 - `focused` / `maximized` / `fullscreen`: per-output actions (`"keep"`, `"mute"`, `"pause"`). Rule pauses never override a user's manual pause.
 - `[[rules.apps]]`: ordered per-application overrides (first match wins). Supports `app_id` (Wayland `app_id` / GNOME `wm_class`) and/or `title` with case-insensitive substring or `*` glob matching, `when` (`"any"`, `"focused"`, `"maximized"`, `"fullscreen"`), `action` (`"keep"`, `"mute"`, `"pause"`), and optional `all_outputs = true`.
 - Runtime mute (`we-layerd ctl mute` / `unmute`) applies live without restarting workers and is remembered in `<config>.runtime-mute` next to `config.toml`.
@@ -220,7 +222,7 @@ playlist = "Daily"
 
 ## Reference: `[scenes]` (Smart Scenes)
 
-Smart Scenes evaluate ordered `[[scenes.rules]]` and apply the first matching saved Profile:
+Smart Scenes evaluate ordered `[[scenes.rules]]` across all supported backends (Linux Wayland/GNOME, macOS, and Windows) and apply the first matching saved Profile:
 
 ```toml
 [scenes]

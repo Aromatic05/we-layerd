@@ -126,7 +126,7 @@ msaa_samples = 1
 options_json = '{}'
 ```
 
-- `library_path`：留空会自动搜索（`~/.local/lib`、`/usr/lib`、macOS 应用包内 `Frameworks/`），也可显式指定 `libwallpaper-engine-renderer.so` / `.dylib` 路径。
+- `library_path`：留空会自动搜索（`~/.local/lib`、`/usr/lib`、macOS 应用包内 `Frameworks/`，以及 Windows 上 `we-layerd.exe` 同级目录），也可显式指定 `libwallpaper-engine-renderer.so` / `.dylib` / `wallpaper-engine-renderer.dll` 路径。
 - `source`：默认壁纸的创意工坊项目目录（若 `[outputs]` 已为所有显示器指定绑定，可留空）。必须是壁纸目录，不能直接填视频文件。
 - `assets_path`：Wallpaper Engine 的 `assets/` 目录路径。
 - `fps` / `max_fps`：单壁纸目标帧率与全局帧率上限。
@@ -139,6 +139,7 @@ options_json = '{}'
 ```toml
 [general]
 backend = "auto"
+# workshop_path = "/path/to/Steam/steamapps/workshop/content/431960"
 interactive = true
 input_mode = "direct"
 show_fps = false
@@ -151,11 +152,12 @@ force_scene_audio_loop = false
 ```
 
 - `backend`：
-  - `auto`（默认）：在 macOS 上自动启用原生 macOS 后端，在 GNOME 会话下启用 GNOME 扩展后端，在其他 Wayland 合成器下启用 `wlr-layer-shell`。
+  - `auto`（默认）：在 Windows 上自动启用原生 Windows 后端，在 macOS 上自动启用原生 macOS 后端，在 GNOME 会话下启用 GNOME 扩展后端，在其他 Wayland 合成器下启用 `wlr-layer-shell`。
   - `gnome` / `force_layer_shell`：Linux 下的显式强制选项。
+- `workshop_path`：可选的自定义 Wallpaper Engine 创意工坊壁纸目录（用于覆盖自动 Steam 目录探测）。
 - `interactive`：将鼠标移动、点击与滚轮事件转发给交互式壁纸。
 - `input_mode`：`"direct"`（默认）或 `"background_proxy"`（用于 Niri 背景层输入代理）。
-- `scale_mode`：`"cover"`、`"fit"`、`"stretch"` 或 `"center"`。
+- `scale_mode`：`"cover"`、`"fit"` 或 `"stretch"`。
 - `multi_output_mode`（layer-shell）：
   - `"independent"`（默认）：每块屏幕独立配置壁纸或播放列表。
   - `"clone"`：单一渲染实例镜像输出到所有屏幕。
@@ -180,7 +182,7 @@ fullscreen = "keep"
 ```
 
 - `media`：将 MPRIS 媒体播放状态与曲目元数据转发给兼容的场景/网页壁纸（Linux）。
-- `audio_spectrum`：可选开启 64 档双声道桌面音频频谱（Linux 使用 PipeWire/PulseAudio monitor，macOS 使用 CoreAudio Process Tap）。
+- `audio_spectrum`：可选开启 64 档双声道桌面音频频谱（Linux 使用 PipeWire/PulseAudio monitor，macOS 使用 CoreAudio Process Tap，Windows 使用 WASAPI 回环采集）。
 - `focused` / `maximized` / `fullscreen`：按屏幕生效的窗口规则动作（`"keep"`、`"mute"`、`"pause"`）。规则暂停不会覆盖用户的手动暂停状态。
 - `[[rules.apps]]`：按应用覆写规则（按顺序首次匹配生效）。支持匹配 `app_id`（Wayland `app_id` / GNOME `wm_class`）和/或 `title`（不区分大小写子串或 `*` 通配符），指定 `when`（`"any"`、`"focused"`、`"maximized"`、`"fullscreen"`）、`action`（`"keep"`、`"mute"`、`"pause"`）以及可选的 `all_outputs = true`。
 - 运行时静音（`we-layerd ctl mute` / `unmute`）实时生效且不重启 worker，状态保存在同目录的 `<config>.runtime-mute` 文件中。
@@ -220,7 +222,7 @@ playlist = "Daily"
 
 ## 配置参考：`[scenes]`（智能场景）
 
-智能场景按顺序评估 `[[scenes.rules]]`，自动应用首个匹配的已保存方案（Profile）：
+智能场景在所有受支持的后端（Linux Wayland/GNOME、macOS 与 Windows）上按顺序评估 `[[scenes.rules]]`，自动应用首个匹配的已保存方案（Profile）：
 
 ```toml
 [scenes]

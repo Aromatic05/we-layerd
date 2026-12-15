@@ -19,10 +19,10 @@ Start with the built-in diagnostics before digging into logs manually.
 1. **In `we-gui`:** Open **Settings** (`⚙ Settings`) and scroll to **Environment diagnostics** / **Renderer diagnostics** to view live daemon status, active backend, per-output errors, and `we-layerd doctor` output in one place.
 2. **In a terminal:**
    ```bash
-   we-layerd doctor --config ~/.config/we-layerd/config.toml
-   we-layerd ctl status
+   we-layerd doctor                 # defaults to ~/.config/we-layerd/config.toml (add --json for machine-readable output)
+   we-layerd ctl status             # add --json for JSON output
    ```
-   Pay attention to `phase`, `last_error`, `renderer_version`, `output_count`, and `[integration_runtime]`.
+   `we-layerd doctor` exits non-zero whenever any `ERR` check fails. Pay attention to `phase`, `last_error`, `renderer_version`, `output_count`, and `[integration_runtime]`.
 
 ## No Wallpaper Shown or Black Screen
 
@@ -37,7 +37,7 @@ Start with the built-in diagnostics before digging into logs manually.
 `we-layerd` searches for the renderer library in this order:
 
 1. `renderer.library_path` in `config.toml`
-2. Bundled `Frameworks/libwallpaper-engine-renderer.dylib` (macOS `.app` bundle)
+2. Bundled `Frameworks/libwallpaper-engine-renderer.dylib` (macOS `.app` bundle) or `wallpaper-engine-renderer.dll` alongside `we-layerd.exe` (Windows)
 3. `~/.local/lib/libwallpaper-engine-renderer.so`
 4. `/usr/lib/libwallpaper-engine-renderer.so` and standard system library paths
 
@@ -61,11 +61,12 @@ cargo build --locked --workspace --release
 - **Runtime mute:** Check `[integration_runtime].manual_muted` in `we-layerd ctl status`. If muted, run `we-layerd ctl unmute` or remove `<config>.runtime-mute`.
 - **Linux audio spectrum:** Requires `integrations.audio_spectrum = true` and an active PipeWire/PulseAudio monitor (`@DEFAULT_MONITOR@`).
 - **macOS audio spectrum:** Uses CoreAudio Process Tap. On first enable, grant **System Audio Recording** permission when macOS prompts (or in **System Settings → Privacy & Security → Screen & System Audio Recording**), then restart the app.
+- **Windows audio spectrum:** Uses WASAPI loopback on the default playback device.
 
 ## Built-in Steam Workshop Browser Cannot Connect or Download
 
-- `we-workshop-helper` supports both **Linux** and **macOS**:
-  - **Standalone mode (macOS & Linux without Steam running):** Sign in via Steam QR code or credentials inside `we-gui`. Your password is never stored; only a session token is kept in your OS keychain. Downloading Workshop items or shared Scene `assets/` requires a Steam account that owns Wallpaper Engine (`431960`).
+- `we-workshop-helper` supports **Linux**, **macOS**, and **Windows**:
+  - **Standalone mode (Windows, macOS, and Linux without Steam running):** Sign in via Steam QR code or credentials inside `we-gui`. Your password is never stored; the session refresh token is stored in your OS keychain (when available), and Steam Guard machine data is cached in the user cache directory. Downloading Workshop items or shared Scene `assets/` requires a Steam account that owns Wallpaper Engine (`431960`).
   - **Local Steam client mode (Linux):** Automatically used when Steam is running locally. If `we-workshop-helper` cannot locate `libsteam_api.so`, verify Steam is installed or set `WE_STEAM_API_PATH=/path/to/libsteam_api.so`.
 - If sign-in expires or Steam Guard times out, click **Sign Out** (or reopen the sign-in dialog) and sign in again.
 

@@ -1,12 +1,16 @@
 [general]
-# "auto" selects GNOME or layer-shell based on the desktop environment.
-# "gnome" and "force_layer_shell" are explicit overrides.
+# "auto" selects the native Windows or macOS backend, GNOME on GNOME sessions,
+# or layer-shell on other Wayland compositors.
+# "gnome" and "force_layer_shell" are explicit Linux overrides.
 backend = "auto"
+# Optional custom Wallpaper Engine Workshop directory override (leave unset for auto-detection).
+# workshop_path = "/path/to/Steam/steamapps/workshop/content/431960"
 interactive = true
 # Optional: "direct" (default) or "background_proxy" (Niri backdrop input).
 input_mode = "direct"
 show_fps = false
 fps_report_interval_secs = 1
+# Scaling mode: "cover", "fit", or "stretch".
 scale_mode = "cover"
 # Multi-monitor presentation mode on layer-shell:
 # "independent" (default, separate wallpaper per monitor), "clone" (single shared renderer mirrored to all monitors),
@@ -121,7 +125,7 @@ fullscreen = "keep"
 # wallpaper_id = "1234567890"
 # source = "/path/to/Steam/steamapps/workshop/content/431960/1234567890"
 
-# Optional per-output layer-shell bindings. Keys are stable wl_output.name values.
+# Optional per-output bindings. Keys are stable output names (run `we-layerd outputs` to inspect).
 # A binding is either wallpaper_id + source OR playlist, never both.
 # [outputs."DP-1"]
 # wallpaper_id = "1234567890"
