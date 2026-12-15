@@ -133,6 +133,14 @@ pub(crate) struct SceneRuntime {
 }
 
 impl SceneRuntime {
+    pub(crate) fn has_active_override_or_rule(&self) -> bool {
+        self.matched.is_some()
+            || self.active.is_some()
+            || self.applied.is_some()
+            || self.baseline.is_some()
+            || self.manual_override
+    }
+
     /// Force reevaluation when automation rules are edited. Keep the original output bindings
     /// so deleting the last matching rule can restore the pre-automation wallpaper layout.
     pub(crate) fn invalidate_rules(&mut self) {

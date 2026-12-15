@@ -51,6 +51,12 @@ pub(crate) fn detect_power_reading(root: &Path) -> PowerReading {
         };
         match kind.trim() {
             "Battery" => {
+                // Skip peripheral batteries (wireless mice, keyboards, headsets, controllers).
+                if fs::read_to_string(path.join("scope"))
+                    .is_ok_and(|scope| scope.trim().eq_ignore_ascii_case("Device"))
+                {
+                    continue;
+                }
                 if fs::read_to_string(path.join("present"))
                     .is_ok_and(|present| present.trim() == "0")
                 {
@@ -106,10 +112,41 @@ pub(crate) fn detect_system_power_reading() -> PowerReading {
             (status.BatteryLifePercent <= 100).then_some(status.BatteryLifePercent);
         PowerReading { state, battery_percent }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(output) = std::process::Command::new("pmset").args(["-g", "batt"]).output() else {
+            return PowerReading::default();
+        };
+        if !output.status.success() {
+            return PowerReading::default();
+        }
+        parse_pmset_batt(&String::from_utf8_lossy(&output.stdout))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         detect_power_reading(Path::new("/sys/class/power_supply"))
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_pmset_batt(stdout: &str) -> PowerReading {
+    let state = if stdout.contains("'AC Power'") {
+        PowerState::Ac
+    } else if stdout.contains("'Battery Power'") {
+        PowerState::Battery
+    } else {
+        PowerState::Unknown
+    };
+    let battery_percent = stdout.lines().skip(1).find_map(|line| {
+        let pct_idx = line.find('%')?;
+        let prefix = &line[..pct_idx];
+        let digits = prefix
+            .rsplit(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .filter(|s| !s.is_empty())?;
+        digits.parse::<u8>().ok().map(|v| v.min(100))
+    });
+    PowerReading { state, battery_percent }
 }
 
 #[cfg(test)]
@@ -139,9 +176,36 @@ mod tests {
         let reading = super::detect_power_reading(&root);
         assert_eq!(reading.state, PowerState::Battery);
         assert_eq!(reading.battery_percent, Some(18));
+
         fs::write(charger.join("online"), "1\n").unwrap();
         assert_eq!(detect_power_state(&root), PowerState::Ac);
+
+        // Peripheral battery (scope = Device) must not trigger Battery state on desktop.
+        fs::write(charger.join("online"), "0\n").unwrap();
+        let mouse = root.join("hidpp_battery_0");
+        fs::create_dir_all(&mouse).unwrap();
+        fs::write(mouse.join("type"), "Battery\n").unwrap();
+        fs::write(mouse.join("scope"), "Device\n").unwrap();
+        fs::write(mouse.join("status"), "Discharging\n").unwrap();
+        fs::write(mouse.join("capacity"), "5\n").unwrap();
+        fs::remove_dir_all(&battery).unwrap();
+        assert_eq!(detect_power_state(&root), PowerState::Unknown);
+        assert_eq!(super::detect_power_reading(&root).battery_percent, None);
+
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(detect_power_state(&root), PowerState::Unknown);
+    }
+
+    #[test]
+    fn parses_macos_pmset_output() {
+        let batt = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t42%; discharging; 2:10 remaining\n";
+        let reading = super::parse_pmset_batt(batt);
+        assert_eq!(reading.state, PowerState::Battery);
+        assert_eq!(reading.battery_percent, Some(42));
+
+        let ac = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=123)\t98%; charging; 0:10 remaining\n";
+        let reading = super::parse_pmset_batt(ac);
+        assert_eq!(reading.state, PowerState::Ac);
+        assert_eq!(reading.battery_percent, Some(98));
     }
 }

@@ -21,14 +21,29 @@ pub struct WorkshopCache {
 
 impl WorkshopCache {
     pub fn default_path() -> Option<PathBuf> {
-        if let Some(xdg) = env::var_os("XDG_CACHE_HOME") {
-            let path = PathBuf::from(xdg);
-            if !path.as_os_str().is_empty() {
-                return Some(path.join("we-layerd/workshop_cache.json"));
+        #[cfg(target_os = "windows")]
+        {
+            for key in ["LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+                if let Some(dir) = env::var_os(key) {
+                    let path = PathBuf::from(dir);
+                    if !path.as_os_str().is_empty() {
+                        return Some(path.join("we-layerd").join("workshop_cache.json"));
+                    }
+                }
             }
+            return None;
         }
-        let home = env::var_os("HOME")?;
-        Some(PathBuf::from(home).join(".cache/we-layerd/workshop_cache.json"))
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(xdg) = env::var_os("XDG_CACHE_HOME") {
+                let path = PathBuf::from(xdg);
+                if !path.as_os_str().is_empty() {
+                    return Some(path.join("we-layerd/workshop_cache.json"));
+                }
+            }
+            let home = env::var_os("HOME")?;
+            Some(PathBuf::from(home).join(".cache/we-layerd/workshop_cache.json"))
+        }
     }
 
     pub fn load(path: &Path) -> Self {

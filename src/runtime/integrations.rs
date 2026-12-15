@@ -203,6 +203,40 @@ impl HostIntegrations {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).appearance
     }
 
+    /// Returns `true` when host-level policies currently pause playback across the whole session
+    /// (lockscreen, sleep, idle, battery/low-battery pause, or all-outputs window pause).
+    pub(crate) fn is_globally_paused(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state
+            .session_state
+            .should_pause(state.adaptive.pause_on_lock, state.adaptive.pause_on_idle_secs.is_some())
+        {
+            return true;
+        }
+        if state.power_state == PowerState::Battery {
+            if state.adaptive.on_battery == RuntimeRuleAction::Pause {
+                return true;
+            }
+            if let (Some(threshold), Some(percent)) =
+                (state.adaptive.low_battery_percent, state.battery_percent)
+            {
+                if percent <= threshold
+                    && state.adaptive.effective_low_battery_action() == RuntimeRuleAction::Pause
+                {
+                    return true;
+                }
+            }
+        }
+        if state
+            .policies
+            .get(crate::runtime::rules::ALL_OUTPUTS_POLICY_KEY)
+            .is_some_and(|policy| policy.pause)
+        {
+            return true;
+        }
+        !state.policies.is_empty() && state.policies.values().all(|policy| policy.pause)
+    }
+
     pub(crate) fn snapshot_for_output(&self, output: &str) -> OutputIntegrationSnapshot {
         let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut policy = state

@@ -47,6 +47,7 @@ pub(crate) struct PlaylistRuntime {
     timer_started_at: Option<Instant>,
     elapsed_before_pause: Duration,
     paused: bool,
+    auto_paused: bool,
     exhausted: bool,
     seed: u64,
 }
@@ -67,6 +68,7 @@ impl PlaylistRuntime {
             timer_started_at: None,
             elapsed_before_pause: Duration::ZERO,
             paused: false,
+            auto_paused: false,
             exhausted: false,
             seed: random_seed,
         }
@@ -151,13 +153,17 @@ impl PlaylistRuntime {
         self.exhausted = false;
     }
 
+    pub(crate) fn is_effectively_paused(&self) -> bool {
+        self.paused || self.auto_paused
+    }
+
     pub(crate) fn ensure_started(&mut self, now: Instant) -> Option<PlaylistSelection> {
         if self.exhausted {
             return None;
         }
         let playlist = self.active_playlist_definition()?.clone();
         let index = self.cursor.start(&playlist)?;
-        if self.timer_started_at.is_none() && !self.paused {
+        if self.timer_started_at.is_none() && !self.is_effectively_paused() {
             self.timer_started_at = Some(now);
         }
         self.selection_at(index)
@@ -179,7 +185,7 @@ impl PlaylistRuntime {
     where
         F: Fn(&PlaylistItem) -> bool,
     {
-        if self.paused || self.exhausted {
+        if self.is_effectively_paused() || self.exhausted {
             return None;
         }
         self.ensure_started(now)?;
@@ -190,13 +196,23 @@ impl PlaylistRuntime {
     }
 
     pub(crate) fn is_due(&self, now: Instant) -> bool {
-        if self.paused || self.exhausted {
+        if self.is_effectively_paused() || self.exhausted {
             return false;
         }
         self.active_playlist_definition()
             .zip(self.cursor.current_index())
             .and_then(|(playlist, index)| playlist.timed_duration_for(index))
             .is_some_and(|duration| self.elapsed(now) >= duration)
+    }
+
+    pub(crate) fn next_due_in(&self, now: Instant) -> Option<Duration> {
+        if self.is_effectively_paused() || self.exhausted {
+            return None;
+        }
+        let (playlist, index) =
+            self.active_playlist_definition().zip(self.cursor.current_index())?;
+        let duration = playlist.timed_duration_for(index)?;
+        Some(duration.saturating_sub(self.elapsed(now)))
     }
 
     pub(crate) fn advance<F>(
@@ -243,8 +259,10 @@ impl PlaylistRuntime {
         if self.paused {
             return;
         }
-        if let Some(started) = self.timer_started_at.take() {
-            self.elapsed_before_pause += now.saturating_duration_since(started);
+        if !self.auto_paused {
+            if let Some(started) = self.timer_started_at.take() {
+                self.elapsed_before_pause += now.saturating_duration_since(started);
+            }
         }
         self.paused = true;
     }
@@ -254,8 +272,27 @@ impl PlaylistRuntime {
             return;
         }
         self.paused = false;
-        if self.current_selection().is_some() && !self.exhausted {
+        if !self.auto_paused && self.current_selection().is_some() && !self.exhausted {
             self.timer_started_at = Some(now);
+        }
+    }
+
+    pub(crate) fn set_auto_paused(&mut self, auto_paused: bool, now: Instant) {
+        if self.auto_paused == auto_paused {
+            return;
+        }
+        if auto_paused {
+            if !self.paused {
+                if let Some(started) = self.timer_started_at.take() {
+                    self.elapsed_before_pause += now.saturating_duration_since(started);
+                }
+            }
+            self.auto_paused = true;
+        } else {
+            self.auto_paused = false;
+            if !self.paused && self.current_selection().is_some() && !self.exhausted {
+                self.timer_started_at = Some(now);
+            }
         }
     }
 
@@ -277,7 +314,7 @@ impl PlaylistRuntime {
             lines.push(format!("wallpaper_id = {:?}", selection.wallpaper_id));
             lines.push(format!("source = {:?}", selection.source));
         }
-        lines.push(format!("paused = {}", self.paused));
+        lines.push(format!("paused = {}", self.is_effectively_paused()));
         lines.push(format!("exhausted = {}", self.exhausted));
         lines.join("\n")
     }
@@ -306,7 +343,7 @@ impl PlaylistRuntime {
 
     fn reset_timer(&mut self, now: Instant) {
         self.elapsed_before_pause = Duration::ZERO;
-        self.timer_started_at = if self.paused { None } else { Some(now) };
+        self.timer_started_at = if self.is_effectively_paused() { None } else { Some(now) };
     }
 }
 
@@ -850,5 +887,35 @@ mod tests {
             Some(OutputBinding::wallpaper("b".to_string(), first.renderer.source.clone())),
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn auto_pause_freezes_playlist_timer_and_preserves_manual_pause() {
+        let mut runtime = PlaylistRuntime::new(config(PlaylistMode::Repeat, &["a", "b"]), 1);
+        let t0 = Instant::now();
+        assert_eq!(runtime.ensure_started(t0).unwrap().wallpaper_id, "a");
+        assert!(runtime.next_due_in(t0).is_some());
+
+        // Enter auto-pause after 400ms (out of 1000ms).
+        runtime.set_auto_paused(true, t0 + Duration::from_millis(400));
+        assert!(runtime.is_effectively_paused());
+        assert_eq!(runtime.next_due_in(t0 + Duration::from_secs(10)), None);
+        assert!(runtime.due_selection(t0 + Duration::from_secs(10), |_| true).is_none());
+
+        // Also manually pause; releasing auto-pause must keep manual pause active.
+        runtime.pause(t0 + Duration::from_secs(5));
+        runtime.set_auto_paused(false, t0 + Duration::from_secs(10));
+        assert!(runtime.is_effectively_paused());
+        assert!(runtime.due_selection(t0 + Duration::from_secs(15), |_| true).is_none());
+
+        // Resuming manual pause restores only the remaining 600ms.
+        let t_resume = t0 + Duration::from_secs(20);
+        runtime.resume(t_resume);
+        assert!(!runtime.is_effectively_paused());
+        assert!(runtime.due_selection(t_resume + Duration::from_millis(500), |_| true).is_none());
+        assert_eq!(
+            runtime.due_selection(t_resume + Duration::from_millis(650), |_| true).unwrap().wallpaper_id,
+            "b"
+        );
     }
 }

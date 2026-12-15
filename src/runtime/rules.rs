@@ -118,49 +118,41 @@ pub(crate) fn policies_for_outputs(
     let mut fullscreen_anywhere = false;
     let mut shared = RuntimePolicy::default();
     for toplevel in toplevels {
-        let matched_app_rule = matching_app_rule(&rules.apps, toplevel);
-        if let Some(app_rule) = matched_app_rule {
-            let action = RuleAction::from(app_rule.action);
-            if app_rule.all_outputs {
-                let effective_any_fullscreen = toplevel.fullscreen
-                    && (fullscreen_always_covers
-                        || toplevel.outputs.iter().any(|output| {
-                            !outputs_with_active_non_fullscreen.contains(output.as_str())
-                        })
-                        || toplevel.outputs.is_empty());
-                if app_rule_condition_matches(
-                    app_rule.when,
-                    toplevel.activated,
-                    toplevel.maximized,
-                    effective_any_fullscreen,
-                ) {
-                    apply_rule_action(&mut shared, action);
-                }
-            }
-            for output in &toplevel.outputs {
-                let Some(policy) = policies.get_mut(output) else {
-                    continue;
-                };
-                let effective_fullscreen = toplevel.fullscreen
-                    && !outputs_with_active_non_fullscreen.contains(output.as_str());
-                if app_rule_condition_matches(
-                    app_rule.when,
-                    toplevel.activated,
-                    toplevel.maximized,
-                    effective_fullscreen,
-                ) {
-                    apply_rule_action(policy, action);
-                }
-            }
-            // Per-app rules override global rules (allowing `action = "keep"` whitelists
-            // as well as stricter `pause`/`mute` overrides).
-            continue;
+        let mut any_all_outputs_app_match = false;
+        let effective_any_fullscreen = toplevel.fullscreen
+            && (fullscreen_always_covers
+                || toplevel.outputs.iter().any(|output| {
+                    !outputs_with_active_non_fullscreen.contains(output.as_str())
+                })
+                || toplevel.outputs.is_empty());
+        if let Some(app_rule) = matching_app_rule(
+            &rules.apps,
+            toplevel,
+            effective_any_fullscreen,
+            true,
+        ) {
+            apply_rule_action(&mut shared, RuleAction::from(app_rule.action));
+            any_all_outputs_app_match = true;
         }
 
         for output in &toplevel.outputs {
             let Some(policy) = policies.get_mut(output) else {
                 continue;
             };
+            let effective_fullscreen = toplevel.fullscreen
+                && !outputs_with_active_non_fullscreen.contains(output.as_str());
+            // Per-app rules override global rules only when BOTH identity and `when`
+            // condition match on this output (preserving `action = "keep"` whitelists
+            // without accidentally bypassing global rules for unmatched states).
+            if let Some(app_rule) =
+                matching_app_rule(&rules.apps, toplevel, effective_fullscreen, false)
+            {
+                apply_rule_action(policy, RuleAction::from(app_rule.action));
+                continue;
+            }
+            if any_all_outputs_app_match {
+                continue;
+            }
             if toplevel.activated {
                 apply_rule_action(policy, rules.focused);
             }
@@ -169,8 +161,7 @@ pub(crate) fn policies_for_outputs(
             }
             // niri keeps fullscreen on unfocused layout participants. An active
             // non-fullscreen toplevel on this output means that fullscreen is stale.
-            if toplevel.fullscreen && !outputs_with_active_non_fullscreen.contains(output.as_str())
-            {
+            if effective_fullscreen {
                 apply_rule_action(policy, rules.fullscreen);
                 fullscreen_anywhere = true;
             }
@@ -196,8 +187,22 @@ pub(crate) fn policies_for_outputs(
     policies
 }
 
-fn matching_app_rule<'a>(rules: &'a [AppRule], toplevel: &ToplevelActivity) -> Option<&'a AppRule> {
-    rules.iter().find(|rule| app_rule_identity_matches(rule, toplevel))
+fn matching_app_rule<'a>(
+    rules: &'a [AppRule],
+    toplevel: &ToplevelActivity,
+    effective_fullscreen: bool,
+    only_all_outputs: bool,
+) -> Option<&'a AppRule> {
+    rules.iter().find(|rule| {
+        (!only_all_outputs || rule.all_outputs)
+            && app_rule_identity_matches(rule, toplevel)
+            && app_rule_condition_matches(
+                rule.when,
+                toplevel.activated,
+                toplevel.maximized,
+                effective_fullscreen,
+            )
+    })
 }
 
 fn app_rule_identity_matches(rule: &AppRule, toplevel: &ToplevelActivity) -> bool {
@@ -1284,5 +1289,22 @@ mod tests {
         );
         assert_eq!(policies["DP-1"], RuntimePolicy::default());
         assert_eq!(policies["HDMI-1"], RuntimePolicy { pause: false, mute: true });
+
+        // Unmatched `when` condition (unfocused YouTube while maximized) falls back to global
+        // maximized=pause instead of silently bypassing global rules.
+        let policies = policies_for_outputs(
+            &rules,
+            ["DP-1".to_string(), "HDMI-1".to_string()],
+            &[ToplevelActivity {
+                outputs: vec!["HDMI-1".into()],
+                app_id: "firefox".into(),
+                title: "Music - YouTube - Mozilla Firefox".into(),
+                activated: false,
+                maximized: true,
+                ..ToplevelActivity::default()
+            }],
+            false,
+        );
+        assert_eq!(policies["HDMI-1"], RuntimePolicy { pause: true, mute: false });
     }
 }

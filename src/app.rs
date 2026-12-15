@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -73,6 +73,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
     }
     persist_playlist_runtime(playlist_state_path.as_deref(), &playlist_runtime);
     let playlist_runtime = Arc::new(Mutex::new(playlist_runtime));
+    let playlist_wake = Arc::new(Condvar::new());
 
     let (control_tx, control_rx) = mpsc::channel::<ControlCommand>();
     let (output_playlist_tx, output_playlist_rx) = mpsc::channel::<ipc::OutputPlaylistRequest>();
@@ -136,6 +137,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
         {
             let runtime_state = runtime_state.clone();
             let playlist_runtime = playlist_runtime.clone();
+            let playlist_wake = playlist_wake.clone();
             let scheduler_stop = scheduler_stop.clone();
             let playlist_state_path = playlist_state_path.clone();
             let manual_mute_integrations = host_integrations.clone();
@@ -156,6 +158,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                     }
                     persist_playlist_runtime(playlist_state_path.as_deref(), &runtime);
                 }
+                playlist_wake.notify_all();
                 Ok(handled)
             }
         },
@@ -164,6 +167,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
             let runtime_cfg_toml = runtime_cfg_toml.clone();
             let runtime_state = runtime_state.clone();
             let playlist_runtime = playlist_runtime.clone();
+            let playlist_wake = playlist_wake.clone();
             let playlist_state_path = playlist_state_path.clone();
             let switch_tx = switch_tx.clone();
             let scene_runtime = scene_runtime.clone();
@@ -191,6 +195,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                     }
                     persist_playlist_runtime(playlist_state_path.as_deref(), &runtime);
                 }
+                playlist_wake.notify_all();
                 if let Ok(mut scene) = scene_runtime.lock() {
                     scene.manual_override();
                 }
@@ -208,6 +213,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
             let runtime_cfg_toml = runtime_cfg_toml.clone();
             let runtime_state = runtime_state.clone();
             let playlist_runtime = playlist_runtime.clone();
+            let playlist_wake = playlist_wake.clone();
             let playlist_state_path = playlist_state_path.clone();
             let output_playlist_tx = output_playlist_tx.clone();
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -341,6 +347,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                     persist_playlist_runtime(playlist_state_path.as_deref(), &runtime);
                     (selection, active_name)
                 };
+                playlist_wake.notify_all();
 
                 if matches!(command, PlaylistCommand::Stop) {
                     return Ok(());
@@ -414,41 +421,58 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
         let runtime_cfg_toml = runtime_cfg_toml.clone();
         let runtime_state = runtime_state.clone();
         let playlist_runtime = playlist_runtime.clone();
+        let playlist_wake = playlist_wake.clone();
+        let host_integrations = host_integrations.clone();
         let playlist_state_path = playlist_state_path.clone();
         let shutdown_requested = shutdown_requested.clone();
         let scheduler_stop = scheduler_stop.clone();
         let scheduler_tx = switch_tx.clone();
-        thread::spawn(move || {
-            while !shutdown_requested.load(Ordering::Relaxed)
-                && !scheduler_stop.load(Ordering::Relaxed)
-            {
-                thread::sleep(Duration::from_millis(50));
-                let now = Instant::now();
-                let (selection, active_name) = {
-                    let Ok(mut runtime) = playlist_runtime.lock() else {
-                        break;
-                    };
+        thread::Builder::new()
+            .name("we-layerd-playlist".to_string())
+            .spawn(move || {
+                let mut runtime = match playlist_runtime.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                while !shutdown_requested.load(Ordering::Relaxed)
+                    && !scheduler_stop.load(Ordering::Relaxed)
+                {
+                    let now = Instant::now();
+                    runtime.set_auto_paused(host_integrations.is_globally_paused(), now);
                     let selection = runtime.due_selection(now, playlist_item_is_available);
+                    let active_name = runtime.active_name().map(str::to_string);
                     if selection.is_some() {
                         persist_playlist_runtime(playlist_state_path.as_deref(), &runtime);
                     }
-                    (selection, runtime.active_name().map(str::to_string))
-                };
-                let Some(selection) = selection else {
-                    continue;
-                };
-                if let Err(error) = schedule_playlist_selection(
-                    selection,
-                    active_name,
-                    &desired_cfg,
-                    &runtime_cfg_toml,
-                    &runtime_state,
-                    &scheduler_tx,
-                ) {
-                    warn!(error = %error, "failed to advance playlist");
+                    let wait_for = runtime
+                        .next_due_in(now)
+                        .map(|due| due.min(Duration::from_secs(1)))
+                        .unwrap_or_else(|| Duration::from_secs(1));
+                    if let Some(selection) = selection {
+                        drop(runtime);
+                        if let Err(error) = schedule_playlist_selection(
+                            selection,
+                            active_name,
+                            &desired_cfg,
+                            &runtime_cfg_toml,
+                            &runtime_state,
+                            &scheduler_tx,
+                        ) {
+                            warn!(error = %error, "failed to advance playlist");
+                        }
+                        runtime = match playlist_runtime.lock() {
+                            Ok(guard) => guard,
+                            Err(_) => return,
+                        };
+                        continue;
+                    }
+                    let Ok((guard, _)) = playlist_wake.wait_timeout(runtime, wait_for) else {
+                        return;
+                    };
+                    runtime = guard;
                 }
-            }
-        });
+            })
+            .context("failed to spawn playlist scheduler")?;
     }
 
     {
@@ -469,8 +493,21 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                     && !scheduler_stop.load(Ordering::Relaxed)
                 {
                     thread::sleep(Duration::from_secs(1));
-                    let Ok(cfg) = desired_cfg.lock().map(|guard| guard.clone()) else {
-                        break;
+                    let cfg = {
+                        let Ok(guard) = desired_cfg.lock() else {
+                            break;
+                        };
+                        if !guard.scenes.enabled {
+                            // Avoid cloning the entire Config every second while scenes are off.
+                            let has_active_scene = scene_runtime
+                                .lock()
+                                .map(|rt| rt.has_active_override_or_rule())
+                                .unwrap_or(false);
+                            if !has_active_scene {
+                                continue;
+                            }
+                        }
+                        guard.clone()
                     };
                     let needs_outputs = cfg.scenes.enabled
                         && cfg.scenes.rules.iter().any(|rule| !rule.outputs.is_empty());
@@ -490,17 +527,13 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                     let Some(clock) = LocalTime::now() else {
                         continue;
                     };
-                    let selected = if resolve_backend(&cfg) == BackendKind::LayerShell {
-                        selected_profile(
-                            &cfg.scenes,
-                            clock,
-                            host_integrations.power_state(),
-                            host_integrations.appearance(),
-                            &connected_outputs,
-                        )
-                    } else {
-                        None
-                    };
+                    let selected = selected_profile(
+                        &cfg.scenes,
+                        clock,
+                        host_integrations.power_state(),
+                        host_integrations.appearance(),
+                        &connected_outputs,
+                    );
                     let mut runtime = match scene_runtime.lock() {
                         Ok(runtime) => runtime,
                         Err(_) => break,
@@ -602,6 +635,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
             RuntimeLoopExit::Stop => {
                 scheduler_stop.store(true, Ordering::Relaxed);
                 shutdown_requested.store(true, Ordering::Relaxed);
+                playlist_wake.notify_all();
                 break;
             }
             RuntimeLoopExit::RestartCurrent | RuntimeLoopExit::Reconfigure => continue,

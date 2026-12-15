@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PLAYLIST_DURATION_MS: u64 = 1_800_000;
 pub const MIN_PLAYLIST_DURATION_MS: u64 = 100;
+pub const MAX_PLAYLIST_HISTORY: usize = 256;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -188,6 +189,10 @@ impl PlaylistCursor {
         }?;
 
         self.history.push(current);
+        if self.history.len() > MAX_PLAYLIST_HISTORY {
+            let excess = self.history.len() - MAX_PLAYLIST_HISTORY;
+            self.history.drain(..excess);
+        }
         if !replaying_forward {
             self.forward_history.clear();
         }
@@ -208,6 +213,10 @@ impl PlaylistCursor {
 
         if playlist.mode == PlaylistMode::Shuffle {
             self.forward_history.push(current);
+            if self.forward_history.len() > MAX_PLAYLIST_HISTORY {
+                let excess = self.forward_history.len() - MAX_PLAYLIST_HISTORY;
+                self.forward_history.drain(..excess);
+            }
         }
         self.current = Some(previous);
         Some(previous)
@@ -373,5 +382,21 @@ mod tests {
         let mut restored = PlaylistCursor::restore(playlist.items.len(), snapshot);
         assert_eq!(restored.current_index(), expected_previous);
         assert_eq!(restored.next(&playlist), expected_current);
+    }
+
+    #[test]
+    fn shuffle_history_is_bounded_over_long_runs() {
+        use super::MAX_PLAYLIST_HISTORY;
+        let playlist = Playlist {
+            mode: PlaylistMode::Shuffle,
+            default_duration_ms: 1_000,
+            items: vec![item("a"), item("b"), item("c")],
+        };
+        let mut cursor = PlaylistCursor::new(playlist.items.len(), 7);
+        cursor.start(&playlist);
+        for _ in 0..(MAX_PLAYLIST_HISTORY + 100) {
+            cursor.next(&playlist);
+        }
+        assert_eq!(cursor.snapshot().history.len(), MAX_PLAYLIST_HISTORY);
     }
 }
