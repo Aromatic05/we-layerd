@@ -171,3 +171,111 @@ impl RendererSession {
             .context("failed to apply live wallpaper user properties")
     }
 }
+
+/// Extracts the inner `scene.userProperties` JSON object from a renderer `options_json` envelope
+/// (e.g. `{"version":1,"scene":{"userProperties":{...}}}`). Falls back to a flat object only if
+/// it is not a versioned envelope, so the renderer never receives the outer wrapper.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn extract_scene_user_properties_json(options_json: Option<&str>) -> Option<String> {
+    let raw = options_json?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if let Some(properties) = value.get("scene").and_then(|scene| scene.get("userProperties")) {
+        return properties.is_object().then(|| properties.to_string());
+    }
+    if let Some(properties) = value.get("web").and_then(|web| web.get("userProperties")) {
+        return properties.is_object().then(|| properties.to_string());
+    }
+    let obj = value.as_object()?;
+    if obj.contains_key("version") || obj.contains_key("scene") || obj.contains_key("web") {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+/// Builds the JSON payload passed to `window.wallpaperPropertyListener.applyUserProperties(...)`
+/// by merging `project.json` `general.properties` defaults with unwrapped `options_json` user
+/// property overrides (never leaking outer envelope fields such as `"version"` or `"scene"`).
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn build_web_user_properties_json(
+    project_json: Option<&Path>,
+    options_json: Option<&str>,
+) -> Option<String> {
+    let mut merged = serde_json::Map::new();
+    if let Some(pj_path) = project_json {
+        if let Ok(raw) = std::fs::read_to_string(pj_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(props) = val
+                    .get("general")
+                    .and_then(|g| g.get("properties"))
+                    .and_then(|p| p.as_object())
+                {
+                    for (k, v) in props {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(unwrapped) = extract_scene_user_properties_json(options_json) {
+        if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(&unwrapped) {
+            for (k, v) in obj {
+                let entry = if v.is_object() && v.get("value").is_some() {
+                    v
+                } else {
+                    serde_json::json!({ "value": v })
+                };
+                merged.insert(k, entry);
+            }
+        }
+    }
+    if merged.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&serde_json::Value::Object(merged))
+            .ok()
+            .map(|json| escape_js_line_separators(&json))
+    }
+}
+
+/// Escapes JS line terminators `U+2028` and `U+2029` so JSON strings can be safely embedded
+/// directly inside inline JavaScript snippets.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn escape_js_line_separators(json: &str) -> String {
+    json.replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        build_web_user_properties_json, escape_js_line_separators,
+        extract_scene_user_properties_json,
+    };
+
+    #[test]
+    fn extract_scene_user_properties_unwraps_versioned_envelope() {
+        let envelope =
+            r#"{"version":1,"scene":{"audio":{"forceLoop":true},"userProperties":{"bloom":true,"speed":1.5}}}"#;
+        let extracted = extract_scene_user_properties_json(Some(envelope)).expect("unwrapped");
+        let parsed: serde_json::Value = serde_json::from_str(&extracted).unwrap();
+        assert_eq!(parsed, serde_json::json!({"bloom": true, "speed": 1.5}));
+
+        // Versioned envelope without userProperties must return None, not the envelope.
+        let no_props = r#"{"version":1,"scene":{"audio":{"forceLoop":true}}}"#;
+        assert_eq!(extract_scene_user_properties_json(Some(no_props)), None);
+    }
+
+    #[test]
+    fn build_web_user_properties_unwraps_envelope_and_escapes_js_separators() {
+        let envelope = "{\"version\":1,\"scene\":{\"userProperties\":{\"title\":\"a\u{2028}b\"}}}";
+        let built = build_web_user_properties_json(None, Some(envelope)).expect("web props");
+        assert!(!built.contains('\u{2028}'));
+        assert!(!built.contains("\"version\""));
+        let parsed: serde_json::Value = serde_json::from_str(&built).unwrap();
+        assert_eq!(parsed["title"]["value"], "a\u{2028}b");
+        assert!(parsed.get("version").is_none());
+        assert_eq!(escape_js_line_separators("x\u{2029}y"), "x\\u2029y");
+    }
+}

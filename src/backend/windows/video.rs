@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use tracing::{info, warn};
+use we_core::wallpaper::settings::WallpaperFillMode;
 use windows::{
     core::{implement, Interface, BSTR},
     Win32::{
@@ -68,7 +69,8 @@ pub(crate) struct WindowsVideoPlayer {
     hwnd: isize,
     ready: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
-    last_stream_geometry: Option<(i32, i32, u32, u32)>,
+    fill_mode: WallpaperFillMode,
+    last_stream_geometry: Option<(i32, i32, u32, u32, WallpaperFillMode)>,
 }
 
 impl WindowsVideoPlayer {
@@ -78,6 +80,7 @@ impl WindowsVideoPlayer {
         volume: f32,
         muted: bool,
         speed: f32,
+        fill_mode: WallpaperFillMode,
     ) -> Result<Self> {
         ensure_mf_started();
 
@@ -138,12 +141,19 @@ impl WindowsVideoPlayer {
             hwnd,
             ready,
             failed,
+            fill_mode,
             last_stream_geometry: None,
         })
     }
 
-    /// Ensures the Media Foundation HWND presenter scales the video (including low-resolution
-    /// clips) to cover the full host client rect while preserving aspect ratio.
+    pub(crate) fn set_fill_mode(&mut self, fill_mode: WallpaperFillMode) {
+        if self.fill_mode != fill_mode {
+            self.fill_mode = fill_mode;
+            self.last_stream_geometry = None;
+        }
+    }
+
+    /// Ensures the Media Foundation HWND presenter scales the video according to `fill_mode`.
     pub(crate) fn sync_video_stream(&mut self) {
         let mut dst = RECT::default();
         let got_rect = unsafe { GetClientRect(HWND(self.hwnd as *mut core::ffi::c_void), &mut dst).is_ok() };
@@ -165,32 +175,62 @@ impl WindowsVideoPlayer {
             return;
         }
 
-        let geom = (dst_w, dst_h, vw, vh);
+        let geom = (dst_w, dst_h, vw, vh, self.fill_mode);
         if self.last_stream_geometry == Some(geom) {
             return;
         }
 
         let video_aspect = vw as f64 / vh as f64;
         let dst_aspect = dst_w as f64 / dst_h as f64;
-        let src = if video_aspect > dst_aspect {
-            // Video is wider than screen: crop left/right to cover without distortion.
-            let keep = (dst_aspect / video_aspect).clamp(0.01, 1.0) as f32;
-            let margin = (1.0 - keep) * 0.5;
-            MFVideoNormalizedRect {
-                left: margin,
-                top: 0.0,
-                right: 1.0 - margin,
-                bottom: 1.0,
+        let (src, target_rect) = match self.fill_mode {
+            WallpaperFillMode::Cover => {
+                let src = if video_aspect > dst_aspect {
+                    let keep = (dst_aspect / video_aspect).clamp(0.01, 1.0) as f32;
+                    let margin = (1.0 - keep) * 0.5;
+                    MFVideoNormalizedRect {
+                        left: margin,
+                        top: 0.0,
+                        right: 1.0 - margin,
+                        bottom: 1.0,
+                    }
+                } else {
+                    let keep = (video_aspect / dst_aspect).clamp(0.01, 1.0) as f32;
+                    let margin = (1.0 - keep) * 0.5;
+                    MFVideoNormalizedRect {
+                        left: 0.0,
+                        top: margin,
+                        right: 1.0,
+                        bottom: 1.0 - margin,
+                    }
+                };
+                (src, dst)
             }
-        } else {
-            // Video is taller/narrower than screen: crop top/bottom to cover without black bars.
-            let keep = (video_aspect / dst_aspect).clamp(0.01, 1.0) as f32;
-            let margin = (1.0 - keep) * 0.5;
-            MFVideoNormalizedRect {
-                left: 0.0,
-                top: margin,
-                right: 1.0,
-                bottom: 1.0 - margin,
+            WallpaperFillMode::Fit => {
+                let (fit_w, fit_h) = if video_aspect > dst_aspect {
+                    (dst_w, ((dst_w as f64 / video_aspect).round() as i32).clamp(1, dst_h))
+                } else {
+                    (((dst_h as f64 * video_aspect).round() as i32).clamp(1, dst_w), dst_h)
+                };
+                let left = dst.left + (dst_w - fit_w) / 2;
+                let top = dst.top + (dst_h - fit_h) / 2;
+                (
+                    MFVideoNormalizedRect { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 },
+                    RECT { left, top, right: left + fit_w, bottom: top + fit_h },
+                )
+            }
+            WallpaperFillMode::Stretch => (
+                MFVideoNormalizedRect { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 },
+                dst,
+            ),
+            WallpaperFillMode::Center => {
+                let cw = (vw as i32).min(dst_w).max(1);
+                let ch = (vh as i32).min(dst_h).max(1);
+                let left = dst.left + (dst_w - cw) / 2;
+                let top = dst.top + (dst_h - ch) / 2;
+                (
+                    MFVideoNormalizedRect { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 },
+                    RECT { left, top, right: left + cw, bottom: top + ch },
+                )
             }
         };
         let border = MFARGB {
@@ -202,12 +242,12 @@ impl WindowsVideoPlayer {
 
         if let Ok(engine_ex) = self.engine.cast::<IMFMediaEngineEx>() {
             let res = unsafe {
-                engine_ex.UpdateVideoStream(Some(&src), Some(&dst), Some(&border))
+                engine_ex.UpdateVideoStream(Some(&src), Some(&target_rect), Some(&border))
             };
             if let Err(err) = res {
                 warn!(error = %err, vw, vh, dst_w, dst_h, "IMFMediaEngineEx::UpdateVideoStream failed");
             } else {
-                info!(vw, vh, dst_w, dst_h, "updated Windows video stream cover scaling");
+                info!(vw, vh, dst_w, dst_h, fill_mode = ?self.fill_mode, "updated Windows video stream scaling");
                 self.last_stream_geometry = Some(geom);
             }
         }

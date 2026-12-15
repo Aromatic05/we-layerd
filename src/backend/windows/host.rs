@@ -137,26 +137,29 @@ pub(crate) fn discover_desktop_attachment_target() -> Result<DesktopAttachmentTa
     };
 
     unsafe extern "system" fn enum_top_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let state = &mut *(lparam as *mut SearchState);
-        let defview = FindWindowExW(
-            hwnd,
-            std::ptr::null_mut(),
-            state.defview_cls.as_ptr(),
-            std::ptr::null(),
-        );
-        if !defview.is_null() {
-            let workerw = FindWindowExW(
-                std::ptr::null_mut(),
+        std::panic::catch_unwind(|| {
+            let state = &mut *(lparam as *mut SearchState);
+            let defview = FindWindowExW(
                 hwnd,
-                state.workerw_cls.as_ptr(),
+                std::ptr::null_mut(),
+                state.defview_cls.as_ptr(),
                 std::ptr::null(),
             );
-            if !workerw.is_null() {
-                state.found_workerw = workerw;
-                return 0;
+            if !defview.is_null() {
+                let workerw = FindWindowExW(
+                    std::ptr::null_mut(),
+                    hwnd,
+                    state.workerw_cls.as_ptr(),
+                    std::ptr::null(),
+                );
+                if !workerw.is_null() {
+                    state.found_workerw = workerw;
+                    return 0;
+                }
             }
-        }
-        1
+            1
+        })
+        .unwrap_or(0)
     }
 
     unsafe {
@@ -212,15 +215,18 @@ unsafe extern "system" fn host_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_DISPLAYCHANGE {
-        DISPLAY_CHANGED.store(true, Ordering::Relaxed);
-    } else {
-        let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
-        if taskbar_msg != 0 && msg == taskbar_msg {
-            TASKBAR_CREATED.store(true, Ordering::Relaxed);
+    std::panic::catch_unwind(|| {
+        if msg == WM_DISPLAYCHANGE {
+            DISPLAY_CHANGED.store(true, Ordering::Relaxed);
+        } else {
+            let taskbar_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+            if taskbar_msg != 0 && msg == taskbar_msg {
+                TASKBAR_CREATED.store(true, Ordering::Relaxed);
+            }
         }
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    })
+    .unwrap_or(0)
 }
 
 /// DirectComposition bridge for Windows 11 24H2+ raised desktops:
@@ -473,6 +479,10 @@ impl WallpaperHostWindow {
 
     pub(crate) fn release_scene_bridge(&mut self) {
         self.scene_bridge = None;
+    }
+
+    pub(crate) fn has_scene_bridge(&self) -> bool {
+        self.scene_bridge.is_some()
     }
 
     pub(crate) fn hinstance_ptr(&self) -> *mut c_void {

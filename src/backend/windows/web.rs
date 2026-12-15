@@ -332,7 +332,20 @@ impl WindowsWebPlayer {
     }
 
     pub(crate) fn apply_user_properties(&self, props_json: &str) {
-        let js = format!("window.__weweb_applyUserProperties({props_json});");
+        let safe = crate::runtime::renderer_session::escape_js_line_separators(props_json);
+        let js = format!("window.__weweb_applyUserProperties({safe});");
+        self.exec_js(&js);
+    }
+
+    pub(crate) fn forward_pointer_move(&self, norm_x: f32, norm_y: f32) {
+        let nx = if norm_x.is_finite() { norm_x.clamp(0.0, 1.0) } else { 0.0 };
+        let ny = if norm_y.is_finite() { norm_y.clamp(0.0, 1.0) } else { 0.0 };
+        let js = format!(
+            "(function(){{var x=Math.round({nx:.4}*window.innerWidth),y=Math.round({ny:.4}*window.innerHeight);\
+             var t=document.elementFromPoint(x,y)||document.body||window;\
+             var e=new MouseEvent('mousemove',{{clientX:x,clientY:y,screenX:x,screenY:y,bubbles:true}});\
+             t.dispatchEvent(e);}})();"
+        );
         self.exec_js(&js);
     }
 
