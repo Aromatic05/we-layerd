@@ -730,13 +730,9 @@ pub fn build_config_for_wallpaper(
 }
 
 pub fn save_config(path: &Path, config: &AppConfig) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-
-    let toml = toml::to_string_pretty(config).context("failed to serialize config")?;
-    fs::write(path, toml).with_context(|| format!("failed to write {}", path.display()))
+    let _lock = acquire_config_lock(path)?;
+    let document = toml::Value::try_from(config).context("failed to serialize config")?;
+    save_config_document(path, &document)
 }
 
 pub fn load_launch_settings(path: &Path) -> Result<LaunchSettings> {
@@ -827,17 +823,14 @@ pub fn merge_scene_source_options(
 }
 
 pub fn save_force_scene_audio_loop(path: &Path, enabled: bool) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    let general = root.entry("general").or_insert_with(|| toml::Value::Table(Default::default()));
-    let Some(general) = general.as_table_mut() else {
-        bail!("general config in {} must be a TOML table", path.display());
-    };
-    general.insert("force_scene_audio_loop".to_string(), toml::Value::Boolean(enabled));
-
-    save_config_document(path, &document)
+    update_config_document(path, |root| {
+        let general = root.entry("general").or_insert_with(|| toml::Value::Table(Default::default()));
+        let Some(general) = general.as_table_mut() else {
+            bail!("general config in {} must be a TOML table", path.display());
+        };
+        general.insert("force_scene_audio_loop".to_string(), toml::Value::Boolean(enabled));
+        Ok(())
+    })
 }
 
 pub fn save_integrations_and_rules(
@@ -845,19 +838,14 @@ pub fn save_integrations_and_rules(
     integrations: &IntegrationsConfig,
     rules: &RuntimeRulesConfig,
 ) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert(
-        "integrations".to_string(),
-        toml::Value::try_from(integrations).context("failed to serialize host integrations")?,
-    );
-    root.insert(
-        "rules".to_string(),
-        toml::Value::try_from(rules).context("failed to serialize runtime rules")?,
-    );
-    save_config_document(path, &document)
+    let integrations_val =
+        toml::Value::try_from(integrations).context("failed to serialize host integrations")?;
+    let rules_val = toml::Value::try_from(rules).context("failed to serialize runtime rules")?;
+    update_config_document(path, |root| {
+        root.insert("integrations".to_string(), integrations_val);
+        root.insert("rules".to_string(), rules_val);
+        Ok(())
+    })
 }
 
 /// Save only automation-related sections, leaving unrelated wallpaper settings untouched.
@@ -882,43 +870,45 @@ pub fn save_scene_settings(
     if let Some(secs) = adaptive.pause_on_idle_secs {
         anyhow::ensure!(secs >= 1, "adaptive.pause_on_idle_secs must be at least 1");
     }
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    if scenes.is_empty() {
-        root.remove("scenes");
-    } else {
-        root.insert("scenes".to_string(), toml::Value::try_from(scenes)?);
-    }
-    if adaptive.is_disabled() {
-        root.remove("adaptive");
-    } else {
-        root.insert("adaptive".to_string(), toml::Value::try_from(adaptive)?);
-    }
-    save_config_document(path, &document)
+    let scenes_val = if scenes.is_empty() { None } else { Some(toml::Value::try_from(scenes)?) };
+    let adaptive_val =
+        if adaptive.is_disabled() { None } else { Some(toml::Value::try_from(adaptive)?) };
+    update_config_document(path, |root| {
+        match scenes_val {
+            Some(v) => {
+                root.insert("scenes".to_string(), v);
+            }
+            None => {
+                root.remove("scenes");
+            }
+        }
+        match adaptive_val {
+            Some(v) => {
+                root.insert("adaptive".to_string(), v);
+            }
+            None => {
+                root.remove("adaptive");
+            }
+        }
+        Ok(())
+    })
 }
 
 pub fn save_playlists(path: &Path, playlists: &PlaylistConfig) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    let playlists = toml::Value::try_from(playlists).context("failed to serialize playlists")?;
-    root.insert("playlists".to_string(), playlists);
-
-    save_config_document(path, &document)
+    let playlists_val = toml::Value::try_from(playlists).context("failed to serialize playlists")?;
+    update_config_document(path, |root| {
+        root.insert("playlists".to_string(), playlists_val);
+        Ok(())
+    })
 }
 
 pub fn save_outputs(path: &Path, outputs: &BTreeMap<String, OutputBinding>) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    let outputs = toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
-    root.insert("outputs".to_string(), outputs);
-
-    save_config_document(path, &document)
+    let outputs_val =
+        toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
 }
 
 pub fn save_profiles_and_outputs(
@@ -926,19 +916,15 @@ pub fn save_profiles_and_outputs(
     profiles: &ProfileConfig,
     outputs: &BTreeMap<String, OutputBinding>,
 ) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert(
-        "profiles".to_string(),
-        toml::Value::try_from(profiles).context("failed to serialize output profiles")?,
-    );
-    root.insert(
-        "outputs".to_string(),
-        toml::Value::try_from(outputs).context("failed to serialize output bindings")?,
-    );
-    save_config_document(path, &document)
+    let profiles_val =
+        toml::Value::try_from(profiles).context("failed to serialize output profiles")?;
+    let outputs_val =
+        toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        root.insert("profiles".to_string(), profiles_val);
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
 }
 
 /// Apply changes to named profiles and their automation references in one atomic file replace.
@@ -949,18 +935,22 @@ pub fn save_profiles_outputs_and_scenes(
     scenes: &SceneConfig,
 ) -> Result<()> {
     scenes.validate().map_err(anyhow::Error::msg)?;
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert("profiles".into(), toml::Value::try_from(profiles)?);
-    root.insert("outputs".into(), toml::Value::try_from(outputs)?);
-    if scenes.is_empty() {
-        root.remove("scenes");
-    } else {
-        root.insert("scenes".into(), toml::Value::try_from(scenes)?);
-    }
-    save_config_document(path, &document)
+    let profiles_val = toml::Value::try_from(profiles)?;
+    let outputs_val = toml::Value::try_from(outputs)?;
+    let scenes_val = if scenes.is_empty() { None } else { Some(toml::Value::try_from(scenes)?) };
+    update_config_document(path, |root| {
+        root.insert("profiles".into(), profiles_val);
+        root.insert("outputs".into(), outputs_val);
+        match scenes_val {
+            Some(v) => {
+                root.insert("scenes".into(), v);
+            }
+            None => {
+                root.remove("scenes");
+            }
+        }
+        Ok(())
+    })
 }
 
 pub fn save_playlists_profiles_and_outputs(
@@ -969,23 +959,17 @@ pub fn save_playlists_profiles_and_outputs(
     profiles: &ProfileConfig,
     outputs: &BTreeMap<String, OutputBinding>,
 ) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert(
-        "playlists".to_string(),
-        toml::Value::try_from(playlists).context("failed to serialize playlists")?,
-    );
-    root.insert(
-        "profiles".to_string(),
-        toml::Value::try_from(profiles).context("failed to serialize output profiles")?,
-    );
-    root.insert(
-        "outputs".to_string(),
-        toml::Value::try_from(outputs).context("failed to serialize output bindings")?,
-    );
-    save_config_document(path, &document)
+    let playlists_val = toml::Value::try_from(playlists).context("failed to serialize playlists")?;
+    let profiles_val =
+        toml::Value::try_from(profiles).context("failed to serialize output profiles")?;
+    let outputs_val =
+        toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        root.insert("playlists".to_string(), playlists_val);
+        root.insert("profiles".to_string(), profiles_val);
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
 }
 
 fn apply_global_launch_settings(
@@ -1059,40 +1043,26 @@ fn apply_global_launch_settings(
 }
 
 pub fn save_global_launch_settings(path: &Path, settings: &LaunchSettings) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    apply_global_launch_settings(root, settings)?;
-    save_config_document(path, &document)
+    update_config_document(path, |root| apply_global_launch_settings(root, settings))
 }
 
 pub fn save_multi_output_playback_config(path: &Path, settings: &LaunchSettings) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    apply_global_launch_settings(root, settings)?;
-    root.insert(
-        "wallpapers".to_string(),
-        toml::Value::try_from(&settings.wallpapers)
-            .context("failed to serialize wallpaper profiles")?,
-    );
-    root.insert(
-        "playlists".to_string(),
-        toml::Value::try_from(&settings.playlists).context("failed to serialize playlists")?,
-    );
-    root.insert(
-        "profiles".to_string(),
-        toml::Value::try_from(&settings.profiles)
-            .context("failed to serialize output profiles")?,
-    );
-    root.insert(
-        "outputs".to_string(),
-        toml::Value::try_from(&settings.outputs)
-            .context("failed to serialize output bindings")?,
-    );
-    save_config_document(path, &document)
+    let wallpapers_val = toml::Value::try_from(&settings.wallpapers)
+        .context("failed to serialize wallpaper profiles")?;
+    let playlists_val =
+        toml::Value::try_from(&settings.playlists).context("failed to serialize playlists")?;
+    let profiles_val =
+        toml::Value::try_from(&settings.profiles).context("failed to serialize output profiles")?;
+    let outputs_val =
+        toml::Value::try_from(&settings.outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        apply_global_launch_settings(root, settings)?;
+        root.insert("wallpapers".to_string(), wallpapers_val);
+        root.insert("playlists".to_string(), playlists_val);
+        root.insert("profiles".to_string(), profiles_val);
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
 }
 
 pub fn save_wallpapers_playlists_profiles_and_outputs(
@@ -1102,42 +1072,32 @@ pub fn save_wallpapers_playlists_profiles_and_outputs(
     profiles: &ProfileConfig,
     outputs: &BTreeMap<String, OutputBinding>,
 ) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert(
-        "wallpapers".to_string(),
-        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?,
-    );
-    root.insert(
-        "playlists".to_string(),
-        toml::Value::try_from(playlists).context("failed to serialize playlists")?,
-    );
-    root.insert(
-        "profiles".to_string(),
-        toml::Value::try_from(profiles).context("failed to serialize output profiles")?,
-    );
-    root.insert(
-        "outputs".to_string(),
-        toml::Value::try_from(outputs).context("failed to serialize output bindings")?,
-    );
-    save_config_document(path, &document)
+    let wallpapers_val =
+        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?;
+    let playlists_val = toml::Value::try_from(playlists).context("failed to serialize playlists")?;
+    let profiles_val =
+        toml::Value::try_from(profiles).context("failed to serialize output profiles")?;
+    let outputs_val =
+        toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        root.insert("wallpapers".to_string(), wallpapers_val);
+        root.insert("playlists".to_string(), playlists_val);
+        root.insert("profiles".to_string(), profiles_val);
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
 }
 
 pub fn save_wallpapers(
     path: &Path,
     wallpapers: &BTreeMap<String, WallpaperSettings>,
 ) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert(
-        "wallpapers".to_string(),
-        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?,
-    );
-    save_config_document(path, &document)
+    let wallpapers_val =
+        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?;
+    update_config_document(path, |root| {
+        root.insert("wallpapers".to_string(), wallpapers_val);
+        Ok(())
+    })
 }
 
 pub fn save_wallpapers_and_outputs(
@@ -1145,19 +1105,15 @@ pub fn save_wallpapers_and_outputs(
     wallpapers: &BTreeMap<String, WallpaperSettings>,
     outputs: &BTreeMap<String, OutputBinding>,
 ) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert(
-        "wallpapers".to_string(),
-        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?,
-    );
-    root.insert(
-        "outputs".to_string(),
-        toml::Value::try_from(outputs).context("failed to serialize output bindings")?,
-    );
-    save_config_document(path, &document)
+    let wallpapers_val =
+        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?;
+    let outputs_val =
+        toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        root.insert("wallpapers".to_string(), wallpapers_val);
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
 }
 
 pub fn save_wallpapers_playlists_and_outputs(
@@ -1166,23 +1122,17 @@ pub fn save_wallpapers_playlists_and_outputs(
     playlists: &PlaylistConfig,
     outputs: &BTreeMap<String, OutputBinding>,
 ) -> Result<()> {
-    let mut document = load_config_document(path)?;
-    let Some(root) = document.as_table_mut() else {
-        bail!("config root in {} must be a TOML table", path.display());
-    };
-    root.insert(
-        "wallpapers".to_string(),
-        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?,
-    );
-    root.insert(
-        "playlists".to_string(),
-        toml::Value::try_from(playlists).context("failed to serialize playlists")?,
-    );
-    root.insert(
-        "outputs".to_string(),
-        toml::Value::try_from(outputs).context("failed to serialize output bindings")?,
-    );
-    save_config_document(path, &document)
+    let wallpapers_val =
+        toml::Value::try_from(wallpapers).context("failed to serialize wallpaper profiles")?;
+    let playlists_val = toml::Value::try_from(playlists).context("failed to serialize playlists")?;
+    let outputs_val =
+        toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        root.insert("wallpapers".to_string(), wallpapers_val);
+        root.insert("playlists".to_string(), playlists_val);
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
 }
 
 pub fn save_playlists_and_outputs(
@@ -1190,18 +1140,75 @@ pub fn save_playlists_and_outputs(
     playlists: &PlaylistConfig,
     outputs: &BTreeMap<String, OutputBinding>,
 ) -> Result<()> {
+    let playlists_val = toml::Value::try_from(playlists).context("failed to serialize playlists")?;
+    let outputs_val =
+        toml::Value::try_from(outputs).context("failed to serialize output bindings")?;
+    update_config_document(path, |root| {
+        root.insert("playlists".to_string(), playlists_val);
+        root.insert("outputs".to_string(), outputs_val);
+        Ok(())
+    })
+}
+
+struct ConfigLockGuard {
+    path: std::path::PathBuf,
+}
+
+impl Drop for ConfigLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_config_lock(path: &Path) -> Result<ConfigLockGuard> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("config.toml");
+    let lock_path = path.with_file_name(format!(".{file_name}.lock"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let stale_after = std::time::Duration::from_secs(30);
+
+    loop {
+        match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            Ok(mut file) => {
+                let _ = writeln!(file, "{}", std::process::id());
+                return Ok(ConfigLockGuard { path: lock_path });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let is_stale = fs::metadata(&lock_path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age >= stale_after);
+                if is_stale {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                if std::time::Instant::now() >= deadline {
+                    bail!("timed out waiting for config lock {}", lock_path.display());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed to acquire config lock {}", lock_path.display()));
+            }
+        }
+    }
+}
+
+fn update_config_document<F>(path: &Path, mutate: F) -> Result<()>
+where
+    F: FnOnce(&mut toml::map::Map<String, toml::Value>) -> Result<()>,
+{
+    let _lock = acquire_config_lock(path)?;
     let mut document = load_config_document(path)?;
     let Some(root) = document.as_table_mut() else {
         bail!("config root in {} must be a TOML table", path.display());
     };
-    root.insert(
-        "playlists".to_string(),
-        toml::Value::try_from(playlists).context("failed to serialize playlists")?,
-    );
-    root.insert(
-        "outputs".to_string(),
-        toml::Value::try_from(outputs).context("failed to serialize output bindings")?,
-    );
+    mutate(root)?;
     save_config_document(path, &document)
 }
 
@@ -1946,5 +1953,48 @@ fullscreen = "pause"
         assert_eq!(reloaded.outputs, settings.outputs);
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn concurrent_locked_config_patches_preserve_independent_sections() {
+        let dir = std::env::temp_dir().join(format!(
+            "we-core-concurrent-lock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "[renderer]\nsource = \"/wp/initial\"\n").unwrap();
+
+        let p1 = path.clone();
+        let t1 = std::thread::spawn(move || {
+            for i in 0..10 {
+                let mut outputs = std::collections::BTreeMap::new();
+                outputs.insert(
+                    "DP-1".into(),
+                    OutputBinding::wallpaper(format!("{i}"), format!("/wp/{i}")),
+                );
+                super::save_outputs(&p1, &outputs).expect("save outputs");
+            }
+        });
+        let p2 = path.clone();
+        let t2 = std::thread::spawn(move || {
+            for i in 0..10 {
+                super::save_force_scene_audio_loop(&p2, i % 2 == 1).expect("save audio loop");
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let raw = fs::read_to_string(&path).expect("valid saved config");
+        let doc = toml::from_str::<toml::Value>(&raw).expect("valid TOML after concurrent writes");
+        assert_eq!(doc["renderer"]["source"].as_str(), Some("/wp/initial"));
+        assert_eq!(doc["outputs"]["DP-1"]["wallpaper_id"].as_str(), Some("9"));
+        assert_eq!(doc["general"]["force_scene_audio_loop"].as_bool(), Some(true));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

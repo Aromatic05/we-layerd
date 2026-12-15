@@ -12,18 +12,33 @@ use clap::Parser;
 use cli::{Cli, Command, ControlAction, PlaylistAction, ProfileAction};
 use ipc::{ControlCommand, OutputPlaylistAction, PlaylistCommand, ProfileCommand};
 
-fn main() -> Result<()> {
-    logging::init();
+fn resolve_default_config_path(explicit: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    if explicit.is_some() {
+        return explicit;
+    }
+    we_core::steam::default_config_path().filter(|path| path.is_file())
+}
 
+fn main() -> Result<()> {
     let cli = Cli::parse();
+    logging::init(cli.log_level.as_deref(), cli.verbose);
+
     match cli.command {
-        Command::Run { config } => app::run(config.as_deref()),
+        Command::Run { config } => {
+            let resolved = resolve_default_config_path(config);
+            app::run(resolved.as_deref())
+        }
         Command::Switch { config } => ipc::send_switch_config(&config),
         Command::ReloadScenes { config } => ipc::send_reload_scene_config(&config),
-        Command::Doctor { config } => app::doctor(config.as_deref()),
-        Command::PrintConfig { config } => {
-            let cfg = config::Config::load(config.as_deref())?;
-            println!("{}", cfg.to_toml_pretty()?);
+        Command::Doctor { config, json } => app::doctor(config.as_deref(), json),
+        Command::PrintConfig { config, json } => {
+            let resolved = resolve_default_config_path(config);
+            let cfg = config::Config::load(resolved.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&cfg)?);
+            } else {
+                println!("{}", cfg.to_toml_pretty()?);
+            }
             Ok(())
         }
         Command::Outputs { geometry: false } => {
@@ -52,7 +67,7 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Ctl { action } => match action {
+        Command::Ctl { action, json } => match action {
             ControlAction::Stop => ipc::send_command(ControlCommand::Stop),
             ControlAction::Pause => ipc::send_command(ControlCommand::Pause),
             ControlAction::Resume => ipc::send_command(ControlCommand::Resume),
@@ -60,7 +75,13 @@ fn main() -> Result<()> {
             ControlAction::Unmute => ipc::send_command(ControlCommand::Unmute),
             ControlAction::Reload => ipc::send_command(ControlCommand::Reload),
             ControlAction::Status => {
-                println!("{}", ipc::request_running_config()?);
+                let raw = ipc::request_running_config()?;
+                if json {
+                    let parsed: toml::Value = toml::from_str(&raw)?;
+                    println!("{}", serde_json::to_string_pretty(&parsed)?);
+                } else {
+                    println!("{raw}");
+                }
                 Ok(())
             }
         },

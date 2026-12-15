@@ -5,6 +5,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(name = "we-layerd", version, about = "Wallpaper Engine layer daemon")]
 pub struct Cli {
+    /// Increase log verbosity (-v for debug, -vv for trace)
+    #[arg(short = 'v', long = "verbose", global = true, action = clap::ArgAction::Count)]
+    pub verbose: u8,
+    /// Explicit tracing log level (error, warn, info, debug, trace)
+    #[arg(long = "log-level", global = true)]
+    pub log_level: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -13,7 +19,7 @@ pub struct Cli {
 pub enum Command {
     /// Run daemon with a configuration file
     Run {
-        /// Path to TOML config file
+        /// Path to TOML config file (defaults to user config path if present)
         #[arg(long)]
         config: Option<PathBuf>,
     },
@@ -34,12 +40,18 @@ pub enum Command {
         /// Path to TOML config file
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Emit structured JSON instead of line-oriented text
+        #[arg(long)]
+        json: bool,
     },
-    /// Print the effective config as TOML
+    /// Print the effective config as TOML (or JSON with --json)
     PrintConfig {
-        /// Path to TOML config file
+        /// Path to TOML config file (defaults to user config path if present)
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Emit effective configuration as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Print compositor output names as JSON
     Outputs {
@@ -51,6 +63,9 @@ pub enum Command {
     Ctl {
         #[arg(value_enum)]
         action: ControlAction,
+        /// Emit structured JSON output (supported for `status`)
+        #[arg(long)]
+        json: bool,
     },
     /// Control daemon-managed playlists
     Playlist {

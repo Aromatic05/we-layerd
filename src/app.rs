@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fs,
     path::Path,
     path::PathBuf,
     sync::{
@@ -1238,7 +1237,7 @@ fn renderer_source_doctor_line(cfg: &Config, backend: BackendKind) -> String {
     }
 }
 
-pub fn doctor(config_path: Option<&Path>) -> Result<()> {
+pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
     let (cfg, loaded_from) = load_doctor_config(config_path)?;
     let mut lines = Vec::new();
     let (options_json_present, options_json_len, options_json_valid) =
@@ -1363,10 +1362,22 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
 
     let cache_path = expand_tilde(&cfg.renderer.cache_path);
     let cache_parent = cache_path.parent().map(Path::to_path_buf).unwrap_or(cache_path.clone());
-    match fs::create_dir_all(&cache_parent) {
-        Ok(()) => lines.push(format!("OK renderer.cache_path_parent = {}", cache_parent.display())),
-        Err(err) => lines
-            .push(format!("ERR renderer.cache_path_parent = {} ({err})", cache_parent.display())),
+    // Keep `doctor` read-only: inspect whether the cache path (or nearest existing ancestor)
+    // exists as a directory without mutating the filesystem.
+    let existing_ancestor = cache_parent.ancestors().find(|p| p.exists());
+    match existing_ancestor {
+        Some(dir) if dir.is_dir() => {
+            lines.push(format!("OK renderer.cache_path_parent = {}", cache_parent.display()));
+        }
+        Some(other) => lines.push(format!(
+            "ERR renderer.cache_path_parent = {} (ancestor {} is not a directory)",
+            cache_parent.display(),
+            other.display()
+        )),
+        None => lines.push(format!(
+            "WARN renderer.cache_path_parent = {} (not yet created)",
+            cache_parent.display()
+        )),
     }
 
     match we_core::steam::discover_workshop_wallpaper_root() {
@@ -1410,8 +1421,77 @@ pub fn doctor(config_path: Option<&Path>) -> Result<()> {
         ));
     }
 
-    println!("{}", lines.join("\n"));
+    // Check IPC reachability, hook executables, and Smart Scene profile references.
+    match ipc::request_running_config() {
+        Ok(_) => lines.push("OK daemon_ipc = reachable".to_string()),
+        Err(_) => lines.push("WARN daemon_ipc = not running".to_string()),
+    }
+    for (hook_name, hook) in [
+        ("hooks.wallpaper_applied", cfg.hooks.wallpaper_applied.as_ref()),
+        ("hooks.profile_switched", cfg.hooks.profile_switched.as_ref()),
+    ] {
+        if let Some(bin) = hook.map(|h| h.command.trim()).filter(|s| !s.is_empty()) {
+            let path = expand_tilde(bin);
+            if path.is_file() || find_in_path(bin) {
+                lines.push(format!("OK {hook_name} = {bin}"));
+            } else {
+                lines.push(format!("ERR {hook_name} = executable not found ({bin})"));
+            }
+        }
+    }
+    if cfg.scenes.enabled {
+        for (idx, rule) in cfg.scenes.rules.iter().enumerate() {
+            if cfg.profiles.definitions.contains_key(&rule.profile) {
+                lines.push(format!("OK scenes.rules[{idx}].profile = {}", rule.profile));
+            } else {
+                lines.push(format!(
+                    "ERR scenes.rules[{idx}].profile = missing profile '{}'",
+                    rule.profile
+                ));
+            }
+        }
+    }
+
+    let error_count = lines.iter().filter(|line| line.starts_with("ERR ")).count();
+    if json {
+        let entries: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|line| {
+                let (severity, rest) = if let Some(r) = line.strip_prefix("OK ") {
+                    ("ok", r)
+                } else if let Some(r) = line.strip_prefix("WARN ") {
+                    ("warn", r)
+                } else if let Some(r) = line.strip_prefix("ERR ") {
+                    ("err", r)
+                } else {
+                    ("info", line.as_str())
+                };
+                let (key, detail) = rest
+                    .split_once(" = ")
+                    .map(|(k, d)| (k.trim(), d.trim()))
+                    .unwrap_or(("", rest.trim()));
+                serde_json::json!({
+                    "severity": severity,
+                    "key": key,
+                    "detail": detail,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+    } else {
+        println!("{}", lines.join("\n"));
+    }
+    if error_count > 0 {
+        return Err(anyhow!("doctor reported {error_count} error(s)"));
+    }
     Ok(())
+}
+
+fn find_in_path(program: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(program).is_file())
 }
 
 fn load_doctor_config(config_path: Option<&Path>) -> Result<(Config, Option<PathBuf>)> {
