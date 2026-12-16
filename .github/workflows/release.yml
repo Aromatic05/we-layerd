@@ -380,18 +380,26 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          apt-get -o Acquire::Retries=5 update
-          apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            binutils build-essential bzip2 ca-certificates cmake curl ffmpeg \
-            file git gstreamer1.0-alsa gstreamer1.0-libav \
-            gstreamer1.0-plugins-bad gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good gstreamer1.0-pulseaudio \
-            gstreamer1.0-tools libasound2-dev libdrm-dev libfontconfig1-dev \
-            libfreetype-dev libgl-dev libgstreamer-plugins-bad1.0-dev \
-            libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev \
-            libgtk-3-dev liblz4-dev libpango1.0-dev libva-dev libvulkan-dev \
-            libwayland-dev libxdo-dev libxkbcommon-dev patchelf pkg-config \
-            tar wayland-protocols xdotool xz-utils zstd
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::Retries=5 update && \
+              apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                binutils build-essential bzip2 ca-certificates cmake curl ffmpeg \
+                file git gstreamer1.0-alsa gstreamer1.0-libav \
+                gstreamer1.0-plugins-bad gstreamer1.0-plugins-base \
+                gstreamer1.0-plugins-good gstreamer1.0-pulseaudio \
+                gstreamer1.0-tools libasound2-dev libdrm-dev libfontconfig1-dev \
+                libfreetype-dev libgl-dev libgstreamer-plugins-bad1.0-dev \
+                libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev \
+                libgtk-3-dev liblz4-dev libpango1.0-dev libva-dev libvulkan-dev \
+                libwayland-dev libxdo-dev libxkbcommon-dev patchelf pkg-config \
+                tar wayland-protocols xdotool xz-utils zstd; then
+              break
+            fi
+            if [[ "${attempt}" -eq 3 ]]; then
+              exit 1
+            fi
+            sleep 15
+          done
 
       - name: Check out source and submodules
         uses: actions/checkout@v5
@@ -829,11 +837,19 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $buildDir = Join-Path $PWD "target\windows-renderer-build-${{ matrix.arch }}"
+          # FindVulkan.cmake resolves a relative Vulkan_LIBRARY against the build/source dir;
+          # pass an absolute Windows SDK import library path (Vulkan itself is loaded dynamically).
+          $sdkLib = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Lib\*\um\${{ matrix.arch }}\kernel32.lib" |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $sdkLib) {
+            throw "Failed to locate Windows SDK kernel32.lib for ${{ matrix.arch }}"
+          }
           cmake -S third_party/wallpaper-engine-renderer -B $buildDir `
             -A ${{ matrix.cmake_arch }} `
             -DCMAKE_BUILD_TYPE=Release `
             -DVulkan_INCLUDE_DIR="$env:VULKAN_HEADERS_INCLUDE" `
-            -DVulkan_LIBRARY="opengl32.lib" `
+            -DVulkan_LIBRARY="$sdkLib" `
             -DHANABI_DXC_ROOT="$env:DXC_ROOT" `
             -DHANABI_BUILD_VENDORED_DXC=OFF `
             -DBUILD_TESTING=OFF `
