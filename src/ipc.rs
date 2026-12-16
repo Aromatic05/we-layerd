@@ -1258,9 +1258,11 @@ mod tests {
         };
 
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir()
-            .join(format!("we-layerd-ipc-test-{}-{stamp}", std::process::id()));
-        let sock_path = dir.join("control.sock");
+        // Keep the socket path short so macOS's 104-byte SUN_LEN limit is never exceeded
+        // when $TMPDIR is under /var/folders/...
+        let dir = std::path::PathBuf::from("/tmp")
+            .join(format!("we-ipc-t-{}-{:x}", std::process::id(), stamp & 0xffff_ffff));
+        let sock_path = dir.join("c.sock");
 
         let listener = bind_file_listener(&sock_path).expect("bind file listener");
         let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
@@ -1292,9 +1294,9 @@ mod tests {
         };
 
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir()
-            .join(format!("we-layerd-ipc-roundtrip-{}-{stamp}", std::process::id()));
-        let sock_path = dir.join("control.sock");
+        let dir = std::path::PathBuf::from("/tmp")
+            .join(format!("we-ipc-r-{}-{:x}", std::process::id(), stamp & 0xffff_ffff));
+        let sock_path = dir.join("c.sock");
         let listener = bind_file_listener(&sock_path).expect("bind unix listener");
 
         let (tx, rx) = mpsc::channel::<ControlCommand>();
