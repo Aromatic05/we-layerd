@@ -368,10 +368,10 @@ jobs:
         run: sccache --show-stats || true
 
   appimage:
-    name: Build and package Ubuntu 24.04 AppImage
+    name: Build and package Ubuntu 22.04 AppImage
     needs: validate
     runs-on: ubuntu-24.04
-    container: ubuntu:24.04
+    container: ubuntu:22.04
     timeout-minutes: 70
     steps:
       - name: Install build and packaging dependencies
@@ -403,7 +403,7 @@ jobs:
         id: setup
         uses: ./.github/actions/setup-release-build
         with:
-          cache-namespace: ubuntu2404
+          cache-namespace: ubuntu2204
           source-cache-key: ${{ hashFiles('Cargo.lock') }}
           download-cache-key: ${{ hashFiles('package/common/versions.env') }}
 
@@ -414,12 +414,12 @@ jobs:
           source package/common/versions.env
           package/common/fetch-dependencies.sh appimage
 
-          vendor_root="${GITHUB_WORKSPACE}/../.we-layerd-build/ubuntu2404/vendor"
+          vendor_root="${GITHUB_WORKSPACE}/../.we-layerd-build/ubuntu2204/vendor"
           rm -rf "${vendor_root}"
           mkdir -p "${vendor_root}/cef" "${vendor_root}/dxc"
           tar -xjf "${WE_LAYERD_DOWNLOAD_CACHE}/${CEF_ARCHIVE}" \
             -C "${vendor_root}/cef" --strip-components=1
-          tar -xzf "${WE_LAYERD_DOWNLOAD_CACHE}/${DXC_ARCHIVE}" \
+          tar -xzf "${WE_LAYERD_DOWNLOAD_CACHE}/${APPIMAGE_DXC_ARCHIVE}" \
             -C "${vendor_root}/dxc"
 
           {

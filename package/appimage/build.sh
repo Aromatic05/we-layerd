@@ -46,7 +46,7 @@ source_dir="${work_dir}/we-layerd-${version}"
 
 tar -xjf "${WE_LAYERD_DOWNLOAD_CACHE}/${CEF_ARCHIVE}" \
   -C "${vendor_dir}/cef" --strip-components=1
-tar -xzf "${WE_LAYERD_DOWNLOAD_CACHE}/${DXC_ARCHIVE}" \
+tar -xzf "${WE_LAYERD_DOWNLOAD_CACHE}/${APPIMAGE_DXC_ARCHIVE}" \
   -C "${vendor_dir}/dxc"
 
 export CEF_ROOT="${vendor_dir}/cef"
@@ -162,11 +162,15 @@ required_gstreamer_plugins=(
   libgstplayback.so
   libgstpulseaudio.so
   libgsttypefindfunctions.so
-  libgstvideoconvertscale.so
   libgstvideofilter.so
   libgstvideoparsersbad.so
   libgstvolume.so
 )
+if [[ -f "${gstreamer_plugins_dir}/libgstvideoconvertscale.so" ]]; then
+  required_gstreamer_plugins+=(libgstvideoconvertscale.so)
+else
+  required_gstreamer_plugins+=(libgstvideoconvert.so libgstvideoscale.so)
+fi
 optional_gstreamer_plugins=(
   libgstva.so
 )

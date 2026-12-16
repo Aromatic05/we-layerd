@@ -43,7 +43,7 @@ case "${1:-}" in
     fetch "${CEF_ARCHIVE}" "${CEF_URL}" "${CEF_SHA256}"
     ;;
   appimage)
-    fetch "${DXC_ARCHIVE}" "${DXC_URL}" "${DXC_SHA256}"
+    fetch "${APPIMAGE_DXC_ARCHIVE}" "${APPIMAGE_DXC_URL}" "${APPIMAGE_DXC_SHA256}"
     fetch "${CEF_ARCHIVE}" "${CEF_URL}" "${CEF_SHA256}"
     fetch "${LINUXDEPLOY_ARCHIVE}" "${LINUXDEPLOY_URL}" "${LINUXDEPLOY_SHA256}"
     fetch "${APPIMAGE_RUNTIME_ARCHIVE}" "${APPIMAGE_RUNTIME_URL}" "${APPIMAGE_RUNTIME_SHA256}"
