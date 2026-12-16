@@ -17,7 +17,7 @@ pub fn run(open_window: bool) -> iced::Result {
         update::update,
         view::daemon_view,
     )
-    .title("we-gui")
+    .title("WE Layerd")
     .theme(|app: &App, _window| app.theme.clone())
     .subscription(subscription::subscription)
     .run()
