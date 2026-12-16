@@ -830,7 +830,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $buildDir = Join-Path $PWD "target\windows-renderer-build-${{ matrix.arch }}"
           cmake -S third_party/wallpaper-engine-renderer -B $buildDir `
-            -G "Visual Studio 17 2022" -A ${{ matrix.cmake_arch }} `
+            -A ${{ matrix.cmake_arch }} `
             -DCMAKE_BUILD_TYPE=Release `
             -DVulkan_INCLUDE_DIR="$env:VULKAN_HEADERS_INCLUDE" `
             -DVulkan_LIBRARY="opengl32.lib" `
