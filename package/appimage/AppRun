@@ -5,6 +5,27 @@ if [ -z "${APPDIR:-}" ]; then
   APPDIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 fi
 
+case "${1:-}" in
+  --install-gnome-extension)
+    extension_source="${APPDIR}/usr/share/we-layerd/gnome-shell-extension/we-layerd@aromatic"
+    extension_root="${XDG_DATA_HOME:-${HOME}/.local/share}/gnome-shell/extensions"
+    extension_target="${extension_root}/we-layerd@aromatic"
+    if [ ! -d "${extension_source}" ]; then
+      printf '%s\n' 'Bundled GNOME extension is missing.' >&2
+      exit 1
+    fi
+    mkdir -p "${extension_root}"
+    rm -rf "${extension_target}"
+    cp -a "${extension_source}" "${extension_target}"
+    printf 'Installed GNOME extension to %s\n' "${extension_target}"
+    printf '%s\n' 'Enable it after logging in again: gnome-extensions enable we-layerd@aromatic'
+    exit 0
+    ;;
+esac
+
+registry_root="${XDG_CACHE_HOME:-${HOME}/.cache}/we-layerd"
+mkdir -p "${registry_root}"
+
 export PATH="${APPDIR}/usr/bin${PATH:+:${PATH}}"
 export WE_LAYERD_RENDERER_LIBRARY_PATH="${APPDIR}/usr/lib/libwallpaper-engine-renderer.so"
 private_library_path="${APPDIR}/usr/lib:${APPDIR}/usr/lib/we-layerd/dxc"
@@ -23,8 +44,6 @@ export GST_PLUGIN_SCANNER_1_0="${APPDIR}/usr/lib/gstreamer1.0/gstreamer-1.0/gst-
 if [ -x "${APPDIR}/usr/lib/gstreamer1.0/gstreamer-1.0/gst-ptp-helper" ]; then
   export GST_PTP_HELPER_1_0="${APPDIR}/usr/lib/gstreamer1.0/gstreamer-1.0/gst-ptp-helper"
 fi
-registry_root="${XDG_CACHE_HOME:-${HOME}/.cache}/we-layerd"
-mkdir -p "${registry_root}"
 export WE_CEF_CACHE_DIR="${registry_root}/appimage/cef-144.0.7559.257"
 export GST_REGISTRY_1_0="${registry_root}/gstreamer-appimage-registry.bin"
 
@@ -32,21 +51,6 @@ case "${1:-}" in
   --cli)
     shift
     exec "${APPDIR}/usr/bin/we-layerd" "$@"
-    ;;
-  --install-gnome-extension)
-    extension_source="${APPDIR}/usr/share/we-layerd/gnome-shell-extension/we-layerd@aromatic"
-    extension_root="${XDG_DATA_HOME:-${HOME}/.local/share}/gnome-shell/extensions"
-    extension_target="${extension_root}/we-layerd@aromatic"
-    if [ ! -d "${extension_source}" ]; then
-      printf '%s\n' 'Bundled GNOME extension is missing.' >&2
-      exit 1
-    fi
-    mkdir -p "${extension_root}"
-    rm -rf "${extension_target}"
-    cp -a "${extension_source}" "${extension_target}"
-    printf 'Installed GNOME extension to %s\n' "${extension_target}"
-    printf '%s\n' 'Enable it after logging in again: gnome-extensions enable we-layerd@aromatic'
-    exit 0
     ;;
 esac
 

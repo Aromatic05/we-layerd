@@ -361,6 +361,25 @@ EOF
       "${expected}" "${actual}" >&2
     return 1
   fi
+
+  # Verify host utilities (e.g. mkdir) run before LD_LIBRARY_PATH includes APPDIR/usr/lib.
+  mkdir -p "${probe_root}/fake-bin"
+  cat > "${probe_root}/fake-bin/mkdir" <<'EOF'
+#!/bin/sh
+case ":${LD_LIBRARY_PATH-}:" in
+  *:"${APPDIR}/usr/lib":*)
+    printf 'Host mkdir saw AppDir LD_LIBRARY_PATH: %s\n' "${LD_LIBRARY_PATH}" >&2
+    exit 99
+    ;;
+esac
+exec /bin/mkdir "$@"
+EOF
+  chmod 0755 "${probe_root}/fake-bin/mkdir"
+  env -u LD_LIBRARY_PATH \
+    PATH="${probe_root}/fake-bin:${PATH}" \
+    HOME="${probe_root}/home" \
+    APPDIR="${probe_root}" \
+    "${probe_root}/AppRun" --cli >/dev/null
 }
 
 smoke_test_cef_helper_dlopen() {
