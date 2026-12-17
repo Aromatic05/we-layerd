@@ -26,6 +26,12 @@ if [[ -f "${install_root}/lib/libwallpaper-engine-renderer.so" && \
   exit 0
 fi
 
+if [[ -n "${WE_LAYERD_APPIMAGE_GST_PREFIX:-}" ]]; then
+  export PKG_CONFIG_PATH="${WE_LAYERD_APPIMAGE_GST_PREFIX}/lib/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+  export LIBRARY_PATH="${WE_LAYERD_APPIMAGE_GST_PREFIX}/lib${LIBRARY_PATH:+:${LIBRARY_PATH}}"
+  export LD_LIBRARY_PATH="${WE_LAYERD_APPIMAGE_GST_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
+
 cmake_args=(
   -S "${renderer_root}"
   -B "${build_root}"

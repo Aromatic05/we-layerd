@@ -55,3 +55,43 @@ libwayland-server.so*
 libwayland-cursor.so*
 libwayland-egl.so*
 libxshmfence.so*
+libOpenCL.so*
+
+# Core system, GLib, XKB, D-Bus, security, and C++ runtime libraries must come from the host.
+# Bundling Ubuntu 22.04 copies breaks host-loaded desktop modules (e.g. libayatana-appindicator3 /
+# libdbusmenu-glib requiring newer GLib symbols), newer X11 compose tables, and host Mesa/LLVM ICDs.
+libglib-2.0.so*
+libgobject-2.0.so*
+libgio-2.0.so*
+libgmodule-2.0.so*
+libgthread-2.0.so*
+libpcre2-8.so*
+libxkbcommon*.so*
+libselinux.so*
+libsepol.so*
+libmount.so*
+libblkid.so*
+libuuid.so*
+libdbus-1.so*
+libsystemd.so*
+libcap.so*
+libgcrypt.so*
+libgpg-error.so*
+libexpat.so*
+libcom_err.so*
+libkeyutils.so*
+libkrb5*.so*
+libgssapi_krb5.so*
+libk5crypto.so*
+libstdc++.so*
+libgcc_s.so*
+
+# Host font and text rendering stack (standard AppImage excludelist).
+libfontconfig.so*
+libfreetype.so*
+libharfbuzz.so*
+libfribidi.so*
+libthai.so*
+libdatrie.so*
+libpango*.so*
+libcairo*.so*

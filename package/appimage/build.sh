@@ -141,8 +141,15 @@ for module in "${nss_modules[@]}"; do
   nss_deploy_args+=(--deploy-deps-only "${appdir}/usr/lib/${module}")
 done
 
-gstreamer_plugins_dir="${GSTREAMER_PLUGINS_DIR:-/usr/lib/${multiarch}/gstreamer-1.0}"
-gstreamer_helpers_dir="${GSTREAMER_HELPERS_DIR:-/usr/lib/${multiarch}/gstreamer1.0/gstreamer-1.0}"
+if [[ -n "${WE_LAYERD_APPIMAGE_GST_PREFIX:-}" ]]; then
+  gstreamer_plugins_dir="${GSTREAMER_PLUGINS_DIR:-${WE_LAYERD_APPIMAGE_GST_PREFIX}/lib/gstreamer-1.0}"
+  gstreamer_helpers_dir="${GSTREAMER_HELPERS_DIR:-${WE_LAYERD_APPIMAGE_GST_PREFIX}/libexec/gstreamer-1.0}"
+  export PATH="${WE_LAYERD_APPIMAGE_GST_PREFIX}/bin:${PATH}"
+  export LD_LIBRARY_PATH="${WE_LAYERD_APPIMAGE_GST_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+else
+  gstreamer_plugins_dir="${GSTREAMER_PLUGINS_DIR:-/usr/lib/${multiarch}/gstreamer-1.0}"
+  gstreamer_helpers_dir="${GSTREAMER_HELPERS_DIR:-/usr/lib/${multiarch}/gstreamer1.0/gstreamer-1.0}"
+fi
 if [[ ! -d "${gstreamer_plugins_dir}" ]]; then
   printf 'GStreamer plugin directory not found: %s\n' "${gstreamer_plugins_dir}" >&2
   exit 1
@@ -180,6 +187,10 @@ fi
 optional_gstreamer_plugins=(
   libgstva.so
 )
+if [[ -n "${WE_LAYERD_APPIMAGE_GST_PREFIX:-}" ]]; then
+  required_gstreamer_plugins+=(libgstva.so)
+  optional_gstreamer_plugins=()
+fi
 for plugin in "${required_gstreamer_plugins[@]}"; do
   if [[ ! -f "${gstreamer_plugins_dir}/${plugin}" ]]; then
     printf 'Required GStreamer plugin not found: %s\n' "${gstreamer_plugins_dir}/${plugin}" >&2
