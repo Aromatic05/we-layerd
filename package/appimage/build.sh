@@ -127,11 +127,17 @@ nss_modules=(
 )
 nss_deploy_args=()
 for module in "${nss_modules[@]}"; do
-  if [[ ! -f "${nss_library_dir}/${module}" ]]; then
-    printf 'Required NSS runtime module not found: %s\n' "${nss_library_dir}/${module}" >&2
+  module_path=""
+  if [[ -f "${nss_library_dir}/${module}" ]]; then
+    module_path="${nss_library_dir}/${module}"
+  elif [[ -f "${nss_library_dir}/nss/${module}" ]]; then
+    module_path="${nss_library_dir}/nss/${module}"
+  else
+    printf 'Required NSS runtime module not found: %s (also checked %s)\n' \
+      "${nss_library_dir}/${module}" "${nss_library_dir}/nss/${module}" >&2
     exit 1
   fi
-  install -Dm0755 "${nss_library_dir}/${module}" "${appdir}/usr/lib/${module}"
+  install -Dm0755 "${module_path}" "${appdir}/usr/lib/${module}"
   nss_deploy_args+=(--deploy-deps-only "${appdir}/usr/lib/${module}")
 done
 
