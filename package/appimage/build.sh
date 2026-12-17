@@ -499,7 +499,7 @@ doctor_output="$(
   HOME="${poison_home}" \
     XDG_CACHE_HOME="${poison_home}/.cache" \
     APPIMAGE_EXTRACT_AND_RUN=1 \
-    "${output_appimage}" --cli doctor 2>&1
+    "${output_appimage}" --cli doctor 2>&1 || true
 )"
 if ! grep -Fq 'OK renderer_symbols = loaded' <<<"${doctor_output}"; then
   printf 'AppImage failed to load its bundled renderer with a conflicting host installation:\n%s\n' \
