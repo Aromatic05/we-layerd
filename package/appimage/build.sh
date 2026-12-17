@@ -141,6 +141,22 @@ for module in "${nss_modules[@]}"; do
   nss_deploy_args+=(--deploy-deps-only "${appdir}/usr/lib/${module}")
 done
 
+# winit's xkbcommon-dl opens libxkbcommon-x11.so.0 via dlopen on X11, which is not
+# installed by default on minimal Ubuntu containers. Bundle a matched fallback trio
+# in a private subdirectory that AppRun enables only when the host lacks
+# libxkbcommon-x11.so.0, avoiding ABI mismatches with newer host libxkbcommon.
+xkb_lib="/usr/lib/${multiarch}/libxkbcommon.so.0"
+xkb_x11_lib="/usr/lib/${multiarch}/libxkbcommon-x11.so.0"
+xcb_xkb_lib="/usr/lib/${multiarch}/libxcb-xkb.so.1"
+if [[ ! -f "${xkb_lib}" || ! -f "${xkb_x11_lib}" || ! -f "${xcb_xkb_lib}" ]]; then
+  printf 'Required XKB-X11 fallback libraries not found: %s / %s / %s\n' \
+    "${xkb_lib}" "${xkb_x11_lib}" "${xcb_xkb_lib}" >&2
+  exit 1
+fi
+install -Dm0755 "${xkb_lib}" "${appdir}/usr/lib/we-layerd/xkb-fallback/libxkbcommon.so.0"
+install -Dm0755 "${xkb_x11_lib}" "${appdir}/usr/lib/we-layerd/xkb-fallback/libxkbcommon-x11.so.0"
+install -Dm0755 "${xcb_xkb_lib}" "${appdir}/usr/lib/we-layerd/xkb-fallback/libxcb-xkb.so.1"
+
 if [[ -n "${WE_LAYERD_APPIMAGE_GST_PREFIX:-}" ]]; then
   gstreamer_plugins_dir="${GSTREAMER_PLUGINS_DIR:-${WE_LAYERD_APPIMAGE_GST_PREFIX}/lib/gstreamer-1.0}"
   gstreamer_helpers_dir="${GSTREAMER_HELPERS_DIR:-${WE_LAYERD_APPIMAGE_GST_PREFIX}/libexec/gstreamer-1.0}"
@@ -247,6 +263,8 @@ patchelf --set-rpath '$ORIGIN:$ORIGIN/we-layerd/dxc' \
   "${appdir}/usr/lib/libwallpaper-engine-renderer.so"
 patchelf --set-rpath '$ORIGIN:$ORIGIN/cef' \
   "${appdir}/usr/lib/we-cef-helper"
+patchelf --set-rpath '$ORIGIN:$ORIGIN/../..' \
+  "${appdir}/usr/lib/we-layerd/xkb-fallback/libxkbcommon-x11.so.0"
 find "${appdir}/usr/lib/gstreamer-1.0" -maxdepth 1 -type f -name '*.so' \
   -exec patchelf --set-rpath '$ORIGIN:$ORIGIN/..' {} \;
 find "${appdir}/usr/lib/gstreamer1.0/gstreamer-1.0" -maxdepth 1 -type f \
