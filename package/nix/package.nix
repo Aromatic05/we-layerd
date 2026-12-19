@@ -34,8 +34,12 @@
 let
   manifest = lib.importTOML ../../Cargo.toml;
   waylandRuntimeLibraryPath = lib.makeLibraryPath [ wayland ];
+  # iced's wgpu renderer dlopens libvulkan/libEGL at runtime; without them on
+  # LD_LIBRARY_PATH it silently falls back to tiny-skia/softbuffer CPU rendering.
   guiRuntimeLibraryPath = lib.makeLibraryPath [
     libayatana-appindicator
+    libglvnd
+    vulkan-loader
     wayland
   ];
 
