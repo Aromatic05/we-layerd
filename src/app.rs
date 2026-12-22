@@ -945,20 +945,36 @@ fn backend_name(backend: BackendKind) -> &'static str {
     backend.as_config_str()
 }
 
-fn desktop_is_gnome(values: impl IntoIterator<Item = String>) -> bool {
+fn desktop_matches(values: impl IntoIterator<Item = String>, target: &str) -> bool {
     values.into_iter().any(|value| {
         value
             .split(|ch: char| !ch.is_ascii_alphanumeric())
-            .any(|part| part.eq_ignore_ascii_case("GNOME"))
+            .any(|part| part.eq_ignore_ascii_case(target))
     })
 }
 
+fn desktop_env_values() -> impl Iterator<Item = String> {
+    ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+}
+
+fn desktop_is_gnome(values: impl IntoIterator<Item = String>) -> bool {
+    desktop_matches(values, "GNOME")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn desktop_is_cinnamon(values: impl IntoIterator<Item = String>) -> bool {
+    desktop_matches(values, "Cinnamon")
+}
+
 fn is_gnome_session() -> bool {
-    desktop_is_gnome(
-        ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"]
-            .into_iter()
-            .filter_map(|name| std::env::var(name).ok()),
-    )
+    desktop_is_gnome(desktop_env_values())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_cinnamon_session() -> bool {
+    desktop_is_cinnamon(desktop_env_values())
 }
 
 fn resolve_backend_for_session(
@@ -1275,6 +1291,14 @@ pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
             }
         }
         Err(err) => lines.push(format!("ERR wayland_display = {err}")),
+    }
+
+    #[cfg(target_os = "linux")]
+    if backend == BackendKind::LayerShell && is_cinnamon_session() {
+        lines.push(
+            "WARN compositor.cinnamon = Muffin stacks newer BACKGROUND layer-shell surfaces below older ones (linuxmint/muffin#935); we-layerd automatically restarts cinnamon-background-daemon.service after presenting a new surface"
+                .to_string(),
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1838,6 +1862,17 @@ user_properties = { enabled = false }
             assert_eq!(cfg.renderer.source, "/valid");
             assert!(cfg.renderer.muted);
         }
+    }
+
+    #[test]
+    fn cinnamon_desktop_detection() {
+        use super::desktop_is_cinnamon;
+        assert!(desktop_is_cinnamon(["X-Cinnamon".to_string()]));
+        assert!(desktop_is_cinnamon(["cinnamon".to_string()]));
+        assert!(desktop_is_cinnamon(["X-Cinnamon:GNOME".to_string()]));
+        assert!(!desktop_is_cinnamon(["GNOME".to_string()]));
+        assert!(!desktop_is_cinnamon(["KDE".to_string()]));
+        assert!(!desktop_is_cinnamon(["notcinnamon".to_string()]));
     }
 
     #[test]

@@ -801,7 +801,97 @@ pub(super) fn present_frame(
     state.frame_stats.presented = state.frame_stats.presented.saturating_add(1);
     state.frame_stats.in_flight_count = state.buffers.in_flight.len() + 1;
     state.buffers.in_flight.push(entry);
+    if state.frame_stats.presented == 1 && state.objects.layer_surface.is_some() {
+        maybe_reorder_cinnamon_background();
+    }
     Ok(())
+}
+
+const CINNAMON_BG_SERVICE: &str = "cinnamon-background-daemon.service";
+const CINNAMON_REORDER_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Muffin inserts newly mapped `BACKGROUND` layer-shell surfaces at index 0
+/// (oldest-on-top, linuxmint/muffin#935), so Cinnamon's login-time
+/// `cinnamon-background-daemon` covers `we-layerd` whenever a new surface is
+/// mapped (startup or wallpaper/config reload). Debounce and restart the
+/// Cinnamon background unit once after our first frame commits so it drops
+/// below `we-layerd`'s surfaces.
+fn maybe_reorder_cinnamon_background() {
+    if !crate::app::is_cinnamon_session() {
+        return;
+    }
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    struct PendingReorder {
+        deadline: Instant,
+        worker_active: bool,
+    }
+
+    static STATE: OnceLock<Mutex<PendingReorder>> = OnceLock::new();
+    let state = STATE.get_or_init(|| {
+        Mutex::new(PendingReorder { deadline: Instant::now(), worker_active: false })
+    });
+
+    let should_spawn = {
+        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.deadline = Instant::now() + CINNAMON_REORDER_DEBOUNCE;
+        if guard.worker_active {
+            false
+        } else {
+            guard.worker_active = true;
+            true
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+
+    if let Err(error) = std::thread::Builder::new()
+        .name("we-layerd-cinnamon-reorder".to_string())
+        .spawn(move || {
+            loop {
+                let sleep_for = {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    if now >= guard.deadline {
+                        guard.worker_active = false;
+                        break;
+                    }
+                    guard.deadline.saturating_duration_since(now)
+                };
+                std::thread::sleep(sleep_for);
+            }
+            match std::process::Command::new("systemctl")
+                .args(["--user", "restart", CINNAMON_BG_SERVICE])
+                .status()
+            {
+                Ok(status) if status.success() => {
+                    tracing::info!(
+                        service = CINNAMON_BG_SERVICE,
+                        "restarted Cinnamon background service to keep we-layerd on top"
+                    );
+                }
+                Ok(status) => {
+                    tracing::warn!(
+                        service = CINNAMON_BG_SERVICE,
+                        ?status,
+                        "failed to restart Cinnamon background service"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        service = CINNAMON_BG_SERVICE,
+                        %error,
+                        "failed to invoke systemctl for Cinnamon background workaround"
+                    );
+                }
+            }
+        })
+    {
+        state.lock().unwrap_or_else(|e| e.into_inner()).worker_active = false;
+        tracing::warn!(%error, "failed to spawn Cinnamon background reorder thread");
+    }
 }
 
 /// Advances an active fade-in transition using `wp_alpha_modifier_v1` when available,

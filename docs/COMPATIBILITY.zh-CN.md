@@ -174,6 +174,7 @@
 | **Hyprland / Sway / wlroots** | `wlr-layer-shell` | 已支持 | 已支持（`zwlr_foreign_toplevel_manager_v1`） | 已支持（`ext-idle-notify-v1` + logind） |
 | **Niri** | `wlr-layer-shell` | 已支持 | 已支持（含失焦后残留 fullscreen 状态的兼容处理） | 已支持 |
 | **GNOME（Mutter）** | 随包 GNOME Shell 扩展 | 支持按输出独立配置 | 已支持（扩展 `GetWindowStatesV2`，向下兼容 `GetWindowStates`） | 已支持（GNOME ScreenSaver + logind） |
+| **Cinnamon（Muffin）** | `wlr-layer-shell`（首次呈帧后自动重启 `cinnamon-background-daemon.service` 以绕过 [linuxmint/muffin#935](https://github.com/linuxmint/muffin/issues/935)） | 已支持 | 已支持（依赖合成器暴露 `zwlr_foreign_toplevel_manager_v1`） | 已支持（logind / ScreenSaver） |
 
 ### GPU 渲染路径
 

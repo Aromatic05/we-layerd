@@ -174,6 +174,7 @@ Wallpaper Engine's built-in effects are shader/effect packages loaded from the l
 | **Hyprland / Sway / wlroots** | `wlr-layer-shell` | Supported | Supported (`zwlr_foreign_toplevel_manager_v1`) | Supported (`ext-idle-notify-v1` + logind) |
 | **Niri** | `wlr-layer-shell` | Supported | Supported (includes stale-fullscreen workaround) | Supported |
 | **GNOME (Mutter)** | Bundled GNOME Shell extension | Per-output supported | Supported via extension `GetWindowStatesV2` (with `GetWindowStates` fallback) | Supported (GNOME ScreenSaver + logind) |
+| **Cinnamon (Muffin)** | `wlr-layer-shell` (auto-restarts `cinnamon-background-daemon.service` to work around [linuxmint/muffin#935](https://github.com/linuxmint/muffin/issues/935)) | Supported | Supported (`zwlr_foreign_toplevel_manager_v1` if exposed) | Supported (logind / ScreenSaver) |
 
 ### GPU Delivery Paths
 
