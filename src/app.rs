@@ -1175,7 +1175,7 @@ fn resolve_renderer_assets_path(
     }
     if let Some(path) = discover() {
         cfg.renderer.assets_path = path.join("assets").display().to_string();
-    } else if configures_scene_wallpaper(cfg) {
+    } else if uses_scene_wallpaper(cfg) {
         return Err(anyhow!(
             "renderer.assets_path is empty and Wallpaper Engine assets directory was not found; set assets_path in config"
         ));
@@ -1186,21 +1186,17 @@ fn resolve_renderer_assets_path(
 }
 
 /// Only scenes load Wallpaper Engine's shared assets; video and web wallpapers work without them.
-fn configures_scene_wallpaper(cfg: &Config) -> bool {
+fn uses_scene_wallpaper(cfg: &Config) -> bool {
     let is_scene = |source: &String| {
         matches!(wallpaper_type_from_source(&expand_tilde(source)), Ok(WallpaperType::Scene))
     };
-    let has_scene = |outputs: &BTreeMap<String, OutputBinding>| {
-        outputs.values().filter_map(|binding| binding.source.as_ref()).any(is_scene)
-    };
+    let output_playlists = cfg.outputs.values().filter_map(|binding| binding.playlist.as_ref());
 
     is_scene(&cfg.renderer.source)
-        || has_scene(&cfg.outputs)
-        || cfg.profiles.definitions.values().any(|profile| has_scene(&profile.outputs))
-        || cfg
-            .playlists
-            .definitions
-            .values()
+        || cfg.outputs.values().filter_map(|binding| binding.source.as_ref()).any(is_scene)
+        || output_playlists
+            .chain(&cfg.playlists.active)
+            .filter_map(|name| cfg.playlists.definitions.get(name))
             .any(|playlist| playlist.items.iter().any(|item| is_scene(&item.source)))
 }
 
@@ -1395,7 +1391,7 @@ pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
                 "WARN renderer.assets_path = auto-discovered {}",
                 discovered.join("assets").display()
             ));
-        } else if configures_scene_wallpaper(&cfg) {
+        } else if uses_scene_wallpaper(&cfg) {
             lines.push("ERR renderer.assets_path = empty and auto-discovery failed".to_string());
         } else {
             lines.push(
@@ -1614,12 +1610,10 @@ mod tests {
 
     use super::{
         desktop_is_gnome, handle_runtime_control_command, persist_output_binding_change,
-        request_runtime_shutdown, resolve_backend_for_session,
+        request_runtime_shutdown, resolve_backend_for_session, resolve_renderer_assets_path,
         schedule_config_reconfigure_guarded, schedule_scene_settings_reload,
         update_playlist_active_config, RuntimePhase, RuntimeState,
     };
-    #[cfg(target_os = "linux")]
-    use super::resolve_renderer_assets_path;
     use crate::{
         config::Config,
         ipc::{ControlCommand, RuntimeLoopExit},
@@ -1948,23 +1942,39 @@ user_properties = { enabled = false }
         assert_eq!(specs["DP-1"].config.renderer.assets_path, "/steam/wallpaper_engine/assets");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn missing_assets_only_fail_when_a_scene_is_configured() {
-        let source = temp_config_path("missing-assets");
-        fs::create_dir_all(&source).unwrap();
-        let mut cfg = Config::default();
-        cfg.outputs.insert(
-            "DP-1".to_string(),
-            we_core::config::OutputBinding::wallpaper("42", source.display().to_string()),
-        );
+    fn missing_assets_only_fail_when_a_scene_is_in_use() {
+        use we_core::{config::OutputBinding, playlist::PlaylistItem};
 
-        for (ty, starts) in [("video", true), ("web", true), ("scene", false)] {
+        let root = temp_config_path("missing-assets");
+        let wallpaper = |ty: &str| {
+            let source = root.join(ty);
+            fs::create_dir_all(&source).unwrap();
             fs::write(source.join("project.json"), format!(r#"{{"type":"{ty}"}}"#)).unwrap();
-            assert_eq!(resolve_renderer_assets_path(&mut cfg, || None).is_ok(), starts, "{ty}");
-            assert!(cfg.renderer.assets_path.is_empty());
+            source.display().to_string()
+        };
+        let starts = |cfg: &Config| resolve_renderer_assets_path(&mut cfg.clone(), || None).is_ok();
+
+        let mut cfg = Config::default();
+        for (ty, expected) in [("scene", false), ("web", true), ("video", true)] {
+            cfg.outputs.insert("DP-1".into(), OutputBinding::wallpaper("42", wallpaper(ty)));
+            assert_eq!(starts(&cfg), expected, "{ty}");
         }
-        fs::remove_dir_all(source).unwrap();
+
+        let item =
+            PlaylistItem { wallpaper_id: "43".into(), source: wallpaper("scene"), duration_ms: None };
+        cfg.playlists
+            .definitions
+            .insert("Scenes".into(), Playlist { items: vec![item], ..Default::default() });
+        assert!(starts(&cfg), "unused playlist");
+
+        cfg.playlists.active = Some("Scenes".into());
+        assert!(!starts(&cfg), "active playlist");
+
+        cfg.playlists.active = None;
+        cfg.outputs.get_mut("DP-1").unwrap().playlist = Some("Scenes".into());
+        assert!(!starts(&cfg), "output playlist");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
