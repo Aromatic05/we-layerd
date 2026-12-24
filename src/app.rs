@@ -16,6 +16,7 @@ use we_core::{
     config::OutputBinding,
     install_layout::{expand_tilde, resolve_renderer_library},
     profile::apply_profile_to_outputs,
+    wallpaper::{wallpaper_type_from_source, WallpaperType},
 };
 use we_renderer::RendererLibrary;
 
@@ -1169,16 +1170,38 @@ fn resolve_renderer_assets_path(
     cfg: &mut Config,
     discover: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<()> {
-    if cfg.renderer.assets_path.trim().is_empty() {
-        cfg.renderer.assets_path = discover()
-            .map(|path| path.join("assets").display().to_string())
-            .ok_or_else(|| {
-                anyhow!(
-                    "renderer.assets_path is empty and Wallpaper Engine assets directory was not found; set assets_path in config"
-                )
-            })?;
+    if !cfg.renderer.assets_path.trim().is_empty() {
+        return Ok(());
+    }
+    if let Some(path) = discover() {
+        cfg.renderer.assets_path = path.join("assets").display().to_string();
+    } else if configures_scene_wallpaper(cfg) {
+        return Err(anyhow!(
+            "renderer.assets_path is empty and Wallpaper Engine assets directory was not found; set assets_path in config"
+        ));
+    } else {
+        warn!("Wallpaper Engine assets directory was not found; scene wallpapers need it");
     }
     Ok(())
+}
+
+/// Only scenes load Wallpaper Engine's shared assets; video and web wallpapers work without them.
+fn configures_scene_wallpaper(cfg: &Config) -> bool {
+    let is_scene = |source: &String| {
+        matches!(wallpaper_type_from_source(&expand_tilde(source)), Ok(WallpaperType::Scene))
+    };
+    let has_scene = |outputs: &BTreeMap<String, OutputBinding>| {
+        outputs.values().filter_map(|binding| binding.source.as_ref()).any(is_scene)
+    };
+
+    is_scene(&cfg.renderer.source)
+        || has_scene(&cfg.outputs)
+        || cfg.profiles.definitions.values().any(|profile| has_scene(&profile.outputs))
+        || cfg
+            .playlists
+            .definitions
+            .values()
+            .any(|playlist| playlist.items.iter().any(|item| is_scene(&item.source)))
 }
 
 fn handle_runtime_control_command(
@@ -1372,8 +1395,12 @@ pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
                 "WARN renderer.assets_path = auto-discovered {}",
                 discovered.join("assets").display()
             ));
-        } else {
+        } else if configures_scene_wallpaper(&cfg) {
             lines.push("ERR renderer.assets_path = empty and auto-discovery failed".to_string());
+        } else {
+            lines.push(
+                "WARN renderer.assets_path = not found; scene wallpapers need it".to_string(),
+            );
         }
     } else {
         let assets_path = expand_tilde(&cfg.renderer.assets_path);
@@ -1919,6 +1946,25 @@ user_properties = { enabled = false }
         )
         .expect("build output specs");
         assert_eq!(specs["DP-1"].config.renderer.assets_path, "/steam/wallpaper_engine/assets");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_assets_only_fail_when_a_scene_is_configured() {
+        let source = temp_config_path("missing-assets");
+        fs::create_dir_all(&source).unwrap();
+        let mut cfg = Config::default();
+        cfg.outputs.insert(
+            "DP-1".to_string(),
+            we_core::config::OutputBinding::wallpaper("42", source.display().to_string()),
+        );
+
+        for (ty, starts) in [("video", true), ("web", true), ("scene", false)] {
+            fs::write(source.join("project.json"), format!(r#"{{"type":"{ty}"}}"#)).unwrap();
+            assert_eq!(resolve_renderer_assets_path(&mut cfg, || None).is_ok(), starts, "{ty}");
+            assert!(cfg.renderer.assets_path.is_empty());
+        }
+        fs::remove_dir_all(source).unwrap();
     }
 
     #[test]
