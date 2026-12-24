@@ -300,7 +300,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
                     Task::perform(runtime::fetch_status(), Message::StatusLoaded),
                     Task::perform(async { autostart::status() }, Message::AutostartStatusLoaded),
                 ];
-                if app.doctor_entries.is_empty() && !app.doctor_pending && app.layerd_available {
+                if !app.doctor_pending && app.layerd_available {
                     app.doctor_pending = true;
                     app.doctor_error = None;
                     tasks.push(Task::perform(
@@ -1210,7 +1210,7 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             let mut tasks = vec![
                 Task::perform(runtime::fetch_status(), Message::StatusLoaded),
             ];
-            if app.doctor_entries.is_empty() && !app.doctor_pending && app.layerd_available {
+            if !app.doctor_pending && app.layerd_available {
                 app.doctor_pending = true;
                 app.doctor_error = None;
                 tasks.push(Task::perform(
