@@ -2,6 +2,8 @@
 pub(crate) mod gnome;
 #[cfg(target_os = "linux")]
 pub(crate) mod layer_shell;
+#[cfg(target_os = "linux")]
+pub(crate) mod plasma;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 #[cfg(target_os = "windows")]
@@ -18,14 +20,20 @@ pub(crate) fn create_backend(kind: BackendKind) -> Box<dyn WallpaperBackend> {
         BackendKind::LayerShell => Box::new(layer_shell::backend::LayerShellBackend),
         #[cfg(target_os = "linux")]
         BackendKind::Gnome => Box::new(gnome::backend::GnomeBackend),
+        #[cfg(target_os = "linux")]
+        BackendKind::Plasma => Box::new(plasma::backend::PlasmaBackend),
         #[cfg(target_os = "macos")]
         BackendKind::Macos => Box::new(macos::backend::MacosBackend),
         #[cfg(target_os = "macos")]
-        BackendKind::LayerShell | BackendKind::Gnome => Box::new(macos::backend::MacosBackend),
+        BackendKind::LayerShell | BackendKind::Gnome | BackendKind::Plasma => {
+            Box::new(macos::backend::MacosBackend)
+        }
         #[cfg(target_os = "windows")]
         BackendKind::Windows => Box::new(windows::backend::WindowsBackend),
         #[cfg(target_os = "windows")]
-        BackendKind::LayerShell | BackendKind::Gnome => Box::new(windows::backend::WindowsBackend),
+        BackendKind::LayerShell | BackendKind::Gnome | BackendKind::Plasma => {
+            Box::new(windows::backend::WindowsBackend)
+        }
     }
 }
 
@@ -56,6 +64,30 @@ mod tests {
         let capabilities = backend.capabilities();
         assert!(capabilities.needs_external_extension);
         assert!(!capabilities.owns_wayland_surface);
+    }
+
+    #[test]
+    fn factory_creates_plasma_backend() {
+        let backend = create_backend(BackendKind::Plasma);
+        assert_eq!(backend.kind(), BackendKind::Plasma);
+        let capabilities = backend.capabilities();
+        assert!(capabilities.supports_dmabuf);
+        assert!(capabilities.supports_shm);
+        assert!(capabilities.supports_pointer_input);
+        assert!(capabilities.needs_external_extension);
+        assert!(!capabilities.owns_wayland_surface);
+    }
+
+    #[test]
+    fn plasma_protocol_header_exists_and_matches_constants() {
+        let header_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("contrib/plasma-wallpaper-plugin/protocol/we_plasma_protocol.h");
+        let header = fs::read_to_string(&header_path).expect("plasma protocol header must exist");
+        assert!(header.contains("0x5745504Cu"));
+        assert!(header.contains("WE_PLASMA_MSG_HELLO = 1"));
+        assert!(header.contains("WE_PLASMA_MSG_FRAME_DMABUF = 101"));
+        assert!(header.contains("WE_PLASMA_MSG_FRAME_SHM = 102"));
+        assert!(header.contains("WE_PLASMA_MSG_CLEAR = 103"));
     }
 
     #[test]
@@ -119,6 +151,7 @@ mod tests {
         assert!(find_refs(&src_root.join("runtime"), &layer_needles[..2]).is_empty());
         assert!(find_refs(&src_root.join("backend/wayland_common"), &layer_needles).is_empty());
         assert!(find_refs(&src_root.join("backend/gnome"), &layer_needles).is_empty());
+        assert!(find_refs(&src_root.join("backend/plasma"), &layer_needles).is_empty());
         assert!(
             find_refs(&src_root, &[legacy_entry.as_str()]).is_empty(),
             "legacy background-surface entry must be removed"

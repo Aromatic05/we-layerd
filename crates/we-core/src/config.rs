@@ -425,6 +425,7 @@ pub enum Backend {
     #[serde(rename = "force_layer_shell")]
     LayerShell,
     Gnome,
+    Plasma,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1523,6 +1524,15 @@ options_json = "{\"keep\":true}"
         fs::write(&path, toml::to_string_pretty(&config).unwrap()).unwrap();
         assert_eq!(load_launch_settings(&path).unwrap().backend, Backend::Gnome);
         let _ = fs::remove_file(path);
+
+        let plasma_path = unique_temp_path("plasma-backend.toml");
+        let plasma_settings =
+            LaunchSettings { backend: Backend::Plasma, ..LaunchSettings::default() };
+        let plasma_config =
+            build_config(&plasma_settings, Path::new("/tmp/wallpaper/project.json"));
+        fs::write(&plasma_path, toml::to_string_pretty(&plasma_config).unwrap()).unwrap();
+        assert_eq!(load_launch_settings(&plasma_path).unwrap().backend, Backend::Plasma);
+        let _ = fs::remove_file(plasma_path);
     }
 
     #[test]

@@ -968,6 +968,11 @@ fn desktop_is_cinnamon(values: impl IntoIterator<Item = String>) -> bool {
     desktop_matches(values, "Cinnamon")
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn desktop_is_kde(values: impl IntoIterator<Item = String>) -> bool {
+    desktop_matches(values, "KDE")
+}
+
 fn is_gnome_session() -> bool {
     desktop_is_gnome(desktop_env_values())
 }
@@ -977,39 +982,52 @@ pub(crate) fn is_cinnamon_session() -> bool {
     desktop_is_cinnamon(desktop_env_values())
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn is_kde_session() -> bool {
+    desktop_is_kde(desktop_env_values())
+}
+
 fn resolve_backend_for_session(
     configured: we_core::config::Backend,
     gnome_session: bool,
+    plasma_ready: bool,
 ) -> BackendKind {
     #[cfg(target_os = "macos")]
     {
-        let _ = (configured, gnome_session);
+        let _ = (configured, gnome_session, plasma_ready);
         return BackendKind::Macos;
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = (configured, gnome_session);
+        let _ = (configured, gnome_session, plasma_ready);
         return BackendKind::Windows;
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-    use we_core::config::Backend;
-    match configured {
-        Backend::Auto => {
-            if gnome_session {
-                BackendKind::Gnome
-            } else {
-                BackendKind::LayerShell
+        use we_core::config::Backend;
+        match configured {
+            Backend::Auto => {
+                if gnome_session {
+                    BackendKind::Gnome
+                } else if plasma_ready {
+                    BackendKind::Plasma
+                } else {
+                    BackendKind::LayerShell
+                }
             }
+            Backend::LayerShell => BackendKind::LayerShell,
+            Backend::Gnome => BackendKind::Gnome,
+            Backend::Plasma => BackendKind::Plasma,
         }
-        Backend::LayerShell => BackendKind::LayerShell,
-        Backend::Gnome => BackendKind::Gnome,
-    }
     }
 }
 
 pub(crate) fn resolve_backend(cfg: &Config) -> BackendKind {
-    resolve_backend_for_session(cfg.general.backend, is_gnome_session())
+    #[cfg(target_os = "linux")]
+    let plasma_ready = is_kde_session() && backend::plasma::protocol::should_auto_select_plasma();
+    #[cfg(not(target_os = "linux"))]
+    let plasma_ready = false;
+    resolve_backend_for_session(cfg.general.backend, is_gnome_session(), plasma_ready)
 }
 
 fn env_var_enabled(name: &str) -> bool {
@@ -1062,7 +1080,7 @@ fn prepare_backend_source(cfg: &mut Config, backend: BackendKind) -> Result<()> 
         }
     }
     let output_binding_can_provide_source = match backend {
-        BackendKind::LayerShell => !cfg.outputs.is_empty(),
+        BackendKind::LayerShell | BackendKind::Plasma => !cfg.outputs.is_empty(),
         BackendKind::Gnome => false,
         #[cfg(target_os = "macos")]
         BackendKind::Macos => !cfg.outputs.is_empty(),
@@ -1277,6 +1295,7 @@ pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
                     match backend {
                         BackendKind::LayerShell => required.push("zwlr_layer_shell_v1"),
                         BackendKind::Gnome => required.push("xdg_wm_base"),
+                        BackendKind::Plasma => {}
                     }
                     for interface in required {
                         push_global_check(&mut lines, &snapshot, interface, true);
@@ -1297,6 +1316,13 @@ pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
     if backend == BackendKind::LayerShell && is_cinnamon_session() {
         lines.push(
             "WARN compositor.cinnamon = Muffin stacks newer BACKGROUND layer-shell surfaces below older ones (linuxmint/muffin#935); we-layerd automatically restarts cinnamon-background-daemon.service after presenting a new surface"
+                .to_string(),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if backend == BackendKind::LayerShell && is_kde_session() {
+        lines.push(
+            "WARN compositor.kde = wlr-layer-shell sits above Plasma desktop icons; install contrib/plasma-wallpaper-plugin and set backend = \"plasma\" for native Plasma 6 desktop integration"
                 .to_string(),
         );
     }
@@ -1428,6 +1454,29 @@ pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
         );
     } else {
         lines.push("OK nvidia_prime_offload = not detected".to_string());
+    }
+
+    if backend == BackendKind::Plasma {
+        #[cfg(target_os = "linux")]
+        {
+            match backend::plasma::protocol::installed_plasma_plugin_dir() {
+                Some(dir) => lines.push(format!("OK plasma_plugin = {}", dir.display())),
+                None => lines.push(
+                    "ERR plasma_plugin = not installed (run contrib/plasma-wallpaper-plugin/install.sh)"
+                        .to_string(),
+                ),
+            }
+            if backend::plasma::protocol::plasma_plugin_active_in_desktop_config() {
+                lines.push("OK plasma_wallpaper_selected = io.github.weLayerd.plasma".to_string());
+            } else {
+                lines.push(
+                    "WARN plasma_wallpaper_selected = io.github.weLayerd.plasma not configured in Plasma desktop settings"
+                        .to_string(),
+                );
+            }
+            let sock = backend::plasma::protocol::resolve_socket_path(&cfg.plasma.socket_path);
+            lines.push(format!("OK plasma_socket = {}", sock.display()));
+        }
     }
 
     if backend == BackendKind::Gnome {
@@ -1612,24 +1661,31 @@ mod tests {
         assert!(!desktop_is_gnome(["notgnome".to_string()]));
         #[cfg(target_os = "macos")]
         {
-            assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Macos);
-            assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::Macos);
-            assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Macos);
-            assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, true, false), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, false, true), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Gnome, false, false), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::Plasma, false, false), BackendKind::Macos);
+            assert_eq!(resolve_backend_for_session(Backend::LayerShell, true, false), BackendKind::Macos);
         }
         #[cfg(target_os = "windows")]
         {
-            assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Windows);
-            assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::Windows);
-            assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Windows);
-            assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, true, false), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, false, true), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::Gnome, false, false), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::Plasma, false, false), BackendKind::Windows);
+            assert_eq!(resolve_backend_for_session(Backend::LayerShell, true, false), BackendKind::Windows);
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-        assert_eq!(resolve_backend_for_session(Backend::Auto, true), BackendKind::Gnome);
-        assert_eq!(resolve_backend_for_session(Backend::Auto, false), BackendKind::LayerShell);
-        assert_eq!(resolve_backend_for_session(Backend::Gnome, false), BackendKind::Gnome);
-        assert_eq!(resolve_backend_for_session(Backend::LayerShell, true), BackendKind::LayerShell);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, true, false), BackendKind::Gnome);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, false, true), BackendKind::Plasma);
+            assert_eq!(resolve_backend_for_session(Backend::Auto, false, false), BackendKind::LayerShell);
+            assert_eq!(resolve_backend_for_session(Backend::Gnome, false, false), BackendKind::Gnome);
+            assert_eq!(resolve_backend_for_session(Backend::Plasma, false, false), BackendKind::Plasma);
+            assert_eq!(
+                resolve_backend_for_session(Backend::LayerShell, true, true),
+                BackendKind::LayerShell
+            );
         }
     }
 

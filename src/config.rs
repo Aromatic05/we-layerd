@@ -23,6 +23,8 @@ pub struct Config {
     #[serde(default)]
     pub gnome: GnomeConfig,
     #[serde(default)]
+    pub plasma: PlasmaConfig,
+    #[serde(default)]
     pub renderer: RendererConfig,
     #[serde(default, skip_serializing_if = "HooksConfig::is_empty")]
     pub hooks: HooksConfig,
@@ -72,6 +74,12 @@ pub struct GeneralConfig {
 pub struct GnomeConfig {
     #[serde(default = "default_gnome_extension_dbus_name")]
     pub extension_dbus_name: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlasmaConfig {
+    #[serde(default)]
+    pub socket_path: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -375,6 +383,16 @@ mod tests {
         let cfg: Config = toml::from_str("[general]\nbackend = \"gnome\"\n").unwrap();
         assert_eq!(cfg.general.backend, ConfigBackend::Gnome);
         assert_eq!(Config::default().general.backend, ConfigBackend::Auto);
+    }
+
+    #[test]
+    fn plasma_backend_and_socket_path_are_supported() {
+        let cfg: Config = toml::from_str(
+            "[general]\nbackend = \"plasma\"\n\n[plasma]\nsocket_path = \"/tmp/custom-plasma.sock\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.general.backend, ConfigBackend::Plasma);
+        assert_eq!(cfg.plasma.socket_path, "/tmp/custom-plasma.sock");
     }
 
     #[test]
