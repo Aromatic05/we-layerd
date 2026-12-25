@@ -191,6 +191,8 @@ required_gstreamer_plugins=(
   libgstplayback.so
   libgstpulseaudio.so
   libgsttypefindfunctions.so
+  libgstvideobox.so
+  libgstvideocrop.so
   libgstvideofilter.so
   libgstvideoparsersbad.so
   libgstvolume.so
@@ -468,7 +470,7 @@ gstreamer_environment=(
 for element in \
   filesrc queue qtdemux h264parse avdec_h264 avdec_aac decodebin \
   audioconvert audioresample volume autoaudiosink pulsesink alsasink \
-  videoconvert videobalance deinterlace appsink giostreamsrc; do
+  videoconvert videobalance videobox aspectratiocrop deinterlace appsink giostreamsrc; do
   env "${gstreamer_environment[@]}" gst-inspect-1.0 "${element}" >/dev/null
 done
 

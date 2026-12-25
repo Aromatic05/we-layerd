@@ -15,6 +15,8 @@ if [[ -f "${stamp_file}" && \
       -f "${prefix}/lib/pkgconfig/gstreamer-va-1.0.pc" && \
       -f "${prefix}/lib/gstreamer-1.0/libgstva.so" && \
       -f "${prefix}/lib/gstreamer-1.0/libgstlibav.so" && \
+      -f "${prefix}/lib/gstreamer-1.0/libgstvideobox.so" && \
+      -f "${prefix}/lib/gstreamer-1.0/libgstvideocrop.so" && \
       -x "${prefix}/libexec/gstreamer-1.0/gst-plugin-scanner" ]]; then
   printf 'Using cached GStreamer %s prefix at %s\n' "${APPIMAGE_GST_VERSION}" "${prefix}"
   exit 0
@@ -82,6 +84,8 @@ build_component gst-plugins-good "${APPIMAGE_GST_GOOD_ARCHIVE}" \
   -Ddeinterlace=enabled \
   -Disomp4=enabled \
   -Dpulse=enabled \
+  -Dvideobox=enabled \
+  -Dvideocrop=enabled \
   -Dvideofilter=enabled \
   -Dorc=auto
 

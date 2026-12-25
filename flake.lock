@@ -19,17 +19,17 @@
     "renderer": {
       "flake": false,
       "locked": {
-        "lastModified": 1797011203,
-        "narHash": "sha256-nt3eHvT69YUBhLwPoO3aWuVVMox0JI+5RLWW34pM7DI=",
+        "lastModified": 1798175358,
+        "narHash": "sha256-v/RFfBSnuEeXgApVTLZtM8Bu7No+yimqedAwwwfW8ig=",
         "owner": "Aromatic05",
         "repo": "wallpaper-engine-renderer",
-        "rev": "fd7952bbe1caada6a671cc334221d33030372021",
+        "rev": "4dce28fc01f6d67ae49b9812a9417aefcb7cfe9a",
         "type": "github"
       },
       "original": {
         "owner": "Aromatic05",
         "repo": "wallpaper-engine-renderer",
-        "rev": "fd7952bbe1caada6a671cc334221d33030372021",
+        "rev": "4dce28fc01f6d67ae49b9812a9417aefcb7cfe9a",
         "type": "github"
       }
     },
