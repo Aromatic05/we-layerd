@@ -6,6 +6,7 @@ use std::{
 };
 
 const GNOME_EXTENSION_UUID: &str = "we-layerd@aromatic";
+const PLASMA_PLUGIN_ID: &str = "io.github.weLayerd.plasma";
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -84,6 +85,7 @@ fn install(args: PrefixArgs) {
         &workspace_root.join("contrib/gnome-shell-extension").join(GNOME_EXTENSION_UUID),
         &install_root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
     );
+    install_plasma_plugin(&workspace_root, &target_dir, &install_root);
     install_data_file(
         &workspace_root.join("apps/we-gui/assets/we-gui.desktop"),
         &install_root.join("share/applications/we-gui.desktop"),
@@ -125,6 +127,7 @@ fn uninstall_targets(install_root: &Path) -> Vec<PathBuf> {
         install_root.join("share/applications/we-gui.desktop"),
         install_root.join("share/icons/hicolor/scalable/apps/we-gui.svg"),
         install_root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
+        install_root.join("share/plasma/wallpapers").join(PLASMA_PLUGIN_ID),
     ]
 }
 
@@ -133,7 +136,71 @@ fn remove_installation(install_root: &Path) {
     for target in &targets[..7] {
         remove_file_if_present(target);
     }
-    remove_tree_if_present(&targets[7]);
+    for tree in &targets[7..] {
+        remove_tree_if_present(tree);
+    }
+}
+
+fn install_plasma_plugin(workspace_root: &Path, target_dir: &Path, install_root: &Path) {
+    let plugin_src = workspace_root.join("contrib/plasma-wallpaper-plugin");
+    let build_dir = target_dir.join("we-plasma-plugin/build");
+    let required = env::var("WE_LAYERD_REQUIRE_PLASMA_PLUGIN")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    let configure_status = Command::new("cmake")
+        .arg("-S")
+        .arg(&plugin_src)
+        .arg("-B")
+        .arg(&build_dir)
+        .arg("-DCMAKE_BUILD_TYPE=Release")
+        .arg("-DWE_PLASMA_BUILD_TESTS=OFF")
+        .status();
+
+    match configure_status {
+        Ok(status) if status.success() => {}
+        Ok(status) if !required => {
+            eprintln!(
+                "Skipping KDE Plasma 6 wallpaper plugin install (cmake configure exited with {status}; \
+                 install Qt6 development packages or set WE_LAYERD_REQUIRE_PLASMA_PLUGIN=1 to require it)"
+            );
+            return;
+        }
+        Err(err) if !required => {
+            eprintln!(
+                "Skipping KDE Plasma 6 wallpaper plugin install (failed to invoke cmake: {err})"
+            );
+            return;
+        }
+        Ok(status) => panic!("failed to configure KDE Plasma 6 wallpaper plugin: {status}"),
+        Err(err) => panic!("failed to invoke cmake for KDE Plasma 6 wallpaper plugin: {err}"),
+    }
+
+    let parallel = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).to_string();
+    run(
+        Command::new("cmake")
+            .arg("--build")
+            .arg(&build_dir)
+            .arg("--parallel")
+            .arg(&parallel),
+        "build KDE Plasma 6 wallpaper plugin",
+    );
+
+    let staged_dir = build_dir.join("staged").join(PLASMA_PLUGIN_ID);
+    let plugin_so = staged_dir.join("contents/ui/plugin/libwe_plasma_plugin.so");
+    run(
+        Command::new("strip").arg("--strip-unneeded").arg(&plugin_so),
+        &format!("strip {}", plugin_so.display()),
+    );
+    let abi_check = plugin_src.join("tests/check_public_abi.sh");
+    if abi_check.is_file() {
+        run(
+            Command::new(&abi_check).arg(&plugin_so),
+            "verify KDE Plasma 6 plugin uses strictly public Qt6 ABI",
+        );
+    }
+
+    install_tree(&staged_dir, &install_root.join("share/plasma/wallpapers").join(PLASMA_PLUGIN_ID));
 }
 
 fn remove_file_if_present(path: &Path) {
@@ -305,7 +372,12 @@ fn copy_tree(source: &Path, destination: &Path) {
                 err
             )
         });
-        set_mode(&destination_path, 0o644);
+        let mode = if destination_path.extension().and_then(|ext| ext.to_str()) == Some("so") {
+            0o755
+        } else {
+            0o644
+        };
+        set_mode(&destination_path, mode);
     }
 }
 
@@ -376,6 +448,7 @@ mod tests {
                 root.join("share/applications/we-gui.desktop"),
                 root.join("share/icons/hicolor/scalable/apps/we-gui.svg"),
                 root.join("share/gnome-shell/extensions").join(GNOME_EXTENSION_UUID),
+                root.join("share/plasma/wallpapers").join(PLASMA_PLUGIN_ID),
             ]
         );
     }
@@ -392,6 +465,10 @@ mod tests {
         fs::create_dir_all(&extension).expect("failed to create extension directory");
         fs::write(extension.join("extension.js"), b"installed")
             .expect("failed to create extension file");
+        let plasma = root.join("share/plasma/wallpapers").join(PLASMA_PLUGIN_ID);
+        fs::create_dir_all(&plasma).expect("failed to create plasma plugin directory");
+        fs::write(plasma.join("metadata.json"), b"installed")
+            .expect("failed to create plasma plugin file");
         let unrelated = root.join("bin/keep-me");
         fs::write(&unrelated, b"unrelated").expect("failed to create unrelated file");
 

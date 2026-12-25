@@ -175,7 +175,6 @@ impl RendererSession {
 /// Extracts the inner `scene.userProperties` JSON object from a renderer `options_json` envelope
 /// (e.g. `{"version":1,"scene":{"userProperties":{...}}}`). Falls back to a flat object only if
 /// it is not a versioned envelope, so the renderer never receives the outer wrapper.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows", test)), allow(dead_code))]
 pub(crate) fn extract_scene_user_properties_json(options_json: Option<&str>) -> Option<String> {
     let raw = options_json?.trim();
     if raw.is_empty() {

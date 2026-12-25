@@ -77,6 +77,13 @@ cargo build --locked --workspace --release
 - After enabling the extension for the first time, log out and back in.
 - Keep `general.backend = "auto"` (or `"gnome"`).
 
+## KDE Plasma 6 Desktop Issues
+
+- On KDE Plasma (KWin), `wlr-layer-shell` places its background surface above Plasma's desktop icons (`FolderView`). Use the bundled native KDE Plasma 6 wallpaper plugin (`io.github.weLayerd.plasma`) instead so desktop icons, right-click menus, drag selection, and interactive wallpapers all work together.
+- Verify the plugin is installed under `/usr/share/plasma/wallpapers/io.github.weLayerd.plasma/` or `~/.local/share/plasma/wallpapers/io.github.weLayerd.plasma/` (AppImage users can install it with `./we-layerd-*.AppImage --install-plasma-plugin`, or run `contrib/plasma-wallpaper-plugin/install.sh` from source).
+- Right-click the desktop → **Configure Desktop and Wallpaper** → select **we-layerd** as the wallpaper type, and keep `general.backend = "auto"` (or set `general.backend = "plasma"`).
+- Run `we-layerd doctor` to verify `plasma_plugin`, `plasma_wallpaper_selected`, and `plasma_socket`.
+
 ## DMA-BUF & Hybrid / PRIME GPU Issues
 
 - Keep `renderer.prefer_dmabuf = true` and `renderer.allow_shm_fallback = true`.

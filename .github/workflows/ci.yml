@@ -171,6 +171,33 @@ jobs:
             contrib/gnome-shell-extension/tests/windowManager.test.mjs \
             contrib/gnome-shell-extension/tests/roundedClipEffect.test.mjs
 
+  plasma-plugin:
+    name: KDE Plasma 6 plugin (public ABI & Qt6 integration test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Install Qt6 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            cmake \
+            g++ \
+            ninja-build \
+            pkg-config \
+            qt6-base-dev \
+            qt6-declarative-dev
+
+      - name: Build and test Plasma 6 wallpaper plugin
+        run: |
+          cmake -S contrib/plasma-wallpaper-plugin -B build-plasma -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DWE_PLASMA_BUILD_TESTS=ON
+          cmake --build build-plasma --parallel "$(nproc)"
+          ctest --test-dir build-plasma --output-on-failure --verbose
+
   scripts:
     name: Shell script checks
     runs-on: ubuntu-latest
@@ -184,4 +211,6 @@ jobs:
             package/common/*.sh \
             package/appimage/*.sh \
             package/macos/*.sh \
-            package/ubuntu/*.sh
+            package/ubuntu/*.sh \
+            contrib/plasma-wallpaper-plugin/install.sh \
+            contrib/plasma-wallpaper-plugin/tests/check_public_abi.sh

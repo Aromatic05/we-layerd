@@ -1,4 +1,5 @@
 %global debug_package %{nil}
+%global __requires_exclude_from ^%{_datadir}/plasma/wallpapers/.*\\.so$
 
 Name:           we-layerd
 Version:        0.3.2
@@ -36,6 +37,8 @@ BuildRequires:  pango-devel
 BuildRequires:  patchelf
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  pulseaudio-libs-devel
+BuildRequires:  qt6-qtbase-devel
+BuildRequires:  qt6-qtdeclarative-devel
 BuildRequires:  rust
 BuildRequires:  vulkan-headers
 BuildRequires:  vulkan-loader-devel
@@ -50,6 +53,7 @@ Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
 Requires:       xdotool
 Suggests:       gnome-shell
+Suggests:       plasma-workspace
 
 %description
 we-layerd runs Wallpaper Engine wallpapers through a native renderer on
@@ -68,6 +72,11 @@ export CMAKE_PREFIX_PATH="%{_builddir}/%{name}-%{version}/.deps/dxc"
 export PATH="%{_builddir}/%{name}-%{version}/.deps/dxc/bin:${PATH}"
 export WE_LAYERD_INSTALL_PREFIX=/usr
 cargo build --frozen --offline --release -p we-layerd -p we-gui -p we-workshop
+cmake -S contrib/plasma-wallpaper-plugin -B build-plasma \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=%{_prefix} \
+  -DWE_PLASMA_BUILD_TESTS=OFF
+cmake --build build-plasma --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
 
 %install
 rm -rf %{buildroot}
@@ -86,10 +95,13 @@ install -Dm0755 target/we-renderer-upstream/install/lib/we-cef-helper \
 mkdir -p %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic
 cp -a contrib/gnome-shell-extension/we-layerd@aromatic/. \
   %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic/
+%{_datadir}/plasma/wallpapers/io.github.weLayerd.plasma/
 find %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic \
   -type d -exec chmod 0755 {} +
 find %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic \
   -type f -exec chmod 0644 {} +
+
+DESTDIR=%{buildroot} cmake --install build-plasma
 
 install -Dm0644 apps/we-gui/assets/we-gui.desktop \
   %{buildroot}%{_datadir}/applications/we-gui.desktop
@@ -123,6 +135,8 @@ LD_LIBRARY_PATH=%{buildroot}%{_prefix}/lib \
   %{buildroot}%{_bindir}/we-layerd --help >/dev/null
 readelf -d %{buildroot}%{_prefix}/lib/libwallpaper-engine-renderer.so \
   | grep -F '$ORIGIN/we-layerd/dxc'
+contrib/plasma-wallpaper-plugin/tests/check_public_abi.sh \
+  %{buildroot}%{_datadir}/plasma/wallpapers/io.github.weLayerd.plasma/contents/ui/plugin/libwe_plasma_plugin.so
 
 %files
 %{_bindir}/we-layerd
@@ -134,6 +148,7 @@ readelf -d %{buildroot}%{_prefix}/lib/libwallpaper-engine-renderer.so \
 %{_datadir}/applications/we-gui.desktop
 %{_datadir}/icons/hicolor/scalable/apps/we-gui.svg
 %{_datadir}/gnome-shell/extensions/we-layerd@aromatic/
+%{_datadir}/plasma/wallpapers/io.github.weLayerd.plasma/
 %{_prefix}/lib/systemd/user/we-layerd.service
 %license %{_licensedir}/%{name}/DXC-LICENSE-MS.txt
 %license %{_licensedir}/%{name}/DXC-LICENSE-LLVM.txt

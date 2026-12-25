@@ -152,8 +152,9 @@ force_scene_audio_loop = false
 ```
 
 - `backend`:
-  - `auto` (default): selects the native Windows backend on Windows, the native macOS backend on macOS, the GNOME extension backend on GNOME sessions, or `wlr-layer-shell` on other Wayland compositors.
-  - `gnome` / `force_layer_shell`: explicit Linux overrides.
+  - `auto` (default): selects the native Windows backend on Windows, the native macOS backend on macOS, the GNOME extension backend on GNOME sessions, the native KDE Plasma 6 wallpaper plugin backend on KDE sessions when `io.github.weLayerd.plasma` is installed and selected, or `wlr-layer-shell` on other Wayland compositors.
+  - `gnome` / `plasma` / `force_layer_shell`: explicit Linux overrides.
+  - `[plasma].socket_path` (optional): custom Unix `SOCK_SEQPACKET` bridge socket path (defaults to `$XDG_RUNTIME_DIR/we-layerd-plasma.sock` or `WE_LAYERD_PLASMA_SOCKET`).
 - `workshop_path`: optional custom directory containing Wallpaper Engine Workshop items (overrides automatic Steam library detection).
 - `interactive`: forwards pointer movement, clicks, and scroll events to interactive wallpapers.
 - `input_mode`: `"direct"` (default) or `"background_proxy"` (Niri backdrop input surface).

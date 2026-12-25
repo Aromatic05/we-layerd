@@ -39,10 +39,17 @@ override_dh_auto_build:
 		PATH="$(DXC_ROOT)/bin:$$PATH" \
 		cargo build --frozen --offline --release -p we-layerd -p we-gui -p we-workshop; \
 	fi
+	cmake -S contrib/plasma-wallpaper-plugin -B $(CURDIR)/build-plasma \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DWE_PLASMA_BUILD_TESTS=OFF
+	cmake --build $(CURDIR)/build-plasma --parallel "$${CMAKE_BUILD_PARALLEL_LEVEL:-$$(nproc)}"
 
 override_dh_auto_test:
 	LD_LIBRARY_PATH="$(BUILD_LIB)" \
 		"$(BUILD_BIN)/we-layerd" --help >/dev/null
+	contrib/plasma-wallpaper-plugin/tests/check_public_abi.sh \
+		$(CURDIR)/build-plasma/staged/io.github.weLayerd.plasma/contents/ui/plugin/libwe_plasma_plugin.so
 
 override_dh_auto_install:
 	install -Dm0755 "$(BUILD_BIN)/we-layerd" \
@@ -63,6 +70,8 @@ override_dh_auto_install:
 		-type d -exec chmod 0755 {} +
 	find $(PACKAGE_ROOT)/usr/share/gnome-shell/extensions/we-layerd@aromatic \
 		-type f -exec chmod 0644 {} +
+
+	DESTDIR=$(PACKAGE_ROOT) cmake --install $(CURDIR)/build-plasma
 
 	install -Dm0644 apps/we-gui/assets/we-gui.desktop \
 		$(PACKAGE_ROOT)/usr/share/applications/we-gui.desktop
@@ -118,6 +127,7 @@ override_dh_makeshlibs:
 
 override_dh_shlibdeps:
 	dh_shlibdeps \
+		-Xlibwe_plasma_plugin.so \
 		-l$(PRIVATE_LIB)/cef:$(PRIVATE_LIB)/we-layerd/dxc \
 		-- --ignore-missing-info
 
@@ -129,4 +139,5 @@ override_dh_strip:
 override_dh_dwz:
 
 override_dh_auto_clean:
+	rm -rf $(CURDIR)/build-plasma
 	if [ -z "$(WE_LAYERD_PREBUILT_ROOT)" ]; then cargo clean; fi

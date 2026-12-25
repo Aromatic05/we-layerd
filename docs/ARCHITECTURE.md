@@ -56,6 +56,11 @@ Wayland output discovery (wl_output.name v4)
 - Uses the bundled `we-layerd@aromatic` GNOME Shell extension (GNOME Shell 45–51) over D-Bus (`io.github.weLayerd.Gnome`).
 - Runs one native renderer window per monitor, maintains a single audio owner across displays, paces occluded windows, and drives window pause/mute rules through the extension's `GetWindowStatesV2` bridge.
 
+### KDE Plasma 6 Backend (`src/backend/plasma/`)
+
+- Pairs with the bundled `io.github.weLayerd.plasma` `Plasma/Wallpaper` KPackage (`contrib/plasma-wallpaper-plugin/`) over a local `AF_UNIX` `SOCK_SEQPACKET` bridge (`$XDG_RUNTIME_DIR/we-layerd-plasma.sock`) with `SCM_RIGHTS` file-descriptor passing.
+- The Qt6 QML plugin links strictly public Qt 6 libraries (`Qt6::Core/Gui/Quick/Qml`, zero `Qt_6_PRIVATE_API` / `libPlasma` / `KF6`), imports DMA-BUF frames via EGL + `QNativeInterface::QSGOpenGLTexture` (with SHM fallback), and passively observes window pointer events so Plasma desktop icons, right-click menus, and drag selection stay intact.
+
 ### macOS Backend (`src/backend/macos/`)
 
 - Targets Apple Silicon (`macOS 13.0+`) via Objective-C++ / Cocoa bridges (`bridge.mm`, `audio_macos.mm`).

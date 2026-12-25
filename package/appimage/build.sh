@@ -18,7 +18,7 @@ if [[ "${architecture}" != "x86_64" ]]; then
   exit 1
 fi
 
-for command in cargo curl ffmpeg file find gcc grep gst-inspect-1.0 gst-launch-1.0 install patch patchelf readelf sha256sum strip tar xdotool; do
+for command in cargo cmake curl ffmpeg file find gcc grep gst-inspect-1.0 gst-launch-1.0 install patch patchelf readelf sha256sum strip tar xdotool; do
   if ! command -v "${command}" >/dev/null 2>&1; then
     printf 'Missing required command: %s\n' "${command}" >&2
     exit 1
@@ -104,6 +104,19 @@ rm -f "${appdir}/usr/lib/cef/chrome-sandbox"
 install -d "${appdir}/usr/share/we-layerd/gnome-shell-extension"
 cp -a "${source_dir}/contrib/gnome-shell-extension/we-layerd@aromatic" \
   "${appdir}/usr/share/we-layerd/gnome-shell-extension/"
+
+plasma_build_dir="${work_dir}/plasma-plugin-build"
+cmake -S "${source_dir}/contrib/plasma-wallpaper-plugin" \
+  -B "${plasma_build_dir}" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DWE_PLASMA_BUILD_TESTS=OFF
+cmake --build "${plasma_build_dir}" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+plasma_staged="${plasma_build_dir}/staged/io.github.weLayerd.plasma"
+plasma_so="${plasma_staged}/contents/ui/plugin/libwe_plasma_plugin.so"
+strip --strip-unneeded "${plasma_so}"
+"${source_dir}/contrib/plasma-wallpaper-plugin/tests/check_public_abi.sh" "${plasma_so}"
+install -d "${appdir}/usr/share/we-layerd/plasma-wallpaper-plugin"
+cp -a "${plasma_staged}" "${appdir}/usr/share/we-layerd/plasma-wallpaper-plugin/"
 
 install -Dm0644 "${vendor_dir}/cef/LICENSE.txt" \
   "${appdir}/usr/share/licenses/we-layerd/CEF-LICENSE.txt"
@@ -521,6 +534,15 @@ smoke_test_cef_helper_dlopen "${extract_dir}/squashfs-root/usr/lib/we-cef-helper
 audit_bundled_gstreamer_closure "${extract_dir}/squashfs-root"
 
 APPIMAGE_EXTRACT_AND_RUN=1 "${output_appimage}" --cli --help >/dev/null
+
+plasma_smoke_home="$(mktemp -d)"
+HOME="${plasma_smoke_home}" \
+  XDG_DATA_HOME="${plasma_smoke_home}/.local/share" \
+  APPIMAGE_EXTRACT_AND_RUN=1 \
+  "${output_appimage}" --install-plasma-plugin >/dev/null
+test -f "${plasma_smoke_home}/.local/share/plasma/wallpapers/io.github.weLayerd.plasma/metadata.json"
+test -f "${plasma_smoke_home}/.local/share/plasma/wallpapers/io.github.weLayerd.plasma/contents/ui/plugin/libwe_plasma_plugin.so"
+rm -rf "${plasma_smoke_home}"
 
 poison_home="$(mktemp -d)"
 mkdir -p "${poison_home}/.local/lib" "${poison_home}/.cache"

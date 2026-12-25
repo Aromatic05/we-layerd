@@ -29,11 +29,13 @@ A native Wallpaper Engine runtime and desktop GUI for **Linux (Wayland & GNOME)*
 | **Fedora 44 / 45** | Wayland / GNOME | Download `.rpm` from [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) or [build locally](./docs/BUILDING.md#fedora-44-and-fedora-45) |
 | **Ubuntu 24.04 / 26.04 LTS** | Wayland / GNOME | Download `.deb` from [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) or [build locally](./docs/BUILDING.md#ubuntu-2404-and-2604-lts) |
 | **Nix / NixOS** | Wayland / GNOME | Repository flake (`nix build` / `nixosModules.default`) — see [NixOS guide](./docs/BUILDING.md#nix--nixos) |
-| **Other Linux (x86_64)** | Wayland / GNOME | Portable [AppImage](https://github.com/Aromatic05/we-layerd/releases) (`--install-gnome-extension` for GNOME) |
+| **Other Linux (x86_64)** | Wayland / GNOME / KDE Plasma 6 | Portable [AppImage](https://github.com/Aromatic05/we-layerd/releases) (`--install-gnome-extension` for GNOME, `--install-plasma-plugin` for KDE Plasma 6) |
 | **macOS (Apple Silicon, 13.0+)** | Native macOS (Metal/MoltenVK, AVFoundation, WKWebView) | Download `.dmg` from [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) or [build locally](./docs/BUILDING.md#macos-apple-silicon) |
 | **Windows 10 / 11 (x64 & ARM64)** | Native Windows (Vulkan, Media Foundation, WebView2, Win11 24H2 DirectComposition) | Download portable `.zip` from [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) |
 
 > **GNOME users:** Enable the bundled `we-layerd@aromatic` GNOME Shell extension (supports GNOME 45–51) and log out/in after installation.
+>
+> **KDE Plasma 6 users:** Select the bundled **we-layerd** (`io.github.weLayerd.plasma`) wallpaper plugin in **Configure Desktop and Wallpaper** so desktop icons, right-click menus, and interactive wallpapers all work together (AppImage users: run `./we-layerd-*.AppImage --install-plasma-plugin` first).
 
 ## Quick Start
 

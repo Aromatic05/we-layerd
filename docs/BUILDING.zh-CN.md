@@ -275,6 +275,9 @@ package/appimage/build.sh
 
 # 为当前用户安装随包的 GNOME Shell 扩展
 ./we-layerd-*.AppImage --install-gnome-extension
+
+# 为当前用户安装随包的 KDE Plasma 6 壁纸插件
+./we-layerd-*.AppImage --install-plasma-plugin
 ```
 
 AppImage 有意排除宿主机 glibc、动态加载器和 OpenGL/Vulkan/VA-API 驱动，以便原生渲染器直接使用宿主机图形栈。
@@ -333,6 +336,7 @@ Linux 原生包（Arch、Fedora、Ubuntu）安装的核心路径如下：
 /usr/share/applications/we-gui.desktop
 /usr/share/icons/hicolor/scalable/apps/we-gui.svg
 /usr/share/gnome-shell/extensions/we-layerd@aromatic/
+/usr/share/plasma/wallpapers/io.github.weLayerd.plasma/
 ```
 
 其中 Fedora 额外包含 `/usr/lib/we-layerd/dxc`，Ubuntu 额外包含 `/usr/lib/we-layerd/dxc` 与 `/usr/lib/cef`。
