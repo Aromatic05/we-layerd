@@ -642,6 +642,7 @@ fn run_client_worker(
                         extra_or_dy,
                     }) => {
                         if state.cfg.general.interactive {
+                            let is_scene = matches!(state.wallpaper_type, WallpaperType::Scene);
                             let mapped = match event_type {
                                 POINTER_MOVE => Some(InputEvent::PointerMove { x, y }),
                                 POINTER_DOWN => {
@@ -650,13 +651,13 @@ fn run_client_worker(
                                 POINTER_UP => {
                                     Some(InputEvent::PointerUp { x, y, button: button_or_dx })
                                 }
-                                POINTER_WHEEL => Some(InputEvent::PointerWheel {
+                                POINTER_WHEEL if !is_scene => Some(InputEvent::PointerWheel {
                                     x,
                                     y,
                                     delta_x: button_or_dx,
                                     delta_y: extra_or_dy,
                                 }),
-                                POINTER_FOCUS => Some(InputEvent::Focus {
+                                POINTER_FOCUS if !is_scene => Some(InputEvent::Focus {
                                     focused: button_or_dx != 0,
                                 }),
                                 _ => None,
@@ -867,15 +868,20 @@ fn run_client_worker(
                 revents: 0,
             },
         ];
-        let nfds = if frame_fd >= 0 { 2 } else { 1 };
-        let timeout_ms = if state.paused {
-            50
+        let nfds: libc::nfds_t = if frame_fd >= 0 { 2 } else { 1 };
+        let wait_dur = if state.paused {
+            Duration::from_millis(50)
         } else {
-            let until_tick = next_tick_at.saturating_duration_since(Instant::now());
-            until_tick.as_millis().clamp(1, 50) as libc::c_int
+            next_tick_at
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(50))
+        };
+        let ts = libc::timespec {
+            tv_sec: wait_dur.as_secs() as libc::time_t,
+            tv_nsec: wait_dur.subsec_nanos() as libc::c_long,
         };
         unsafe {
-            libc::poll(poll_fds.as_mut_ptr(), nfds, timeout_ms);
+            libc::ppoll(poll_fds.as_mut_ptr(), nfds, &ts, std::ptr::null());
         }
     }
 
