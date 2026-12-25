@@ -90,6 +90,7 @@ private Q_SLOTS:
 private:
     QString resolveSocketPath() const;
     QString resolveEffectiveOutputName() const;
+    void computeRenderExtent(uint32_t& outW, uint32_t& outH, uint32_t& outScaleMilli) const;
     void disconnectSocket(const QString& reason);
     void sendHello();
     void sendResizeIfChanged();
@@ -108,6 +109,8 @@ private:
 
     struct RenderBridgeState {
         std::mutex mutex;
+        std::mutex sendMutex;
+        int socketFd { -1 };
         bool hasPendingDmabuf { false };
         PendingDmabufFrame pendingDmabuf;
         bool hasPendingShm { false };
@@ -140,6 +143,7 @@ private:
     uint32_t m_lastSentScaleMilli { 1000 };
     bool m_sentFormats { false };
     bool m_componentCompleted { false };
+    bool m_pointerFocused { false };
 
     std::shared_ptr<RenderBridgeState> m_bridge;
 };

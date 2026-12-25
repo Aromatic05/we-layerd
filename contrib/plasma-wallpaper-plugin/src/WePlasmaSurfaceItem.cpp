@@ -16,8 +16,10 @@
 #include <QScreen>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -343,7 +345,7 @@ public:
         const auto& meta = frame.meta;
         if (meta.width == 0 || meta.height == 0) return false;
 
-        if (meta.fds_omitted != 0 && meta.buffer_id != 0) {
+        if (meta.fds_omitted != 0 && meta.buffer_id != WE_PLASMA_INVALID_BUFFER_ID) {
             auto it = m_dmabufCache.find(meta.buffer_id);
             if (it != m_dmabufCache.end() && it->second.qsgTexture &&
                 it->second.width == meta.width && it->second.height == meta.height) {
@@ -472,7 +474,7 @@ public:
         imported.fourcc = meta.drm_fourcc;
         imported.modifier = meta.drm_modifier;
 
-        // Cache keyed by buffer_id (or slot 0 for unkeyed one-shot frames).
+        // Cache keyed by buffer_id (0, 1, 2, ... or WE_PLASMA_INVALID_BUFFER_ID for unkeyed frames).
         const uint32_t cacheKey = meta.buffer_id;
         auto existing = m_dmabufCache.find(cacheKey);
         if (existing != m_dmabufCache.end()) {
@@ -594,6 +596,7 @@ WePlasmaSurfaceItem::WePlasmaSurfaceItem(QQuickItem* parent)
 void WePlasmaSurfaceItem::componentComplete() {
     QQuickItem::componentComplete();
     m_componentCompleted = true;
+    attachWindowFilter(window());
     m_reconnectTimer.start();
     update();
     tryConnect();
@@ -683,6 +686,39 @@ QString WePlasmaSurfaceItem::resolveEffectiveOutputName() const {
     return QStringLiteral("plasma-default");
 }
 
+void WePlasmaSurfaceItem::computeRenderExtent(uint32_t& outW,
+                                              uint32_t& outH,
+                                              uint32_t& outScaleMilli) const {
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    uint32_t renderW = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(width() * dpr)));
+    uint32_t renderH = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(height() * dpr)));
+
+    if (window() && window()->screen()) {
+        const QSize logicalScreen = window()->screen()->size();
+        const uint32_t screenPhysW =
+            std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(logicalScreen.width() * dpr)));
+        const uint32_t screenPhysH =
+            std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(logicalScreen.height() * dpr)));
+        if (std::abs(static_cast<int>(renderW) - static_cast<int>(screenPhysW)) <= 2) {
+            renderW = screenPhysW;
+        }
+        if (std::abs(static_cast<int>(renderH) - static_cast<int>(screenPhysH)) <= 2) {
+            renderH = screenPhysH;
+        }
+    }
+
+    // Snap off-by-1 odd rounding artifacts under fractional scaling (e.g. 1707x1067 @ 1.5x ->
+    // 2561x1601) back to even physical dimensions (2560x1600).
+    if (std::abs(dpr - std::round(dpr)) > 1e-3) {
+        if (renderW > 1 && (renderW & 1u) != 0) --renderW;
+        if (renderH > 1 && (renderH & 1u) != 0) --renderH;
+    }
+
+    outW = renderW;
+    outH = renderH;
+    outScaleMilli = std::max<uint32_t>(250, static_cast<uint32_t>(std::lround(dpr * 1000.0)));
+}
+
 void WePlasmaSurfaceItem::onWindowChanged(QQuickWindow* win) {
     attachWindowFilter(win);
     if (win) {
@@ -723,16 +759,25 @@ bool WePlasmaSurfaceItem::eventFilter(QObject* watched, QEvent* event) {
         return false;
     }
 
-    auto toRenderCoords = [this](const QPointF& scenePos, float& outX, float& outY) -> bool {
+    // we-renderer expects normalized [0.0, 1.0] coordinates for both Scene and Web wallpapers.
+    auto toNormalizedCoords = [this](const QPointF& scenePos, float& outX, float& outY) -> bool {
         const QPointF local = mapFromScene(scenePos);
-        if (width() <= 0.0 || height() <= 0.0) return false;
-        if (local.x() < 0.0 || local.y() < 0.0 || local.x() > width() || local.y() > height()) {
+        const qreal w = width();
+        const qreal h = height();
+        if (w <= 0.0 || h <= 0.0) return false;
+        if (local.x() < 0.0 || local.y() < 0.0 || local.x() > w || local.y() > h) {
             return false;
         }
-        const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-        outX = static_cast<float>(local.x() * dpr);
-        outY = static_cast<float>(local.y() * dpr);
+        outX = static_cast<float>(std::clamp(local.x() / w, 0.0, 1.0));
+        outY = static_cast<float>(std::clamp(local.y() / h, 0.0, 1.0));
         return true;
+    };
+
+    auto ensurePointerFocus = [this]() {
+        if (!m_pointerFocused) {
+            m_pointerFocused = true;
+            sendPointerEvent(WE_PLASMA_POINTER_FOCUS, 0.0f, 0.0f, 1, 0);
+        }
     };
 
     switch (event->type()) {
@@ -740,7 +785,8 @@ bool WePlasmaSurfaceItem::eventFilter(QObject* watched, QEvent* event) {
         const auto* me = static_cast<const QMouseEvent*>(event);
         float x = 0.0f;
         float y = 0.0f;
-        if (toRenderCoords(me->scenePosition(), x, y)) {
+        if (toNormalizedCoords(me->scenePosition(), x, y)) {
+            ensurePointerFocus();
             sendPointerEvent(WE_PLASMA_POINTER_MOVE, x, y, 0, 0);
         }
         break;
@@ -749,8 +795,16 @@ bool WePlasmaSurfaceItem::eventFilter(QObject* watched, QEvent* event) {
         const auto* he = static_cast<const QHoverEvent*>(event);
         float x = 0.0f;
         float y = 0.0f;
-        if (toRenderCoords(he->scenePosition(), x, y)) {
+        if (toNormalizedCoords(he->scenePosition(), x, y)) {
+            ensurePointerFocus();
             sendPointerEvent(WE_PLASMA_POINTER_MOVE, x, y, 0, 0);
+        }
+        break;
+    }
+    case QEvent::Leave: {
+        if (m_pointerFocused) {
+            m_pointerFocused = false;
+            sendPointerEvent(WE_PLASMA_POINTER_FOCUS, 0.0f, 0.0f, 0, 0);
         }
         break;
     }
@@ -759,7 +813,8 @@ bool WePlasmaSurfaceItem::eventFilter(QObject* watched, QEvent* event) {
         const int button = mapQtMouseButton(me->button());
         float x = 0.0f;
         float y = 0.0f;
-        if (button >= 0 && toRenderCoords(me->scenePosition(), x, y)) {
+        if (button >= 0 && toNormalizedCoords(me->scenePosition(), x, y)) {
+            ensurePointerFocus();
             sendPointerEvent(WE_PLASMA_POINTER_DOWN, x, y, button, 0);
         }
         break;
@@ -769,7 +824,7 @@ bool WePlasmaSurfaceItem::eventFilter(QObject* watched, QEvent* event) {
         const int button = mapQtMouseButton(me->button());
         float x = 0.0f;
         float y = 0.0f;
-        if (button >= 0 && toRenderCoords(me->scenePosition(), x, y)) {
+        if (button >= 0 && toNormalizedCoords(me->scenePosition(), x, y)) {
             sendPointerEvent(WE_PLASMA_POINTER_UP, x, y, button, 0);
         }
         break;
@@ -778,7 +833,8 @@ bool WePlasmaSurfaceItem::eventFilter(QObject* watched, QEvent* event) {
         const auto* we = static_cast<const QWheelEvent*>(event);
         float x = 0.0f;
         float y = 0.0f;
-        if (toRenderCoords(we->scenePosition(), x, y)) {
+        if (toNormalizedCoords(we->scenePosition(), x, y)) {
+            ensurePointerFocus();
             const QPoint delta = we->angleDelta();
             sendPointerEvent(WE_PLASMA_POINTER_WHEEL, x, y, delta.x(), delta.y());
         }
@@ -831,7 +887,12 @@ void WePlasmaSurfaceItem::tryConnect() {
     }
 
     m_socketFd = fd;
+    {
+        std::lock_guard<std::mutex> sendLock(m_bridge->sendMutex);
+        m_bridge->socketFd = fd;
+    }
     m_sentFormats = false;
+    m_pointerFocused = false;
     m_notifier = std::make_unique<QSocketNotifier>(m_socketFd, QSocketNotifier::Read, this);
     connect(m_notifier.get(),
             &QSocketNotifier::activated,
@@ -845,11 +906,16 @@ void WePlasmaSurfaceItem::tryConnect() {
 
 void WePlasmaSurfaceItem::disconnectSocket(const QString& reason) {
     m_notifier.reset();
-    if (m_socketFd >= 0) {
-        ::close(m_socketFd);
-        m_socketFd = -1;
+    {
+        std::lock_guard<std::mutex> sendLock(m_bridge->sendMutex);
+        m_bridge->socketFd = -1;
+        if (m_socketFd >= 0) {
+            ::close(m_socketFd);
+            m_socketFd = -1;
+        }
     }
     m_sentFormats = false;
+    m_pointerFocused = false;
     m_lastSentWidth = 0;
     m_lastSentHeight = 0;
     setConnected(false);
@@ -858,9 +924,16 @@ void WePlasmaSurfaceItem::disconnectSocket(const QString& reason) {
 }
 
 void WePlasmaSurfaceItem::sendPacket(const void* data, size_t size) {
-    if (m_socketFd < 0) return;
-    const ssize_t sent = ::send(m_socketFd, data, size, MSG_NOSIGNAL);
-    if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+    bool failed = false;
+    {
+        std::lock_guard<std::mutex> sendLock(m_bridge->sendMutex);
+        if (m_bridge->socketFd < 0) return;
+        const ssize_t sent = ::send(m_bridge->socketFd, data, size, MSG_NOSIGNAL);
+        if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            failed = true;
+        }
+    }
+    if (failed) {
         disconnectSocket(QStringLiteral("Disconnected from we-layerd"));
     }
 }
@@ -868,10 +941,10 @@ void WePlasmaSurfaceItem::sendPacket(const void* data, size_t size) {
 void WePlasmaSurfaceItem::sendHello() {
     if (m_socketFd < 0) return;
 
-    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    const uint32_t renderW = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(width() * dpr)));
-    const uint32_t renderH = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(height() * dpr)));
-    const uint32_t scaleMilli = std::max<uint32_t>(250, static_cast<uint32_t>(std::lround(dpr * 1000.0)));
+    uint32_t renderW = 1;
+    uint32_t renderH = 1;
+    uint32_t scaleMilli = 1000;
+    computeRenderExtent(renderW, renderH, scaleMilli);
 
     uint32_t api = WE_PLASMA_API_UNKNOWN;
     bool supportsDmabuf = false;
@@ -932,10 +1005,10 @@ void WePlasmaSurfaceItem::sendHello() {
 
 void WePlasmaSurfaceItem::sendResizeIfChanged() {
     if (m_socketFd < 0) return;
-    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    const uint32_t renderW = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(width() * dpr)));
-    const uint32_t renderH = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(height() * dpr)));
-    const uint32_t scaleMilli = std::max<uint32_t>(250, static_cast<uint32_t>(std::lround(dpr * 1000.0)));
+    uint32_t renderW = 1;
+    uint32_t renderH = 1;
+    uint32_t scaleMilli = 1000;
+    computeRenderExtent(renderW, renderH, scaleMilli);
     if (renderW == m_lastSentWidth && renderH == m_lastSentHeight &&
         scaleMilli == m_lastSentScaleMilli) {
         return;
@@ -1063,10 +1136,17 @@ void WePlasmaSurfaceItem::onSocketReadable() {
             std::memcpy(&pending.meta, buffer, sizeof(WePlasmaFrameDmabuf));
             pending.fds = std::move(fds);
             fds.clear();
+            uint64_t supersededSerial = 0;
             {
                 std::lock_guard<std::mutex> lock(m_bridge->mutex);
+                if (m_bridge->hasPendingDmabuf) {
+                    supersededSerial = m_bridge->pendingDmabuf.meta.serial;
+                }
                 m_bridge->pendingDmabuf = std::move(pending);
                 m_bridge->hasPendingDmabuf = true;
+            }
+            if (supersededSerial != 0) {
+                sendFrameAck(supersededSerial);
             }
             update();
             break;
@@ -1098,11 +1178,18 @@ void WePlasmaSurfaceItem::onSocketReadable() {
             }
             closeUnusedFds();
             if (!copied.isNull()) {
+                uint64_t supersededSerial = 0;
                 {
                     std::lock_guard<std::mutex> lock(m_bridge->mutex);
+                    if (m_bridge->hasPendingShm) {
+                        supersededSerial = m_bridge->pendingShm.serial;
+                    }
                     m_bridge->pendingShm.serial = shm.serial;
                     m_bridge->pendingShm.image = std::move(copied);
                     m_bridge->hasPendingShm = true;
+                }
+                if (supersededSerial != 0) {
+                    sendFrameAck(supersededSerial);
                 }
                 update();
             } else {
@@ -1185,33 +1272,39 @@ QSGNode* WePlasmaSurfaceItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeD
         node->clearAll();
     }
 
+    auto sendAckImmediate = [bridge = m_bridge](uint64_t serial) {
+        WePlasmaFrameAck ack {};
+        ack.header.magic = WE_PLASMA_PROTOCOL_MAGIC;
+        ack.header.version = WE_PLASMA_PROTOCOL_VERSION;
+        ack.header.kind = WE_PLASMA_MSG_FRAME_ACK;
+        ack.header.payload_size = sizeof(WePlasmaFrameAck) - sizeof(WePlasmaHeader);
+        ack.serial = serial;
+        std::lock_guard<std::mutex> sendLock(bridge->sendMutex);
+        if (bridge->socketFd >= 0) {
+            (void)::send(bridge->socketFd, &ack, sizeof(ack), MSG_NOSIGNAL);
+        }
+    };
+
     if (hasDmabuf) {
         const uint64_t serial = dmabuf.meta.serial;
         const bool ok = node->applyDmabufFrame(dmabuf);
         dmabuf.closeFds();
+        // Ack directly from the render thread to avoid an extra GUI-thread QueuedConnection hop.
+        sendAckImmediate(serial);
         if (ok) {
             QMetaObject::invokeMethod(
                 this,
                 [this, serial]() { onFramePresented(serial, true); },
                 Qt::QueuedConnection);
-        } else {
-            QMetaObject::invokeMethod(
-                this,
-                [this, serial]() { sendFrameAck(serial); },
-                Qt::QueuedConnection);
         }
     } else if (hasShm) {
         const uint64_t serial = shm.serial;
         const bool ok = node->applyShmFrame(shm.image);
+        sendAckImmediate(serial);
         if (ok) {
             QMetaObject::invokeMethod(
                 this,
                 [this, serial]() { onFramePresented(serial, false); },
-                Qt::QueuedConnection);
-        } else {
-            QMetaObject::invokeMethod(
-                this,
-                [this, serial]() { sendFrameAck(serial); },
                 Qt::QueuedConnection);
         }
     }
@@ -1221,10 +1314,10 @@ QSGNode* WePlasmaSurfaceItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeD
 }
 
 void WePlasmaSurfaceItem::onFramePresented(quint64 serial, bool usedDmabuf) {
+    Q_UNUSED(serial);
     setUsingDmaBuf(usedDmabuf);
     ++m_presentedFrames;
     Q_EMIT presentedFramesChanged();
-    sendFrameAck(serial);
 }
 
 void WePlasmaSurfaceItem::setStatusText(const QString& text) {

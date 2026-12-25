@@ -252,6 +252,8 @@ int main(int argc, char** argv) {
     QCoreApplication::sendEvent(&view, &pressEvent);
 
     bool gotPointerDown = false;
+    float pointerDownX = -1.0f;
+    float pointerDownY = -1.0f;
     REQUIRE(pumpUntil([&]() {
         alignas(8) uint8_t buf[2048];
         while (WaitReadable(clientFd, 5)) {
@@ -261,6 +263,8 @@ int main(int argc, char** argv) {
                 std::memcpy(&ev, buf, sizeof(ev));
                 if (ev.header.kind == WE_PLASMA_MSG_POINTER_EVENT &&
                     ev.event_type == WE_PLASMA_POINTER_DOWN && ev.button_or_dx == 2) {
+                    pointerDownX = ev.x;
+                    pointerDownY = ev.y;
                     gotPointerDown = true;
                     return true;
                 }
@@ -269,6 +273,9 @@ int main(int argc, char** argv) {
         return gotPointerDown;
     }, 2000));
     REQUIRE(gotPointerDown);
+    // Coordinates must be normalized to [0.0, 1.0] (100/320 = 0.3125, 50/180 = 0.2778).
+    REQUIRE(pointerDownX > 0.30f && pointerDownX < 0.33f);
+    REQUIRE(pointerDownY > 0.26f && pointerDownY < 0.29f);
     REQUIRE(rootObj->property("desktopClicks").toInt() == 1);
 
     ::close(clientFd);

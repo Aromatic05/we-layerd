@@ -11,6 +11,7 @@ extern "C" {
 #define WE_PLASMA_MAX_PLANES 4u
 #define WE_PLASMA_MAX_OUTPUT_NAME 64u
 #define WE_PLASMA_MAX_DMABUF_FORMATS 128u
+#define WE_PLASMA_INVALID_BUFFER_ID 0xFFFFFFFFu
 
 typedef enum WePlasmaMessageKind {
     /* Client (Plasma QML plugin) -> Server (we-layerd) */
