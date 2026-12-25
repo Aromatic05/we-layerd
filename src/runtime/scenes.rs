@@ -236,6 +236,11 @@ impl SceneRuntime {
         Ok((next.outputs != config.outputs).then_some(next))
     }
 
+    /// Keep the reason a planned profile was rejected. Returns false for a repeated error.
+    pub(crate) fn record_error(&mut self, error: String) -> bool {
+        self.last_error.replace(error) != self.last_error
+    }
+
     pub(crate) fn render_status_toml(&self) -> String {
         let string = |value: Option<&str>| {
             toml::Value::String(value.unwrap_or_default().to_string()).to_string()

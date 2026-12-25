@@ -13,8 +13,9 @@ use std::{
 use anyhow::{anyhow, Context, Result};
 use tracing::{info, warn};
 use we_core::{
-    config::OutputBinding,
+    config::{MultiOutputMode, OutputBinding},
     install_layout::{expand_tilde, resolve_renderer_library},
+    playlist::Playlist,
     profile::apply_profile_to_outputs,
     wallpaper::{wallpaper_type_from_source, WallpaperType},
 };
@@ -51,7 +52,11 @@ use crate::backend::windows::outputs;
 
 pub fn run(config_path: Option<&Path>) -> Result<()> {
     let mut cfg = Config::load(config_path)?;
-    resolve_renderer_assets_path(&mut cfg, we_core::steam::discover_wallpaper_engine_path)?;
+    resolve_renderer_assets_path(
+        &mut cfg,
+        we_core::steam::discover_wallpaper_engine_path,
+        connected_outputs,
+    )?;
     let playlist_state_path = playlist::state_path_for_config(config_path);
     let output_playlist_state = playlist::OutputPlaylistStateStore::load(
         playlist::output_state_path_for_config(config_path),
@@ -186,6 +191,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                 resolve_renderer_assets_path(
                     &mut next_cfg,
                     we_core::steam::discover_wallpaper_engine_path,
+                    connected_outputs,
                 )?;
                 let now = Instant::now();
                 if let Ok(mut runtime) = playlist_runtime.lock() {
@@ -388,6 +394,7 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                         |source| Path::new(source).join("project.json").is_file(),
                     )
                     .map_err(anyhow::Error::msg)?;
+                    ensure_scene_assets(&mut next_cfg)?;
                     next_cfg.profiles.active = Some(name.clone());
                     if let Some(path) = persisted_config_path.as_deref() {
                         we_core::config::save_profiles_and_outputs(
@@ -569,7 +576,9 @@ pub fn run(config_path: Option<&Path>) -> Result<()> {
                                 Ok(false) => *runtime = previous,
                                 Err(error) => {
                                     *runtime = previous;
-                                    warn!(%error, "failed to apply scheduled scene");
+                                    if runtime.record_error(error.to_string()) {
+                                        warn!(%error, "failed to apply scheduled scene");
+                                    }
                                 }
                             }
                         }
@@ -689,6 +698,7 @@ fn update_playlist_active_config(
         .map_err(|_| anyhow!("failed to update desired playlist config"))?
         .clone();
     next_cfg.playlists.active = active_name;
+    ensure_scene_assets(&mut next_cfg)?;
     if let Some(path) = persisted_config_path {
         we_core::config::save_playlists(path, &next_cfg.playlists)?;
     }
@@ -708,6 +718,7 @@ fn persist_output_binding_change(
     persisted_config_path: Option<&Path>,
 ) -> Result<Config> {
     next_cfg.outputs.insert(output.to_string(), binding);
+    ensure_scene_assets(&mut next_cfg)?;
     next_cfg.profiles.active = None;
     if let Some(path) = persisted_config_path {
         we_core::config::save_profiles_and_outputs(path, &next_cfg.profiles, &next_cfg.outputs)?;
@@ -790,13 +801,14 @@ fn schedule_config_reconfigure(
 }
 
 fn schedule_config_reconfigure_guarded(
-    next_cfg: Config,
+    mut next_cfg: Config,
     expected_config: Option<&Config>,
     desired_cfg: &Arc<Mutex<Config>>,
     runtime_cfg_toml: &Arc<Mutex<String>>,
     runtime_state: &Arc<Mutex<RuntimeState>>,
     control_tx: &mpsc::Sender<ControlCommand>,
 ) -> Result<bool> {
+    ensure_scene_assets(&mut next_cfg)?;
     let serialized = next_cfg.to_toml_pretty()?;
     let expected_serialized = expected_config.map(Config::to_toml_pretty).transpose()?;
     {
@@ -1169,13 +1181,14 @@ fn run_runtime_loop(cfg: &Config, inputs: RuntimeLoopInputs<'_>) -> Result<Runti
 fn resolve_renderer_assets_path(
     cfg: &mut Config,
     discover: impl FnOnce() -> Option<PathBuf>,
+    connected_outputs: impl FnOnce() -> Vec<String>,
 ) -> Result<()> {
     if !cfg.renderer.assets_path.trim().is_empty() {
         return Ok(());
     }
     if let Some(path) = discover() {
         cfg.renderer.assets_path = path.join("assets").display().to_string();
-    } else if uses_scene_wallpaper(cfg) {
+    } else if uses_scene_wallpaper(cfg, connected_outputs) {
         return Err(anyhow!(
             "renderer.assets_path is empty and Wallpaper Engine assets directory was not found; set assets_path in config"
         ));
@@ -1185,19 +1198,59 @@ fn resolve_renderer_assets_path(
     Ok(())
 }
 
+/// A runtime switch can bring in the first scene, so check before saving or applying it.
+fn ensure_scene_assets(cfg: &mut Config) -> Result<()> {
+    if cfg.renderer.assets_path.trim().is_empty() && uses_scene_wallpaper(cfg, connected_outputs) {
+        resolve_renderer_assets_path(
+            cfg,
+            we_core::steam::discover_wallpaper_engine_path,
+            connected_outputs,
+        )?;
+    }
+    Ok(())
+}
+
+fn connected_outputs() -> Vec<String> {
+    outputs::list_output_names().unwrap_or_default()
+}
+
 /// Only scenes load Wallpaper Engine's shared assets; video and web wallpapers work without them.
-fn uses_scene_wallpaper(cfg: &Config) -> bool {
-    let is_scene = |source: &String| {
+fn uses_scene_wallpaper(cfg: &Config, connected_outputs: impl FnOnce() -> Vec<String>) -> bool {
+    let is_scene = |source: &str| {
         matches!(wallpaper_type_from_source(&expand_tilde(source)), Ok(WallpaperType::Scene))
     };
-    let output_playlists = cfg.outputs.values().filter_map(|binding| binding.playlist.as_ref());
+    let has_scene = |playlist: &Playlist| playlist.items.iter().any(|item| is_scene(&item.source));
+    let playlist = |name: &String| cfg.playlists.definitions.get(name);
+    let is_bound = |binding: &OutputBinding| *binding != OutputBinding::default();
 
-    is_scene(&cfg.renderer.source)
-        || cfg.outputs.values().filter_map(|binding| binding.source.as_ref()).any(is_scene)
-        || output_playlists
-            .chain(&cfg.playlists.active)
-            .filter_map(|name| cfg.playlists.definitions.get(name))
-            .any(|playlist| playlist.items.iter().any(|item| is_scene(&item.source)))
+    let bound_scene = cfg.outputs.values().any(|binding| {
+        binding.source.as_deref().is_some_and(is_scene)
+            || binding.playlist.as_ref().and_then(playlist).is_some_and(has_scene)
+    });
+    // An active playlist replaces the global source.
+    let global_scene = match cfg.playlists.active.as_ref().and_then(playlist) {
+        Some(active) if active.items.iter().any(playlist_item_is_available) => has_scene(active),
+        _ => is_scene(&cfg.renderer.source),
+    };
+    // In independent mode, outputs with their own binding never show the global wallpaper.
+    let shows_global = || {
+        cfg.general.multi_output_mode != MultiOutputMode::Independent
+            || !cfg.outputs.values().any(is_bound)
+            || connected_outputs().iter().any(|name| !cfg.outputs.get(name).is_some_and(is_bound))
+    };
+
+    bound_scene || (global_scene && shows_global())
+}
+
+fn missing_assets_doctor_line(
+    cfg: &Config,
+    connected_outputs: impl FnOnce() -> Vec<String>,
+) -> String {
+    if uses_scene_wallpaper(cfg, connected_outputs) {
+        "ERR renderer.assets_path = empty and auto-discovery failed".to_string()
+    } else {
+        "WARN renderer.assets_path = not found; scene wallpapers need it".to_string()
+    }
 }
 
 fn handle_runtime_control_command(
@@ -1391,12 +1444,8 @@ pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
                 "WARN renderer.assets_path = auto-discovered {}",
                 discovered.join("assets").display()
             ));
-        } else if uses_scene_wallpaper(&cfg) {
-            lines.push("ERR renderer.assets_path = empty and auto-discovery failed".to_string());
         } else {
-            lines.push(
-                "WARN renderer.assets_path = not found; scene wallpapers need it".to_string(),
-            );
+            lines.push(missing_assets_doctor_line(&cfg, connected_outputs));
         }
     } else {
         let assets_path = expand_tilde(&cfg.renderer.assets_path);
@@ -1931,7 +1980,7 @@ user_properties = { enabled = false }
             we_core::config::OutputBinding::wallpaper("42", "/workshop/42"),
         );
 
-        resolve_renderer_assets_path(&mut cfg, || Some("/steam/wallpaper_engine".into()))
+        resolve_renderer_assets_path(&mut cfg, || Some("/steam/wallpaper_engine".into()), Vec::new)
             .expect("resolve renderer assets path");
 
         let specs = crate::backend::layer_shell::orchestrator::build_output_specs(
@@ -1943,7 +1992,7 @@ user_properties = { enabled = false }
     }
 
     #[test]
-    fn missing_assets_only_fail_when_a_scene_is_in_use() {
+    fn missing_assets_only_fail_when_a_scene_would_play() {
         use we_core::{config::OutputBinding, playlist::PlaylistItem};
 
         let root = temp_config_path("missing-assets");
@@ -1953,7 +2002,14 @@ user_properties = { enabled = false }
             fs::write(source.join("project.json"), format!(r#"{{"type":"{ty}"}}"#)).unwrap();
             source.display().to_string()
         };
-        let starts = |cfg: &Config| resolve_renderer_assets_path(&mut cfg.clone(), || None).is_ok();
+        let starts_on = |cfg: &Config, connected: &[&str]| {
+            let connected = || connected.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+            let starts = resolve_renderer_assets_path(&mut cfg.clone(), || None, connected).is_ok();
+            let severity = if starts { "WARN" } else { "ERR" };
+            assert!(super::missing_assets_doctor_line(cfg, connected).starts_with(severity));
+            starts
+        };
+        let starts = |cfg: &Config| starts_on(cfg, &["DP-1"]);
 
         let mut cfg = Config::default();
         for (ty, expected) in [("scene", false), ("web", true), ("video", true)] {
@@ -1961,19 +2017,32 @@ user_properties = { enabled = false }
             assert_eq!(starts(&cfg), expected, "{ty}");
         }
 
-        let item =
-            PlaylistItem { wallpaper_id: "43".into(), source: wallpaper("scene"), duration_ms: None };
-        cfg.playlists
-            .definitions
-            .insert("Scenes".into(), Playlist { items: vec![item], ..Default::default() });
+        cfg.renderer.source = wallpaper("scene");
+        assert!(starts(&cfg), "old global scene, every output bound");
+        assert!(!starts_on(&cfg, &["DP-1", "HDMI-A-1"]), "global scene on an unbound output");
+
+        for (name, ty) in [("Scenes", "scene"), ("Videos", "video")] {
+            let item = PlaylistItem {
+                wallpaper_id: "43".into(),
+                source: wallpaper(ty),
+                duration_ms: None,
+            };
+            cfg.playlists
+                .definitions
+                .insert(name.into(), Playlist { items: vec![item], ..Default::default() });
+        }
         assert!(starts(&cfg), "unused playlist");
 
+        cfg.outputs.insert("DP-1".into(), OutputBinding::playlist("Scenes"));
+        assert!(!starts(&cfg), "output playlist");
+
+        cfg.outputs.clear();
+        assert!(!starts(&cfg), "global scene");
+        cfg.playlists.active = Some("Videos".into());
+        assert!(starts(&cfg), "active playlist replaces the global scene");
+        cfg.renderer.source = wallpaper("video");
         cfg.playlists.active = Some("Scenes".into());
         assert!(!starts(&cfg), "active playlist");
-
-        cfg.playlists.active = None;
-        cfg.outputs.get_mut("DP-1").unwrap().playlist = Some("Scenes".into());
-        assert!(!starts(&cfg), "output playlist");
         fs::remove_dir_all(root).unwrap();
     }
 
