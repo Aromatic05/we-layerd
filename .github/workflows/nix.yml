@@ -16,6 +16,7 @@ on:
       - 'apps/**'
       - 'contrib/systemd/we-layerd.service'
       - 'contrib/gnome-shell-extension/we-layerd@aromatic/**'
+      - 'contrib/plasma-wallpaper-plugin/**'
       - '.github/workflows/nix.yml'
   pull_request:
     paths:
@@ -30,6 +31,7 @@ on:
       - 'apps/**'
       - 'contrib/systemd/we-layerd.service'
       - 'contrib/gnome-shell-extension/we-layerd@aromatic/**'
+      - 'contrib/plasma-wallpaper-plugin/**'
       - '.github/workflows/nix.yml'
   workflow_dispatch:
 

@@ -275,6 +275,9 @@ Usage:
 
 # Install bundled GNOME Shell extension for the current user
 ./we-layerd-*.AppImage --install-gnome-extension
+
+# Install bundled KDE Plasma 6 wallpaper plugin for the current user
+./we-layerd-*.AppImage --install-plasma-plugin
 ```
 
 The AppImage intentionally excludes host glibc, the dynamic loader, and host OpenGL/Vulkan/VA-API drivers so the native renderer uses the host graphics stack.
@@ -333,6 +336,7 @@ Native Linux packages (Arch, Fedora, Ubuntu) install:
 /usr/share/applications/we-gui.desktop
 /usr/share/icons/hicolor/scalable/apps/we-gui.svg
 /usr/share/gnome-shell/extensions/we-layerd@aromatic/
+/usr/share/plasma/wallpapers/io.github.weLayerd.plasma/
 ```
 
 Fedora additionally bundles `/usr/lib/we-layerd/dxc`, and Ubuntu bundles both `/usr/lib/we-layerd/dxc` and `/usr/lib/cef`.

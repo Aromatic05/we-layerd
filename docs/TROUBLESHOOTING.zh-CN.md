@@ -77,6 +77,13 @@ cargo build --locked --workspace --release
 - 首次启用扩展后请注销并重新登录。
 - 保持 `general.backend = "auto"`（或 `"gnome"`）。
 
+## KDE Plasma 6 桌面相关问题
+
+- 在 KDE Plasma（KWin）下，`wlr-layer-shell` 背景层会盖住 Plasma 桌面图标（`FolderView`）。请改用随包提供的原生 KDE Plasma 6 壁纸插件（`io.github.weLayerd.plasma`），即可同时保留桌面图标、右键菜单、框选和交互式壁纸。
+- 确认插件已安装在 `/usr/share/plasma/wallpapers/io.github.weLayerd.plasma/` 或 `~/.local/share/plasma/wallpapers/io.github.weLayerd.plasma/`（AppImage 用户可执行 `./we-layerd-*.AppImage --install-plasma-plugin` 一键安装，源码用户可执行 `contrib/plasma-wallpaper-plugin/install.sh`）。
+- 桌面右键 → **配置桌面和壁纸** → 壁纸类型选择 **we-layerd**，并保持 `general.backend = "auto"`（或设为 `"plasma"`）。
+- 可运行 `we-layerd doctor` 检查 `plasma_plugin`、`plasma_wallpaper_selected` 与 `plasma_socket`。
+
 ## DMA-BUF 与混合显卡 / PRIME 问题
 
 - 保持 `renderer.prefer_dmabuf = true` 与 `renderer.allow_shm_fallback = true`。

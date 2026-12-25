@@ -29,11 +29,13 @@
 | **Fedora 44 / 45** | Wayland / GNOME | 从 [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) 下载 `.rpm` 或[本地构建](./BUILDING.zh-CN.md#fedora-44-与-45) |
 | **Ubuntu 24.04 / 26.04 LTS** | Wayland / GNOME | 从 [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) 下载 `.deb` 或[本地构建](./BUILDING.zh-CN.md#ubuntu-2404-与-2604-lts) |
 | **Nix / NixOS** | Wayland / GNOME | 使用仓库 Flake（`nix build` / `nixosModules.default`），见[NixOS 说明](./BUILDING.zh-CN.md#nix--nixos) |
-| **其他 Linux（x86_64）** | Wayland / GNOME | 下载便携版 [AppImage](https://github.com/Aromatic05/we-layerd/releases)（GNOME 用户可执行 `--install-gnome-extension`） |
+| **其他 Linux（x86_64）** | Wayland / GNOME / KDE Plasma 6 | 下载便携版 [AppImage](https://github.com/Aromatic05/we-layerd/releases)（GNOME 用户可执行 `--install-gnome-extension`，KDE Plasma 6 用户可执行 `--install-plasma-plugin`） |
 | **macOS（Apple Silicon，13.0+）** | 原生 macOS（Metal/MoltenVK、AVFoundation、WKWebView） | 从 [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) 下载 `.dmg` 或[本地构建](./BUILDING.zh-CN.md#macosapple-silicon) |
 | **Windows 10 / 11（x64 与 ARM64）** | 原生 Windows（Vulkan、Media Foundation、WebView2、Win11 24H2 DirectComposition） | 从 [GitHub Releases](https://github.com/Aromatic05/we-layerd/releases) 下载便携版 `.zip` |
 
 > **GNOME 用户提示：** 安装后请在扩展管理器中启用随包提供的 `we-layerd@aromatic` 扩展（支持 GNOME 45–51），并重新登录会话。
+>
+> **KDE Plasma 6 用户提示：** 安装后请在桌面右键 **配置桌面和壁纸** 中选择随包提供的 **we-layerd**（`io.github.weLayerd.plasma`）壁纸插件，即可同时保留桌面图标、右键菜单、框选和交互式壁纸（AppImage 用户请先执行 `./we-layerd-*.AppImage --install-plasma-plugin`）。
 
 ## 快速上手
 

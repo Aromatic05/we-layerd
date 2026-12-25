@@ -152,8 +152,9 @@ force_scene_audio_loop = false
 ```
 
 - `backend`：
-  - `auto`（默认）：在 Windows 上自动启用原生 Windows 后端，在 macOS 上自动启用原生 macOS 后端，在 GNOME 会话下启用 GNOME 扩展后端，在其他 Wayland 合成器下启用 `wlr-layer-shell`。
-  - `gnome` / `force_layer_shell`：Linux 下的显式强制选项。
+  - `auto`（默认）：在 Windows 上自动启用原生 Windows 后端，在 macOS 上自动启用原生 macOS 后端，在 GNOME 会话下启用 GNOME 扩展后端，在 KDE 会话且已安装并选中 `io.github.weLayerd.plasma` 壁纸插件时自动启用原生 Plasma 6 后端，在其他 Wayland 合成器下启用 `wlr-layer-shell`。
+  - `gnome` / `plasma` / `force_layer_shell`：Linux 下的显式强制选项。
+  - `[plasma].socket_path`（可选）：自定义 Plasma 桥接 Unix `SOCK_SEQPACKET` 套接字路径（默认 `$XDG_RUNTIME_DIR/we-layerd-plasma.sock` 或环境变量 `WE_LAYERD_PLASMA_SOCKET`）。
 - `workshop_path`：可选的自定义 Wallpaper Engine 创意工坊壁纸目录（用于覆盖自动 Steam 目录探测）。
 - `interactive`：将鼠标移动、点击与滚轮事件转发给交互式壁纸。
 - `input_mode`：`"direct"`（默认）或 `"background_proxy"`（用于 Niri 背景层输入代理）。
