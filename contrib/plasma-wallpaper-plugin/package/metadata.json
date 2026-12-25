@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "we-layerd contributors"
+            }
+        ],
+        "Category": "Graphics",
+        "Description": "Native KDE Plasma 6 wallpaper plugin powered by we-layerd (zero-copy DMA-BUF/SHM with full desktop icon and menu support)",
+        "Icon": "preferences-desktop-wallpaper",
+        "Id": "io.github.weLayerd.plasma",
+        "License": "GPL-2.0-or-later",
+        "Name": "we-layerd",
+        "Website": "https://github.com/Aromatic05/we-layerd"
+    },
+    "X-KDE-ParentApp": "org.kde.plasmashell"
+}
