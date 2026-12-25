@@ -23,7 +23,7 @@ use crate::{
             rename_playlist, set_default_duration_ms, set_entry_duration_ms, set_mode,
         },
         runtime_status::{NoticeLevel, RuntimeStatus},
-        ui_state::{AnimatedPreview, MainView, PendingConfirm, Sidebar},
+        ui_state::{AnimatedPreview, MainView, PendingConfirm, SettingsTab, Sidebar},
         workshop::{WorkshopDialog, WorkshopMessage},
     },
     platform::tray,
@@ -295,20 +295,12 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
             };
             app.show_settings = app.sidebar == Some(Sidebar::Settings);
             if app.show_settings {
-                let mut tasks = vec![
+                return Task::batch([
                     Task::done(Message::Workshop(crate::domain::workshop::WorkshopMessage::RefreshStatus)),
                     Task::perform(runtime::fetch_status(), Message::StatusLoaded),
                     Task::perform(async { autostart::status() }, Message::AutostartStatusLoaded),
-                ];
-                if !app.doctor_pending && app.layerd_available {
-                    app.doctor_pending = true;
-                    app.doctor_error = None;
-                    tasks.push(Task::perform(
-                        runtime::run_doctor(app.config_path.clone()),
-                        Message::DoctorLoaded,
-                    ));
-                }
-                return Task::batch(tasks);
+                    refresh_visible_diagnostics(app),
+                ]);
             }
             Task::none()
         }
@@ -1201,24 +1193,16 @@ pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::SettingsTabSelected(tab) => {
             app.settings_tab = tab;
-            Task::none()
+            refresh_visible_diagnostics(app)
         }
         Message::OpenDiagnostics => {
             app.sidebar = Some(Sidebar::Settings);
             app.show_settings = true;
             app.settings_tab = crate::domain::ui_state::SettingsTab::Diagnostics;
-            let mut tasks = vec![
+            Task::batch([
                 Task::perform(runtime::fetch_status(), Message::StatusLoaded),
-            ];
-            if !app.doctor_pending && app.layerd_available {
-                app.doctor_pending = true;
-                app.doctor_error = None;
-                tasks.push(Task::perform(
-                    runtime::run_doctor(app.config_path.clone()),
-                    Message::DoctorLoaded,
-                ));
-            }
-            Task::batch(tasks)
+                refresh_visible_diagnostics(app),
+            ])
         }
         Message::ConfirmRequested(action) => {
             app.pending_confirm = Some(action);
@@ -1391,6 +1375,15 @@ fn mute_commands() -> &'static std::sync::mpsc::Sender<bool> {
         });
         sender
     })
+}
+
+fn refresh_visible_diagnostics(app: &mut App) -> Task<Message> {
+    if app.settings_tab != SettingsTab::Diagnostics || app.doctor_pending || !app.layerd_available {
+        return Task::none();
+    }
+    app.doctor_pending = true;
+    app.doctor_error = None;
+    Task::perform(runtime::run_doctor(app.config_path.clone()), Message::DoctorLoaded)
 }
 
 fn exit_application(app: &mut App) -> Task<Message> {
