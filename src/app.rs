@@ -1254,17 +1254,14 @@ fn renderer_source_doctor_line(cfg: &Config, backend: BackendKind) -> String {
 }
 
 pub fn doctor(config_path: Option<&Path>, json: bool) -> Result<()> {
-    let (cfg, loaded_from) = load_doctor_config(config_path)?;
+    let (cfg, config_line) = load_doctor_config(config_path)?;
     let mut lines = Vec::new();
     let (options_json_present, options_json_len, options_json_valid) =
         cfg.renderer.options_json_diagnostics();
     let backend = resolve_backend(&cfg);
 
     lines.push(format!("OK backend = {}", backend_name(backend)));
-    match loaded_from {
-        Some(path) => lines.push(format!("OK config = {}", path.display())),
-        None => lines.push("WARN config = using built-in defaults".to_string()),
-    }
+    lines.push(config_line);
 
     #[cfg(target_os = "linux")]
     match connection::connect_to_env() {
@@ -1518,18 +1515,20 @@ fn find_in_path(program: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(program).is_file())
 }
 
-fn load_doctor_config(config_path: Option<&Path>) -> Result<(Config, Option<PathBuf>)> {
-    if let Some(path) = config_path {
-        return Config::load(Some(path)).map(|cfg| (cfg, Some(path.to_path_buf())));
+fn load_doctor_config(config_path: Option<&Path>) -> Result<(Config, String)> {
+    let Some(path) =
+        config_path.map(Path::to_path_buf).or_else(we_core::steam::default_config_path)
+    else {
+        return Ok((Config::default(), "WARN config = using built-in defaults".to_string()));
+    };
+    if !path.exists() {
+        return Ok((
+            Config::default(),
+            format!("WARN config = {} (not created yet, using built-in defaults)", path.display()),
+        ));
     }
 
-    if let Some(default_path) = we_core::steam::default_config_path() {
-        if default_path.is_file() {
-            return Config::load(Some(&default_path)).map(|cfg| (cfg, Some(default_path)));
-        }
-    }
-
-    Ok((Config::default(), None))
+    Ok((Config::load(Some(&path))?, format!("OK config = {}", path.display())))
 }
 
 #[cfg(target_os = "linux")]
@@ -1636,6 +1635,26 @@ mod tests {
     fn temp_config_path(label: &str) -> std::path::PathBuf {
         let suffix = SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_nanos();
         std::env::temp_dir().join(format!("we-layerd-{label}-{}-{suffix}.toml", std::process::id()))
+    }
+
+    #[test]
+    fn doctor_uses_built_in_defaults_until_the_config_is_created() {
+        let path = temp_config_path("doctor-missing-config");
+        let (cfg, line) = super::load_doctor_config(Some(&path)).unwrap();
+        assert_eq!(cfg.renderer.fps, Config::default().renderer.fps);
+        assert_eq!(
+            line,
+            format!("WARN config = {} (not created yet, using built-in defaults)", path.display())
+        );
+
+        fs::write(&path, "[renderer]\nfps = 42\n").unwrap();
+        let (cfg, line) = super::load_doctor_config(Some(&path)).unwrap();
+        assert_eq!(cfg.renderer.fps, 42);
+        assert_eq!(line, format!("OK config = {}", path.display()));
+
+        fs::write(&path, "not toml").unwrap();
+        assert!(super::load_doctor_config(Some(&path)).is_err());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

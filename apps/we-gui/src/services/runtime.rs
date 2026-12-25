@@ -405,13 +405,13 @@ pub async fn run_doctor(config_path: PathBuf) -> Result<Vec<DoctorEntry>, String
 }
 
 fn run_doctor_sync(config_path: &Path) -> Result<Vec<DoctorEntry>, String> {
-    let mut command = layerd_command().map_err(|error| error.to_string())?;
-    command.arg("doctor");
-    // On first run the config is not saved yet; doctor then checks the built-in defaults.
-    if config_path.is_file() {
-        command.arg("--config").arg(config_path);
-    }
-    let output = command.output().map_err(|error| error.to_string())?;
+    let output = layerd_command()
+        .map_err(|error| error.to_string())?
+        .arg("doctor")
+        .arg("--config")
+        .arg(config_path)
+        .output()
+        .map_err(|error| error.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let entries = parse_doctor_output(&stdout);
