@@ -27,6 +27,8 @@ Build-Depends:
  libxdo-dev,
  patchelf,
  pkg-config,
+ qt6-base-dev,
+ qt6-declarative-dev,
  rustc (>= 1.88),
  wayland-protocols
 Standards-Version: 4.7.2
@@ -44,7 +46,8 @@ Depends:
  gstreamer1.0-plugins-good,
  xdotool
 Suggests:
- gnome-shell
+ gnome-shell,
+ plasma-workspace
 Description: native Wallpaper Engine wallpaper daemon for Wayland
  we-layerd runs Wallpaper Engine wallpapers through a native renderer on
  Wayland. It supports layer-shell compositors and GNOME, DMA-BUF and SHM

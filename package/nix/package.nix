@@ -24,6 +24,7 @@
   lz4,
   mesa,
   pango,
+  qt6,
   vulkan-headers,
   vulkan-loader,
   wayland,
@@ -90,6 +91,34 @@ let
       grep -q "HANABI_HAS_CUDA_HEADER:INTERNAL=1" CMakeCache.txt
     '';
   };
+
+  plasmaPlugin = stdenv.mkDerivation {
+    pname = "we-layerd-plasma-plugin";
+    version = manifest.package.version;
+    src = ../../contrib/plasma-wallpaper-plugin;
+
+    nativeBuildInputs = [
+      cmake
+      pkg-config
+    ];
+
+    buildInputs = [
+      qt6.qtbase
+      qt6.qtdeclarative
+    ];
+
+    cmakeFlags = [
+      "-DCMAKE_BUILD_TYPE=Release"
+      "-DWE_PLASMA_BUILD_TESTS=OFF"
+    ];
+
+    dontWrapQtApps = true;
+
+    postInstall = ''
+      bash "$src/tests/check_public_abi.sh" \
+        "$out/share/plasma/wallpapers/io.github.weLayerd.plasma/contents/ui/plugin/libwe_plasma_plugin.so"
+    '';
+  };
 in
 rustPlatform.buildRustPackage {
   pname = "we-layerd";
@@ -148,6 +177,7 @@ rustPlatform.buildRustPackage {
   installPhase = ''
     mkdir -p $out/bin $out/lib $out/share/applications $out/share/icons/hicolor/scalable/apps
     mkdir -p $out/share/gnome-shell/extensions/we-layerd@aromatic $out/lib/systemd/user
+    mkdir -p $out/share/plasma/wallpapers/io.github.weLayerd.plasma
     cargoTarget=target/${stdenv.hostPlatform.rust.rustcTarget}/release
     install -Dm755 "$cargoTarget/we-layerd" $out/bin/we-layerd
     install -Dm755 "$cargoTarget/we-gui" $out/bin/we-gui
@@ -155,6 +185,8 @@ rustPlatform.buildRustPackage {
     cp -a ${renderer}/lib/. $out/lib/
     cp -a contrib/gnome-shell-extension/we-layerd@aromatic/. \
       $out/share/gnome-shell/extensions/we-layerd@aromatic/
+    cp -a ${plasmaPlugin}/share/plasma/wallpapers/io.github.weLayerd.plasma/. \
+      $out/share/plasma/wallpapers/io.github.weLayerd.plasma/
     install -Dm644 apps/we-gui/assets/we-gui.desktop $out/share/applications/we-gui.desktop
     install -Dm644 apps/we-gui/assets/we-gui-logo.svg \
       $out/share/icons/hicolor/scalable/apps/we-gui.svg

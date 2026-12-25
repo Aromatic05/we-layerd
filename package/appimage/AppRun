@@ -21,6 +21,21 @@ case "${1:-}" in
     printf '%s\n' 'Enable it after logging in again: gnome-extensions enable we-layerd@aromatic'
     exit 0
     ;;
+  --install-plasma-plugin)
+    plugin_source="${APPDIR}/usr/share/we-layerd/plasma-wallpaper-plugin/io.github.weLayerd.plasma"
+    plugin_root="${XDG_DATA_HOME:-${HOME}/.local/share}/plasma/wallpapers"
+    plugin_target="${plugin_root}/io.github.weLayerd.plasma"
+    if [ ! -d "${plugin_source}" ]; then
+      printf '%s\n' 'Bundled KDE Plasma 6 wallpaper plugin is missing.' >&2
+      exit 1
+    fi
+    mkdir -p "${plugin_root}"
+    rm -rf "${plugin_target}"
+    cp -a "${plugin_source}" "${plugin_target}"
+    printf 'Installed KDE Plasma 6 wallpaper plugin to %s\n' "${plugin_target}"
+    printf '%s\n' 'Select "we-layerd" in Desktop & Wallpaper settings and restart plasmashell if needed.'
+    exit 0
+    ;;
 esac
 
 registry_root="${XDG_CACHE_HOME:-${HOME}/.cache}/we-layerd"
