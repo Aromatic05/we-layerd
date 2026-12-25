@@ -652,7 +652,7 @@ QString WePlasmaSurfaceItem::statusText() const {
 }
 
 quint64 WePlasmaSurfaceItem::presentedFrames() const {
-    return m_presentedFrames;
+    return m_bridge->presentedFrames.load(std::memory_order_relaxed);
 }
 
 void WePlasmaSurfaceItem::reconnectNow() {
@@ -689,30 +689,14 @@ QString WePlasmaSurfaceItem::resolveEffectiveOutputName() const {
 void WePlasmaSurfaceItem::computeRenderExtent(uint32_t& outW,
                                               uint32_t& outH,
                                               uint32_t& outScaleMilli) const {
+    // Match QtWaylandClient::QWaylandEglWindow::ensureSize() (`qRound(size * dpr)`), so
+    // the wallpaper texture aligns 1:1 with plasmashell's backing framebuffer under
+    // fractional scaling (e.g. 1707x1067 @ 1.5x -> 2561x1601) without bilinear blur.
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    uint32_t renderW = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(width() * dpr)));
-    uint32_t renderH = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(height() * dpr)));
-
-    if (window() && window()->screen()) {
-        const QSize logicalScreen = window()->screen()->size();
-        const uint32_t screenPhysW =
-            std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(logicalScreen.width() * dpr)));
-        const uint32_t screenPhysH =
-            std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(logicalScreen.height() * dpr)));
-        if (std::abs(static_cast<int>(renderW) - static_cast<int>(screenPhysW)) <= 2) {
-            renderW = screenPhysW;
-        }
-        if (std::abs(static_cast<int>(renderH) - static_cast<int>(screenPhysH)) <= 2) {
-            renderH = screenPhysH;
-        }
-    }
-
-    // Snap off-by-1 odd rounding artifacts under fractional scaling (e.g. 1707x1067 @ 1.5x ->
-    // 2561x1601) back to even physical dimensions (2560x1600).
-    if (std::abs(dpr - std::round(dpr)) > 1e-3) {
-        if (renderW > 1 && (renderW & 1u) != 0) --renderW;
-        if (renderH > 1 && (renderH & 1u) != 0) --renderH;
-    }
+    const uint32_t renderW =
+        std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(width() * dpr)));
+    const uint32_t renderH =
+        std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(height() * dpr)));
 
     outW = renderW;
     outH = renderH;
@@ -918,6 +902,7 @@ void WePlasmaSurfaceItem::disconnectSocket(const QString& reason) {
     m_pointerFocused = false;
     m_lastSentWidth = 0;
     m_lastSentHeight = 0;
+    m_bridge->reportedDmabufState.store(-1, std::memory_order_relaxed);
     setConnected(false);
     setUsingDmaBuf(false);
     setStatusText(reason);
@@ -1285,6 +1270,18 @@ QSGNode* WePlasmaSurfaceItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeD
         }
     };
 
+    auto recordPresented = [this](uint64_t serial, bool usedDmabuf) {
+        m_bridge->presentedFrames.fetch_add(1, std::memory_order_relaxed);
+        const int nextState = usedDmabuf ? 1 : 0;
+        if (m_bridge->reportedDmabufState.exchange(nextState, std::memory_order_relaxed) !=
+            nextState) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, serial, usedDmabuf]() { onFramePresented(serial, usedDmabuf); },
+                Qt::QueuedConnection);
+        }
+    };
+
     if (hasDmabuf) {
         const uint64_t serial = dmabuf.meta.serial;
         const bool ok = node->applyDmabufFrame(dmabuf);
@@ -1292,20 +1289,14 @@ QSGNode* WePlasmaSurfaceItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeD
         // Ack directly from the render thread to avoid an extra GUI-thread QueuedConnection hop.
         sendAckImmediate(serial);
         if (ok) {
-            QMetaObject::invokeMethod(
-                this,
-                [this, serial]() { onFramePresented(serial, true); },
-                Qt::QueuedConnection);
+            recordPresented(serial, true);
         }
     } else if (hasShm) {
         const uint64_t serial = shm.serial;
         const bool ok = node->applyShmFrame(shm.image);
         sendAckImmediate(serial);
         if (ok) {
-            QMetaObject::invokeMethod(
-                this,
-                [this, serial]() { onFramePresented(serial, false); },
-                Qt::QueuedConnection);
+            recordPresented(serial, false);
         }
     }
 
@@ -1316,7 +1307,6 @@ QSGNode* WePlasmaSurfaceItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeD
 void WePlasmaSurfaceItem::onFramePresented(quint64 serial, bool usedDmabuf) {
     Q_UNUSED(serial);
     setUsingDmaBuf(usedDmabuf);
-    ++m_presentedFrames;
     Q_EMIT presentedFramesChanged();
 }
 

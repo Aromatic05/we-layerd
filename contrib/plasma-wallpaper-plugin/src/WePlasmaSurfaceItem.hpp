@@ -9,6 +9,7 @@
 #include <QString>
 #include <QTimer>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -123,6 +124,8 @@ private:
         bool supportsExternalOes { false };
         bool capsProbed { false };
         std::vector<WePlasmaDmabufFormatEntry> dmabufFormats;
+        std::atomic<uint64_t> presentedFrames { 0 };
+        std::atomic<int> reportedDmabufState { -1 };
     };
 
     QString m_outputName;
@@ -131,7 +134,6 @@ private:
     bool m_interactive { true };
     bool m_usingDmaBuf { false };
     QString m_statusText;
-    quint64 m_presentedFrames { 0 };
 
     int m_socketFd { -1 };
     std::unique_ptr<QSocketNotifier> m_notifier;
