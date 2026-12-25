@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     mem::size_of,
     os::fd::AsRawFd,
     sync::{
@@ -23,9 +23,9 @@ use crate::{
         plasma::protocol::{
             self, as_bytes, decode_client_message, encode_clear, encode_welcome, ClientMessage,
             HelloInfo, SeqPacketListener, SeqPacketStream, WireFrameDmabuf, WireFrameShm,
-            WireHeader, MAX_PLANES, MSG_FRAME_DMABUF, MSG_FRAME_SHM, POINTER_DOWN, POINTER_FOCUS,
-            POINTER_MOVE, POINTER_UP, POINTER_WHEEL, PROTOCOL_MAGIC, PROTOCOL_VERSION,
-            SHM_FORMAT_XRGB8888,
+            WireHeader, INVALID_BUFFER_ID, MAX_PLANES, MSG_FRAME_DMABUF, MSG_FRAME_SHM,
+            POINTER_DOWN, POINTER_FOCUS, POINTER_MOVE, POINTER_UP, POINTER_WHEEL, PROTOCOL_MAGIC,
+            PROTOCOL_VERSION, SHM_FORMAT_XRGB8888,
         },
         traits::BackendContext,
     },
@@ -406,8 +406,18 @@ fn run_client_worker(
     )?;
 
     let mut stats = FrameStats::default();
-    let mut in_flight_serial: Option<(u64, Instant)> = None;
+    const MAX_IN_FLIGHT: usize = 2;
+    let mut in_flight_serials: VecDeque<(u64, Instant)> = VecDeque::new();
     let mut last_status_push = Instant::now() - Duration::from_secs(1);
+    let effective_fps_for_cfg = |cfg: &Config| -> u32 {
+        cfg.renderer
+            .max_fps
+            .map(|m| cfg.renderer.fps.min(m).max(1))
+            .unwrap_or(cfg.renderer.fps.max(1))
+    };
+    let mut render_interval =
+        Duration::from_secs_f64(1.0 / f64::from(effective_fps_for_cfg(&state.cfg)));
+    let mut next_tick_at = Instant::now();
 
     let push_status = |state: &SessionState,
                        hello: &HelloInfo,
@@ -512,6 +522,8 @@ fn run_client_worker(
                         ) {
                             let _ = state.session.set_user_properties_json(&props);
                         }
+                        render_interval =
+                            Duration::from_secs_f64(1.0 / f64::from(effective_fps_for_cfg(&next)));
                         state.cfg = next;
                     }
                 }
@@ -532,7 +544,12 @@ fn run_client_worker(
                             )?,
                         );
                         prev.session.stop();
-                        in_flight_serial = None;
+                        in_flight_serials.clear();
+                        stats.in_flight_count = 0;
+                        render_interval = Duration::from_secs_f64(
+                            1.0 / f64::from(effective_fps_for_cfg(&state.cfg)),
+                        );
+                        next_tick_at = Instant::now();
                         let welcome = encode_welcome(
                             next.general.interactive,
                             state.prefer_dmabuf_effective,
@@ -570,7 +587,8 @@ fn run_client_worker(
                             ) {
                                 let prev = std::mem::replace(&mut state, rebuilt);
                                 prev.session.stop();
-                                in_flight_serial = None;
+                                in_flight_serials.clear();
+                                stats.in_flight_count = 0;
                             }
                         } else if size_changed && state.cfg.renderer.render_width.is_none() {
                             let _ = state
@@ -602,15 +620,19 @@ fn run_client_worker(
                             }
                             state.cached_dmabuf_mask = 0;
                             state.sent_dmabuf_buffers.clear();
-                            in_flight_serial = None;
+                            in_flight_serials.clear();
+                            stats.in_flight_count = 0;
                         }
                     }
                     Ok(ClientMessage::FrameAck { serial }) => {
-                        if in_flight_serial.is_some_and(|(pending, _)| pending == serial) {
-                            in_flight_serial = None;
+                        while in_flight_serials
+                            .front()
+                            .is_some_and(|(pending, _)| *pending <= serial)
+                        {
+                            in_flight_serials.pop_front();
                             stats.released_buffers += 1;
-                            stats.in_flight_count = 0;
                         }
+                        stats.in_flight_count = in_flight_serials.len();
                     }
                     Ok(ClientMessage::PointerEvent {
                         event_type,
@@ -688,22 +710,31 @@ fn run_client_worker(
             let _ = state.session.push_audio_samples(&integration.audio);
         }
 
-        // 4. Tick & present next frame when not backpressured.
+        // 4. Pace renderer ticks and present ready frames with 2-deep pipelining.
         if !state.paused {
-            let _ = state.session.tick();
-            let ack_timed_out = in_flight_serial
-                .is_some_and(|(_, sent_at)| sent_at.elapsed() >= Duration::from_millis(250));
-            if ack_timed_out {
-                in_flight_serial = None;
-                stats.in_flight_count = 0;
+            let now = Instant::now();
+            if now >= next_tick_at {
+                let _ = state.session.tick();
+                next_tick_at += render_interval;
+                if next_tick_at <= now {
+                    next_tick_at = now + render_interval;
+                }
             }
-            if in_flight_serial.is_none() {
+            while in_flight_serials
+                .front()
+                .is_some_and(|(_, sent_at)| sent_at.elapsed() >= Duration::from_millis(250))
+            {
+                in_flight_serials.pop_front();
+            }
+            stats.in_flight_count = in_flight_serials.len();
+
+            if in_flight_serials.len() < MAX_IN_FLIGHT {
                 match state.session.acquire_frame(state.cached_dmabuf_mask) {
                     Ok(Some(Frame::Dmabuf(dmabuf))) => {
                         stats.acquired += 1;
-                        let buffer_id = dmabuf.buffer_id.unwrap_or(0);
+                        let buffer_id = dmabuf.buffer_id.unwrap_or(INVALID_BUFFER_ID);
                         let already_cached = dmabuf.fds_omitted
-                            && buffer_id != 0
+                            && buffer_id != INVALID_BUFFER_ID
                             && state
                                 .sent_dmabuf_buffers
                                 .get(&buffer_id)
@@ -752,7 +783,10 @@ fn run_client_worker(
                         } else {
                             stats.wayland_buffers_created += 1;
                             let res = stream.send_packet(as_bytes(&wire), &raw_fds);
-                            if res.is_ok() && buffer_id != 0 && buffer_id < 32 {
+                            if res.is_ok()
+                                && buffer_id != INVALID_BUFFER_ID
+                                && buffer_id < u32::BITS
+                            {
                                 state.cached_dmabuf_mask |= 1u32 << buffer_id;
                                 state
                                     .sent_dmabuf_buffers
@@ -769,8 +803,8 @@ fn run_client_worker(
                         stats.last_present_backend = Some(PresentBackend::Dmabuf);
                         stats.last_frame_width = dmabuf.width;
                         stats.last_frame_height = dmabuf.height;
-                        stats.in_flight_count = 1;
-                        in_flight_serial = Some((dmabuf.serial, Instant::now()));
+                        in_flight_serials.push_back((dmabuf.serial, Instant::now()));
+                        stats.in_flight_count = in_flight_serials.len();
                     }
                     Ok(Some(Frame::Shm(shm))) => {
                         stats.acquired += 1;
@@ -801,8 +835,8 @@ fn run_client_worker(
                         stats.last_present_backend = Some(PresentBackend::Shm);
                         stats.last_frame_width = shm.width;
                         stats.last_frame_height = shm.height;
-                        stats.in_flight_count = 1;
-                        in_flight_serial = Some((shm.serial, Instant::now()));
+                        in_flight_serials.push_back((shm.serial, Instant::now()));
+                        stats.in_flight_count = in_flight_serials.len();
                     }
                     Ok(None) => {
                         stats.no_frame_polls += 1;
@@ -821,30 +855,27 @@ fn run_client_worker(
             last_status_push = Instant::now();
         }
 
-        // Wait briefly on client socket + renderer frame_ready_fd for low-latency wakeups.
+        // Wait on client socket + renderer frame_ready_fd (only when not backpressured).
+        // Do not manually read frame_ready_fd: acquire_frame drains it cleanly.
+        let frame_fd = state.session.frame_ready_fd().unwrap_or(-1);
+        let want_frame_wakeup = !state.paused && in_flight_serials.len() < MAX_IN_FLIGHT;
         let mut poll_fds = [
             libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             libc::pollfd {
-                fd: state.session.frame_ready_fd().unwrap_or(-1),
-                events: libc::POLLIN,
+                fd: frame_fd,
+                events: if want_frame_wakeup && frame_fd >= 0 { libc::POLLIN } else { 0 },
                 revents: 0,
             },
         ];
-        let nfds = if poll_fds[1].fd >= 0 { 2 } else { 1 };
-        let timeout_ms = if state.paused { 50 } else { 8 };
+        let nfds = if frame_fd >= 0 { 2 } else { 1 };
+        let timeout_ms = if state.paused {
+            50
+        } else {
+            let until_tick = next_tick_at.saturating_duration_since(Instant::now());
+            until_tick.as_millis().clamp(1, 50) as libc::c_int
+        };
         unsafe {
             libc::poll(poll_fds.as_mut_ptr(), nfds, timeout_ms);
-        }
-        // Drain eventfd counter if signalled so poll doesn't spin.
-        if nfds == 2 && (poll_fds[1].revents & libc::POLLIN) != 0 {
-            let mut counter = 0u64;
-            unsafe {
-                libc::read(
-                    poll_fds[1].fd,
-                    (&mut counter as *mut u64).cast::<libc::c_void>(),
-                    size_of::<u64>(),
-                );
-            }
         }
     }
 

@@ -13,6 +13,7 @@ pub(crate) const PROTOCOL_VERSION: u32 = 1;
 pub(crate) const MAX_PLANES: usize = 4;
 pub(crate) const MAX_OUTPUT_NAME: usize = 64;
 pub(crate) const MAX_DMABUF_FORMATS: usize = 128;
+pub(crate) const INVALID_BUFFER_ID: u32 = u32::MAX;
 
 pub(crate) const PLASMA_PLUGIN_ID: &str = "io.github.weLayerd.plasma";
 pub(crate) const PLASMA_SOCKET_ENV: &str = "WE_LAYERD_PLASMA_SOCKET";
