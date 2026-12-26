@@ -67,7 +67,6 @@ sudo pacman -Rns we-layerd-git
 sudo pacman -S --needed \
   rustup gcc cmake pkgconf git \
   wayland wayland-protocols libxkbcommon \
-  gtk3 xdotool \
   vulkan-headers vulkan-icd-loader mesa libglvnd libdrm libva \
   gstreamer gst-libav gst-plugins-base-libs gst-plugins-bad-libs gst-plugins-good \
   lz4 pango fontconfig freetype2 \
@@ -109,13 +108,12 @@ sudo dnf install \
   gcc-c++ cmake pkgconf-pkg-config git curl ca-certificates \
   rust cargo rpm-build rpmdevtools \
   wayland-devel wayland-protocols-devel libxkbcommon-devel \
-  gtk3-devel \
   lz4-devel pango-devel fontconfig-devel freetype-devel \
   vulkan-loader-devel vulkan-headers mesa-libGL-devel \
   libatomic libdrm-devel libva-devel \
   gstreamer1-devel gstreamer1-plugins-base-devel \
   gstreamer1-plugins-bad-free-devel \
-  cef cef-devel libxdo-devel xdotool patchelf
+  cef cef-devel patchelf
 ```
 
 在仓库根目录执行打包并安装：
@@ -162,12 +160,10 @@ sudo apt install \
   build-essential cmake pkg-config git curl ca-certificates \
   debhelper devscripts dpkg-dev fakeroot patchelf \
   libwayland-dev wayland-protocols libxkbcommon-dev \
-  libgtk-3-dev \
   liblz4-dev libpango1.0-dev libfontconfig1-dev libfreetype-dev \
   libvulkan-dev libgl-dev libdrm-dev libva-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-  libgstreamer-plugins-bad1.0-dev \
-  libxdo-dev xdotool
+  libgstreamer-plugins-bad1.0-dev
 ```
 
 - **Ubuntu 26.04 LTS**：执行 `sudo apt install rustc cargo`
@@ -249,7 +245,7 @@ nix develop
 
 ```bash
 sudo apt install \
-  file binutils patchelf xdotool \
+  file binutils patchelf \
   gstreamer1.0-tools gstreamer1.0-libav \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad

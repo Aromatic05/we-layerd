@@ -18,7 +18,7 @@ if [[ "${architecture}" != "x86_64" ]]; then
   exit 1
 fi
 
-for command in cargo cmake curl ffmpeg file find gcc grep gst-inspect-1.0 gst-launch-1.0 install patch patchelf readelf sha256sum strip tar xdotool; do
+for command in cargo cmake curl ffmpeg file find gcc grep gst-inspect-1.0 gst-launch-1.0 install patchelf readelf sha256sum strip tar; do
   if ! command -v "${command}" >/dev/null 2>&1; then
     printf 'Missing required command: %s\n' "${command}" >&2
     exit 1
@@ -35,14 +35,23 @@ chmod 0755 "${linuxdeploy}" "${appimage_runtime}"
 rm -rf "${out_dir}"
 mkdir -p "${work_dir}" "${vendor_dir}/cef" "${vendor_dir}/dxc" "${appdir}" "${tools_dir}"
 
-source_archive="$("${common_dir}/prepare-source.sh" "${work_dir}")"
-tar -xJf "${source_archive}" -C "${work_dir}"
 source_dir="${work_dir}/we-layerd-${version}"
-
-(
-  cd "${source_dir}"
-  patch -p1 < "${common_dir}/build-without-git-metadata.patch"
-)
+if [[ -n "${prebuilt_root}" ]]; then
+  mkdir -p "${source_dir}"
+  tar \
+    --exclude-vcs \
+    --exclude='./target' \
+    --exclude='./.deps' \
+    --exclude='./var' \
+    --exclude='./package/source-out' \
+    --exclude='./package/fedora/out' \
+    --exclude='./package/appimage/out' \
+    --exclude='./package/ubuntu/out' \
+    -C "${repo_root}" -cf - . | tar -C "${source_dir}" -xf -
+else
+  source_archive="$("${common_dir}/prepare-source.sh" "${work_dir}")"
+  tar -xJf "${source_archive}" -C "${work_dir}"
+fi
 
 tar -xjf "${WE_LAYERD_DOWNLOAD_CACHE}/${CEF_ARCHIVE}" \
   -C "${vendor_dir}/cef" --strip-components=1
@@ -82,7 +91,6 @@ fi
 install -Dm0755 "${binary_root}/we-layerd" "${appdir}/usr/bin/we-layerd"
 install -Dm0755 "${binary_root}/we-gui" "${appdir}/usr/bin/we-gui"
 install -Dm0755 "${binary_root}/we-workshop-helper" "${appdir}/usr/bin/we-workshop-helper"
-install -Dm0755 "$(command -v xdotool)" "${appdir}/usr/bin/xdotool"
 install -Dm0755 \
   "${native_root}/libwallpaper-engine-renderer.so" \
   "${appdir}/usr/lib/libwallpaper-engine-renderer.so"
@@ -106,10 +114,16 @@ cp -a "${source_dir}/contrib/gnome-shell-extension/we-layerd@aromatic" \
   "${appdir}/usr/share/we-layerd/gnome-shell-extension/"
 
 plasma_build_dir="${work_dir}/plasma-plugin-build"
-cmake -S "${source_dir}/contrib/plasma-wallpaper-plugin" \
-  -B "${plasma_build_dir}" \
-  -DCMAKE_BUILD_TYPE=Release \
+plasma_cmake_args=(
+  -S "${source_dir}/contrib/plasma-wallpaper-plugin"
+  -B "${plasma_build_dir}"
+  -DCMAKE_BUILD_TYPE=Release
   -DWE_PLASMA_BUILD_TESTS=OFF
+)
+if command -v ninja >/dev/null 2>&1; then
+  plasma_cmake_args=(-G Ninja "${plasma_cmake_args[@]}")
+fi
+cmake "${plasma_cmake_args[@]}"
 cmake --build "${plasma_build_dir}" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 plasma_staged="${plasma_build_dir}/staged/io.github.weLayerd.plasma"
 plasma_so="${plasma_staged}/contents/ui/plugin/libwe_plasma_plugin.so"

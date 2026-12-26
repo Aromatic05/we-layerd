@@ -148,7 +148,19 @@ fn install_plasma_plugin(workspace_root: &Path, target_dir: &Path, install_root:
         .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
-    let configure_status = Command::new("cmake")
+    let mut configure = Command::new("cmake");
+    if env::var_os("CMAKE_GENERATOR").is_none() && command_exists("ninja") {
+        let cache = build_dir.join("CMakeCache.txt");
+        if cache.exists()
+            && !fs::read_to_string(&cache)
+                .map(|c| c.lines().any(|l| l == "CMAKE_GENERATOR:INTERNAL=Ninja"))
+                .unwrap_or(false)
+        {
+            let _ = fs::remove_dir_all(&build_dir);
+        }
+        configure.arg("-G").arg("Ninja");
+    }
+    let configure_status = configure
         .arg("-S")
         .arg(&plugin_src)
         .arg("-B")
@@ -402,6 +414,13 @@ fn expand_tilde(raw: &str) -> PathBuf {
         }
     }
     PathBuf::from(raw)
+}
+
+fn command_exists(program: &str) -> bool {
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| dir.join(program).is_file())
 }
 
 fn run(command: &mut Command, description: &str) {

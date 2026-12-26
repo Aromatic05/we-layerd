@@ -1,6 +1,4 @@
-pub mod cache;
-pub mod client;
-pub mod protocol;
+pub use we_workshop_client::{cache, client, protocol};
 pub mod steam_api;
 #[cfg(feature = "standalone-backend")]
 pub mod standalone;

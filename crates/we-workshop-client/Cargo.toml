@@ -1,0 +1,11 @@
+[package]
+name = "we-workshop-client"
+version = "0.3.2"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+we-core = { path = "../we-core" }

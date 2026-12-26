@@ -1,5 +1,6 @@
 use std::sync::mpsc::{self, Receiver};
 
+#[cfg(not(target_os = "linux"))]
 use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, TrayIcon, TrayIconBuilder,
@@ -20,12 +21,20 @@ pub enum TrayAction {
 }
 
 pub struct TrayController {
+    #[cfg(target_os = "linux")]
+    handle: ksni::blocking::Handle<LinuxTray>,
+    #[cfg(not(target_os = "linux"))]
     _tray: Option<TrayIcon>,
     rx: Receiver<TrayAction>,
-    #[cfg(target_os = "linux")]
-    command_tx: mpsc::Sender<TrayCommand>,
     #[cfg(not(target_os = "linux"))]
     items: TrayItems,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for TrayController {
+    fn drop(&mut self) {
+        let _ = self.handle.shutdown();
+    }
 }
 
 impl TrayController {
@@ -44,7 +53,9 @@ impl TrayController {
     pub fn set_language(&mut self, language: Language) {
         #[cfg(target_os = "linux")]
         {
-            let _ = self.command_tx.send(TrayCommand::Language(language));
+            self.handle.update(|tray| {
+                tray.language = language;
+            });
         }
 
         #[cfg(not(target_os = "linux"))]
@@ -54,7 +65,9 @@ impl TrayController {
     pub fn set_mute_checked(&mut self, checked: bool) {
         #[cfg(target_os = "linux")]
         {
-            let _ = self.command_tx.send(TrayCommand::MuteChecked(checked));
+            self.handle.update(|tray| {
+                tray.mute_checked = checked;
+            });
         }
 
         #[cfg(not(target_os = "linux"))]
@@ -64,9 +77,11 @@ impl TrayController {
     pub fn set_playback_state(&mut self, running: bool, paused: bool, has_playlist: bool) {
         #[cfg(target_os = "linux")]
         {
-            let _ = self
-                .command_tx
-                .send(TrayCommand::PlaybackState { running, paused, has_playlist });
+            self.handle.update(|tray| {
+                tray.running = running;
+                tray.paused = paused;
+                tray.has_playlist = has_playlist;
+            });
         }
 
         #[cfg(not(target_os = "linux"))]
@@ -75,12 +90,159 @@ impl TrayController {
 }
 
 #[cfg(target_os = "linux")]
-enum TrayCommand {
-    Language(Language),
-    MuteChecked(bool),
-    PlaybackState { running: bool, paused: bool, has_playlist: bool },
+struct LinuxTray {
+    tx: mpsc::Sender<TrayAction>,
+    language: Language,
+    mute_checked: bool,
+    running: bool,
+    paused: bool,
+    has_playlist: bool,
+    icon_pixmap: Vec<ksni::Icon>,
 }
 
+#[cfg(target_os = "linux")]
+impl ksni::Tray for LinuxTray {
+    fn id(&self) -> String {
+        "we-layerd".into()
+    }
+
+    fn title(&self) -> String {
+        "WE Layerd".into()
+    }
+
+    fn category(&self) -> ksni::Category {
+        ksni::Category::ApplicationStatus
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon_pixmap.clone()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: "WE Layerd".into(),
+            ..Default::default()
+        }
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        let _ = self.tx.send(TrayAction::ShowWindow);
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
+
+        vec![
+            StandardItem {
+                label: self.language.text(Text::TrayShowWindow).into(),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayAction::ShowWindow);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: self.language.text(Text::TrayPlaySwitch).into(),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayAction::PlaySwitch);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: self.language.text(Text::TrayNextPlaylistItem).into(),
+                enabled: self.has_playlist,
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayAction::NextPlaylistItem);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: self.language.text(Text::TrayPause).into(),
+                enabled: self.running && !self.paused,
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayAction::Pause);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: self.language.text(Text::TrayResume).into(),
+                enabled: self.paused,
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayAction::Resume);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: self.language.text(Text::TrayStop).into(),
+                enabled: self.running || self.paused,
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayAction::Stop);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            CheckmarkItem {
+                label: self.language.text(Text::TrayMuteWallpapers).into(),
+                checked: self.mute_checked,
+                activate: Box::new(|tray: &mut Self| {
+                    tray.mute_checked = !tray.mute_checked;
+                    let _ = tray.tx.send(TrayAction::MuteToggled);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: self.language.text(Text::TrayQuit).into(),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.tx.send(TrayAction::Quit);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn new_linux(
+    language: Language,
+) -> Result<TrayController, Box<dyn std::error::Error + Send + Sync>> {
+    use ksni::blocking::TrayMethods;
+
+    let (tx, rx) = mpsc::channel::<TrayAction>();
+    let (mut rgba, size) = render_svg_rgba(APP_LOGO_SVG, 32)
+        .map(|pixels| (pixels, 32))
+        .unwrap_or_else(|_| (fallback_icon_rgba(), 16));
+    for px in rgba.chunks_exact_mut(4) {
+        // StatusNotifierItem expects ARGB32 in network byte order.
+        px.rotate_right(1);
+    }
+
+    let tray = LinuxTray {
+        tx,
+        language,
+        mute_checked: false,
+        running: false,
+        paused: false,
+        has_playlist: false,
+        icon_pixmap: vec![ksni::Icon {
+            width: size,
+            height: size,
+            data: rgba,
+        }],
+    };
+    let handle = tray.assume_sni_available(true).spawn()?;
+    Ok(TrayController { handle, rx })
+}
+
+#[cfg(not(target_os = "linux"))]
 struct TrayItems {
     show: MenuItem,
     play: MenuItem,
@@ -92,6 +254,7 @@ struct TrayItems {
     quit: MenuItem,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl TrayItems {
     fn new(language: Language) -> Self {
         Self {
@@ -136,112 +299,6 @@ impl TrayItems {
         self.resume.set_enabled(paused);
         self.stop.set_enabled(running || paused);
         self.next_playlist.set_enabled(has_playlist);
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn new_linux(
-    language: Language,
-) -> Result<TrayController, Box<dyn std::error::Error + Send + Sync>> {
-    let (tx, rx) = mpsc::channel::<TrayAction>();
-    let (command_tx, command_rx) = mpsc::channel::<TrayCommand>();
-    let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-    std::thread::spawn(move || {
-        if let Err(err) = gtk::init() {
-            let _ = init_tx.send(Err(format!("gtk::init failed: {err}")));
-            return;
-        }
-
-        let menu = Menu::new();
-        let items = TrayItems::new(language);
-
-        if let Err(err) = items.append_to(&menu) {
-            let _ = init_tx.send(Err(format!("tray menu build failed: {err}")));
-            return;
-        }
-
-        let show_id = items.show.id().0.clone();
-        let play_id = items.play.id().0.clone();
-        let next_playlist_id = items.next_playlist.id().0.clone();
-        let stop_id = items.stop.id().0.clone();
-        let pause_id = items.pause.id().0.clone();
-        let resume_id = items.resume.id().0.clone();
-        let mute_id = items.mute.id().0.clone();
-        let quit_id = items.quit.id().0.clone();
-        let tx_events = tx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let id = event.id.0;
-            let action = if id == show_id {
-                Some(TrayAction::ShowWindow)
-            } else if id == play_id {
-                Some(TrayAction::PlaySwitch)
-            } else if id == next_playlist_id {
-                Some(TrayAction::NextPlaylistItem)
-            } else if id == stop_id {
-                Some(TrayAction::Stop)
-            } else if id == pause_id {
-                Some(TrayAction::Pause)
-            } else if id == resume_id {
-                Some(TrayAction::Resume)
-            } else if id == mute_id {
-                Some(TrayAction::MuteToggled)
-            } else if id == quit_id {
-                Some(TrayAction::Quit)
-            } else {
-                None
-            };
-            if let Some(action) = action {
-                let _ = tx_events.send(action);
-            }
-        }));
-
-        let icon = match simple_icon() {
-            Ok(icon) => icon,
-            Err(err) => {
-                let _ = init_tx.send(Err(format!("tray icon render failed: {err}")));
-                return;
-            }
-        };
-        let _tray = match TrayIconBuilder::new()
-            .with_tooltip("WE Layerd")
-            .with_menu(Box::new(menu))
-            .with_icon(icon)
-            .build()
-        {
-            Ok(tray) => tray,
-            Err(err) => {
-                let _ = init_tx.send(Err(format!("tray icon creation failed: {err}")));
-                return;
-            }
-        };
-
-        let _ = init_tx.send(Ok(()));
-
-        gtk::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-            while let Ok(command) = command_rx.try_recv() {
-                match command {
-                    TrayCommand::Language(language) => items.set_language(language),
-                    TrayCommand::MuteChecked(checked) => {
-                        // Keep the menu's own toggle; only sync foreign changes.
-                        if items.mute.is_checked() != checked {
-                            items.mute.set_checked(checked);
-                        }
-                    }
-                    TrayCommand::PlaybackState { running, paused, has_playlist } => {
-                        items.set_playback_state(running, paused, has_playlist);
-                    }
-                }
-            }
-            gtk::glib::ControlFlow::Continue
-        });
-
-        gtk::main();
-    });
-
-    match init_rx.recv_timeout(std::time::Duration::from_secs(3)) {
-        Ok(Ok(())) => Ok(TrayController { _tray: None, rx, command_tx }),
-        Ok(Err(err)) => Err(err.into()),
-        Err(err) => Err(format!("tray initialization timed out: {err}").into()),
     }
 }
 
@@ -311,16 +368,7 @@ pub(crate) const APP_LOGO_SVG: &str = include_str!("../../assets/we-gui-logo.svg
 #[cfg(any(target_os = "macos", test))]
 const MACOS_TRAY_TEMPLATE_SVG: &str = include_str!("../../assets/we-gui-tray-template.svg");
 
-fn simple_icon() -> Result<Icon, Box<dyn std::error::Error + Send + Sync>> {
-    #[cfg(target_os = "macos")]
-    let rendered = icon_from_svg_source(MACOS_TRAY_TEMPLATE_SVG, 36);
-    #[cfg(not(target_os = "macos"))]
-    let rendered = icon_from_svg_source(APP_LOGO_SVG, 32);
-
-    if let Ok(icon) = rendered {
-        return Ok(icon);
-    }
-
+fn fallback_icon_rgba() -> Vec<u8> {
     let width = 16;
     let height = 16;
     let mut rgba = vec![0u8; width * height * 4];
@@ -341,9 +389,24 @@ fn simple_icon() -> Result<Icon, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
     }
-    Ok(Icon::from_rgba(rgba, width as u32, height as u32)?)
+    rgba
 }
 
+#[cfg(not(target_os = "linux"))]
+fn simple_icon() -> Result<Icon, Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(target_os = "macos")]
+    let rendered = icon_from_svg_source(MACOS_TRAY_TEMPLATE_SVG, 36);
+    #[cfg(not(target_os = "macos"))]
+    let rendered = icon_from_svg_source(APP_LOGO_SVG, 32);
+
+    if let Ok(icon) = rendered {
+        return Ok(icon);
+    }
+
+    Ok(Icon::from_rgba(fallback_icon_rgba(), 16, 16)?)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn icon_from_svg_source(
     svg: &str,
     size: u32,

@@ -9,6 +9,7 @@ members = [
     "crates/we-core",
     "crates/we-renderer-sys",
     "crates/we-renderer",
+    "crates/we-workshop-client",
     "crates/we-workshop",
     "apps/we-gui",
     "xtask",
@@ -79,5 +80,13 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
+lto = "thin"
+panic = "abort"
 strip = "symbols"

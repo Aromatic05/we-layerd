@@ -20,7 +20,6 @@ pkgs.mkShell {
     gst_all_1.gst-plugins-base
     gst_all_1.gst-plugins-bad
     gst_all_1.gst-plugins-good
-    gtk3
     libdrm
     libglvnd
     libva
@@ -33,7 +32,6 @@ pkgs.mkShell {
     vulkan-loader
     wayland
     wayland-protocols
-    xdotool
   ];
 
   CEF_ROOT = "${pkgs.cef-binary}";

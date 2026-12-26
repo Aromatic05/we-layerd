@@ -5,23 +5,36 @@ edition = "2021"
 license = "GPL-2.0-or-later"
 
 [dependencies]
-dark-light = "1.1"
 ctrlc = "3.4"
-iced = { version = "0.14", features = ["tokio", "image", "svg", "advanced"] }
-image_rs = { package = "image", version = "0.25", default-features = false, features = ["gif"] }
+iced = { version = "0.14", default-features = false, features = [
+    "wgpu",
+    "crisp",
+    "web-colors",
+    "tokio",
+    "image-without-codecs",
+    "svg",
+    "advanced",
+    "wayland",
+    "x11",
+] }
+image_rs = { package = "image", version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 html2text = "0.14"
-resvg = "0.42"
-rfd = "0.15"
+resvg = { version = "0.45", default-features = false }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["rt", "sync"] }
 toml = "0.8"
-tray-icon = "0.19"
 we-core = { path = "../../crates/we-core" }
-we-workshop = { path = "../../crates/we-workshop", default-features = false }
-qrcode = "0.15"
+we-workshop = { package = "we-workshop-client", path = "../../crates/we-workshop-client" }
+qrcode = { version = "0.15", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+ksni = { version = "0.3", default-features = false, features = ["tokio", "blocking"] }
+zbus = { version = "5.16", default-features = false, features = ["tokio", "blocking-api"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+dark-light = "1.1"
+tray-icon = "0.19"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

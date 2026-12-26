@@ -39,7 +39,9 @@ override_dh_auto_build:
 		PATH="$(DXC_ROOT)/bin:$$PATH" \
 		cargo build --frozen --offline --release -p we-layerd -p we-gui -p we-workshop; \
 	fi
-	cmake -S contrib/plasma-wallpaper-plugin -B $(CURDIR)/build-plasma \
+	plasma_gen=""; \
+	if command -v ninja >/dev/null 2>&1; then plasma_gen="-G Ninja"; fi; \
+	cmake $$plasma_gen -S contrib/plasma-wallpaper-plugin -B $(CURDIR)/build-plasma \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_INSTALL_PREFIX=/usr \
 		-DWE_PLASMA_BUILD_TESTS=OFF

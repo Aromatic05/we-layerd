@@ -13,12 +13,12 @@ permissions:
 env:
   RUST_TOOLCHAIN: "1.96.1"
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "3"
-  CARGO_BUILD_JOBS: "1"
+  CARGO_BUILD_JOBS: "3"
   CARGO_INCREMENTAL: "0"
-  CMAKE_BUILD_PARALLEL_LEVEL: "1"
+  CMAKE_BUILD_PARALLEL_LEVEL: "4"
   CMAKE_C_COMPILER_LAUNCHER: sccache
   CMAKE_CXX_COMPILER_LAUNCHER: sccache
-  MAKEFLAGS: "-j1"
+  MAKEFLAGS: "-j4"
   RUSTC_WRAPPER: sccache
   SCCACHE_GHA_ENABLED: "true"
 
@@ -115,16 +115,17 @@ jobs:
             devscripts dpkg-dev fakeroot file git libasound2-dev libdrm-dev \
             libfontconfig1-dev libfreetype-dev libgl-dev libpulse-dev \
             libgstreamer-plugins-bad1.0-dev libgstreamer-plugins-base1.0-dev \
-            libgstreamer1.0-dev libgtk-3-dev liblz4-dev libpango1.0-dev \
-            libva-dev libvulkan-dev libwayland-dev libxdo-dev \
-            libxkbcommon-dev patchelf pkg-config qt6-base-dev qt6-declarative-dev \
+            libgstreamer1.0-dev liblz4-dev libpango1.0-dev \
+            libva-dev libvulkan-dev libwayland-dev \
+            libxkbcommon-dev lld mold ninja-build patchelf pkg-config \
+            qt6-base-dev qt6-declarative-dev \
             tar wayland-protocols \
-            xdotool xz-utils zstd
+            xz-utils zstd
 
       - name: Check out source and submodules
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           submodules: recursive
 
       - name: Set up clean release build
@@ -172,7 +173,7 @@ jobs:
           set -euo pipefail
           timeout --signal=TERM --kill-after=30s 35m \
             cargo build --frozen --offline --release \
-              -p we-core -p we-renderer-sys -p we-renderer -p we-workshop -p we-gui -p xtask
+              -p we-core -p we-renderer-sys -p we-renderer -p we-workshop-client -p we-workshop -p we-gui -p xtask
 
       - name: Build native renderer
         shell: bash
@@ -250,16 +251,17 @@ jobs:
             devscripts dpkg-dev fakeroot file git libasound2-dev libdrm-dev \
             libfontconfig1-dev libfreetype-dev libgl-dev libpulse-dev \
             libgstreamer-plugins-bad1.0-dev libgstreamer-plugins-base1.0-dev \
-            libgstreamer1.0-dev libgtk-3-dev liblz4-dev libpango1.0-dev \
-            libva-dev libvulkan-dev libwayland-dev libxdo-dev \
-            libxkbcommon-dev patchelf pkg-config qt6-base-dev qt6-declarative-dev \
+            libgstreamer1.0-dev liblz4-dev libpango1.0-dev \
+            libva-dev libvulkan-dev libwayland-dev \
+            libxkbcommon-dev lld mold ninja-build patchelf pkg-config \
+            qt6-base-dev qt6-declarative-dev \
             tar wayland-protocols \
-            xdotool xz-utils zstd
+            xz-utils zstd
 
       - name: Check out source and submodules
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           submodules: recursive
 
       - name: Set up clean release build
@@ -307,7 +309,7 @@ jobs:
           set -euo pipefail
           timeout --signal=TERM --kill-after=30s 35m \
             cargo build --frozen --offline --release \
-              -p we-core -p we-renderer-sys -p we-renderer -p we-workshop -p we-gui -p xtask
+              -p we-core -p we-renderer-sys -p we-renderer -p we-workshop-client -p we-workshop -p we-gui -p xtask
 
       - name: Build native renderer
         shell: bash
@@ -388,12 +390,12 @@ jobs:
                 binutils bison build-essential bzip2 ca-certificates cmake curl \
                 ffmpeg file flex git libasound2-dev libavcodec-dev libavfilter-dev \
                 libavformat-dev libavutil-dev libdrm-dev libfontconfig1-dev \
-                libfreetype-dev libgl-dev libgtk-3-dev libgudev-1.0-dev \
+                libfreetype-dev libgl-dev libgudev-1.0-dev \
                 liblz4-dev libnss3 liborc-0.4-dev libpango1.0-dev libpulse-dev \
-                libva-dev libvulkan-dev libwayland-dev libxdo-dev \
-                libxkbcommon-dev libxkbcommon-x11-0 patchelf pkg-config python3-pip \
+                libva-dev libvulkan-dev libwayland-dev \
+                libxkbcommon-dev libxkbcommon-x11-0 lld patchelf pkg-config python3-pip \
                 qt6-base-dev qt6-declarative-dev tar \
-                wayland-protocols xdotool xz-utils zstd; then
+                wayland-protocols xz-utils zstd; then
               break
             fi
             if [[ "${attempt}" -eq 3 ]]; then
@@ -406,7 +408,7 @@ jobs:
       - name: Check out source and submodules
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           submodules: recursive
 
       - name: Set up clean release build
@@ -477,7 +479,7 @@ jobs:
           set -euo pipefail
           timeout --signal=TERM --kill-after=30s 35m \
             cargo build --frozen --offline --release \
-              -p we-core -p we-renderer-sys -p we-renderer -p we-workshop -p we-gui -p xtask
+              -p we-core -p we-renderer-sys -p we-renderer -p we-workshop-client -p we-workshop -p we-gui -p xtask
 
       - name: Build native renderer
         shell: bash
@@ -547,17 +549,16 @@ jobs:
       matrix:
         # Ship one RPM/SRPM per supported Fedora release. Packages are built
         # inside the matching container so the automatic ELF dependencies match
-        # that release: e.g. Fedora 45 bumped xdotool's SONAME from
-        # libxdo.so.3 to libxdo.so.4, which makes the fc44 build uninstallable
-        # on fc45 unless a separate fc45 package is published.
+        # that release's shared library SONAMEs.
         fedora:
           - "44"
           - "45"
     env:
       FEDORA_RELEASE: ${{ matrix.fedora }}
-      CARGO_BUILD_JOBS: "2"
-      CMAKE_BUILD_PARALLEL_LEVEL: "2"
-      MAKEFLAGS: "-j2"
+      CARGO_BUILD_JOBS: "3"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      MAKEFLAGS: "-j4"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - name: Install build dependencies
         shell: bash
@@ -568,9 +569,9 @@ jobs:
             desktop-file-utils findutils fontconfig-devel freetype-devel \
             gcc-c++ git grep gzip \
             gstreamer1-devel gstreamer1-plugins-bad-free-devel \
-            gstreamer1-plugins-base-devel gtk3-devel libatomic libdrm-devel \
-            libva-devel libxdo-devel libxkbcommon-devel lz4-devel \
-            mesa-libGL-devel pango-devel patchelf pkgconf-pkg-config \
+            gstreamer1-plugins-base-devel libatomic libdrm-devel \
+            libva-devel libxkbcommon-devel lz4-devel \
+            mesa-libGL-devel mold ninja-build pango-devel patchelf pkgconf-pkg-config \
             pulseaudio-libs-devel qt6-qtbase-devel qt6-qtdeclarative-devel \
             rpm-build rust tar vulkan-headers vulkan-loader-devel \
             wayland-devel wayland-protocols-devel xz
@@ -578,7 +579,7 @@ jobs:
       - name: Check out source and submodules
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
           submodules: recursive
 
@@ -1090,6 +1091,7 @@ jobs:
             crates/we-core/Cargo.toml \
             crates/we-renderer-sys/Cargo.toml \
             crates/we-renderer/Cargo.toml \
+            crates/we-workshop-client/Cargo.toml \
             crates/we-workshop/Cargo.toml \
             xtask/Cargo.toml \
             package/archlinux/PKGBUILD \

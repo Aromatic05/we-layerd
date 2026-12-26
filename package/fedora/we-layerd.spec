@@ -10,7 +10,6 @@ License:        GPL-2.0-or-later AND GPL-2.0-only
 URL:            https://github.com/Aromatic05/we-layerd
 Source0:        %{name}-%{version}.tar.xz
 Source1:        linux_dxc_2026_05_26.x86_64.tar.gz
-Patch0:         build-without-git-metadata.patch
 
 ExclusiveArch:  x86_64
 
@@ -26,7 +25,6 @@ BuildRequires:  git
 BuildRequires:  gstreamer1-devel
 BuildRequires:  gstreamer1-plugins-bad-free-devel
 BuildRequires:  gstreamer1-plugins-base-devel
-BuildRequires:  gtk3-devel
 BuildRequires:  libatomic
 BuildRequires:  libdrm-devel
 BuildRequires:  libva-devel
@@ -43,7 +41,6 @@ BuildRequires:  rust
 BuildRequires:  vulkan-headers
 BuildRequires:  vulkan-loader-devel
 BuildRequires:  wayland-devel
-BuildRequires:  libxdo-devel
 BuildRequires:  wayland-protocols-devel
 
 Requires:       cef
@@ -51,7 +48,6 @@ Requires:       gstreamer1-plugin-libav
 Requires:       gstreamer1-plugins-bad-free
 Requires:       gstreamer1-plugins-base
 Requires:       gstreamer1-plugins-good
-Requires:       xdotool
 Suggests:       gnome-shell
 Suggests:       plasma-workspace
 
@@ -62,7 +58,7 @@ presentation, interactive pointer input, video wallpapers, web wallpapers,
 and a companion GUI.
 
 %prep
-%autosetup -p1
+%autosetup
 mkdir -p .deps/dxc
 tar -xzf %{SOURCE1} -C .deps/dxc
 
@@ -76,7 +72,7 @@ cmake -S contrib/plasma-wallpaper-plugin -B build-plasma \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=%{_prefix} \
   -DWE_PLASMA_BUILD_TESTS=OFF
-cmake --build build-plasma --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
+cmake --build build-plasma --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 
 %install
 rm -rf %{buildroot}
@@ -95,7 +91,6 @@ install -Dm0755 target/we-renderer-upstream/install/lib/we-cef-helper \
 mkdir -p %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic
 cp -a contrib/gnome-shell-extension/we-layerd@aromatic/. \
   %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic/
-%{_datadir}/plasma/wallpapers/io.github.weLayerd.plasma/
 find %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic \
   -type d -exec chmod 0755 {} +
 find %{buildroot}%{_datadir}/gnome-shell/extensions/we-layerd@aromatic \

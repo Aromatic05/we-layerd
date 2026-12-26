@@ -100,38 +100,58 @@ fn main() {
     let build_root = target_dir.join("we-renderer-upstream/build");
     let install_root = target_dir.join("we-renderer-upstream/install");
     ensure_recursive_submodules(&upstream_root);
-    reset_cmake_cache_if_source_changed(&build_root, &upstream_root)
+
+    let use_ninja = env::var_os("CMAKE_GENERATOR").is_none() && command_exists("ninja");
+    let expected_generator = if use_ninja { Some("Ninja") } else { None };
+    reset_cmake_cache_if_stale(&build_root, &upstream_root, expected_generator)
         .expect("failed to reset stale cmake cache");
 
-    run(
-        Command::new("cmake")
-            .arg("-S")
-            .arg(&upstream_root)
-            .arg("-B")
-            .arg(&build_root)
-            .arg("-DCMAKE_BUILD_TYPE=Release")
-            .arg(format!("-DCMAKE_INSTALL_PREFIX={}", install_root.display()))
-            .arg("-DCMAKE_INSTALL_LIBDIR=lib")
-            .arg("-DBUILD_WEWEB=ON"),
-        "configure upstream wallpaper-engine-renderer",
-    );
+    let mut configure = Command::new("cmake");
+    if use_ninja {
+        configure.arg("-G").arg("Ninja");
+    }
+    configure
+        .arg("-S")
+        .arg(&upstream_root)
+        .arg("-B")
+        .arg(&build_root)
+        .arg("-DCMAKE_BUILD_TYPE=Release")
+        .arg(format!("-DCMAKE_INSTALL_PREFIX={}", install_root.display()))
+        .arg("-DCMAKE_INSTALL_LIBDIR=lib")
+        .arg("-DBUILD_WEWEB=ON")
+        .arg("-DBUILD_TESTING=OFF");
+    if let Some(launcher) = detect_compiler_launcher() {
+        if env::var_os("CMAKE_C_COMPILER_LAUNCHER").is_none() {
+            configure.arg(format!("-DCMAKE_C_COMPILER_LAUNCHER={launcher}"));
+        }
+        if env::var_os("CMAKE_CXX_COMPILER_LAUNCHER").is_none() {
+            configure.arg(format!("-DCMAKE_CXX_COMPILER_LAUNCHER={launcher}"));
+        }
+    }
+    if let Some(linker_flag) = detect_fast_linker_flag() {
+        configure.arg(format!("-DCMAKE_EXE_LINKER_FLAGS={linker_flag}"));
+        configure.arg(format!("-DCMAKE_SHARED_LINKER_FLAGS={linker_flag}"));
+    }
+    run(&mut configure, "configure upstream wallpaper-engine-renderer");
 
     ensure_cmake_cache_value(&build_root.join("CMakeCache.txt"), "BUILD_WEWEB:BOOL", "ON")
         .expect("failed to verify BUILD_WEWEB in CMakeCache.txt");
 
-    let parallel_jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL").unwrap_or_else(|_| "1".into());
-    for target in ["wallpaper-engine-renderer", "we-cef-helper"] {
-        run(
-            Command::new("cmake")
-                .arg("--build")
-                .arg(&build_root)
-                .arg("--target")
-                .arg(target)
-                .arg("--parallel")
-                .arg(&parallel_jobs),
-            &format!("build upstream target {target}"),
-        );
-    }
+    let parallel_jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(default_parallel_jobs);
+    run(
+        Command::new("cmake")
+            .arg("--build")
+            .arg(&build_root)
+            .arg("--target")
+            .arg("wallpaper-engine-renderer")
+            .arg("we-cef-helper")
+            .arg("--parallel")
+            .arg(&parallel_jobs),
+        "build upstream wallpaper-engine-renderer and we-cef-helper",
+    );
 
     run(
         Command::new("cmake").arg("--install").arg(&build_root),
@@ -200,9 +220,10 @@ fn run(command: &mut Command, description: &str) {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn reset_cmake_cache_if_source_changed(
+fn reset_cmake_cache_if_stale(
     build_root: &Path,
     upstream_root: &Path,
+    expected_generator: Option<&str>,
 ) -> std::io::Result<()> {
     let cache_path = build_root.join("CMakeCache.txt");
     if !cache_path.exists() {
@@ -216,14 +237,90 @@ fn reset_cmake_cache_if_source_changed(
         .find(|line| line.starts_with("CMAKE_HOME_DIRECTORY:INTERNAL="))
         .map(|line| line.ends_with(&expected))
         .unwrap_or(false);
-    if !has_expected_source {
+    let has_expected_generator = match expected_generator {
+        Some(gen_name) => cache
+            .lines()
+            .find_map(|line| line.strip_prefix("CMAKE_GENERATOR:INTERNAL="))
+            .map(|value| value == gen_name)
+            .unwrap_or(false),
+        None => true,
+    };
+    if !has_expected_source || !has_expected_generator {
         fs::remove_dir_all(build_root)?;
     }
     Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn default_parallel_jobs() -> String {
+    std::thread::available_parallelism()
+        .map(|count| count.get().to_string())
+        .unwrap_or_else(|_| "1".into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn command_exists(program: &str) -> bool {
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| {
+        let candidate = dir.join(program);
+        candidate.is_file()
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn detect_compiler_launcher() -> Option<&'static str> {
+    ["sccache", "ccache"].into_iter().find(|tool| command_exists(tool))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn detect_fast_linker_flag() -> Option<&'static str> {
+    let cxx = env::var("CXX").unwrap_or_else(|_| "c++".into());
+    let out_dir = env::var_os("OUT_DIR").map(PathBuf::from)?;
+    let probe_src = out_dir.join("we_linker_probe.cpp");
+    let probe_bin = out_dir.join("we_linker_probe");
+    if fs::write(&probe_src, "int main() { return 0; }\n").is_err() {
+        return None;
+    }
+    let candidates = [("mold", "-fuse-ld=mold"), ("ld.lld", "-fuse-ld=lld")];
+    let mut selected = None;
+    for (tool, flag) in candidates {
+        if !command_exists(tool) {
+            continue;
+        }
+        let ok = Command::new(&cxx)
+            .arg(&probe_src)
+            .arg(flag)
+            .arg("-o")
+            .arg(&probe_bin)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if ok {
+            selected = Some(flag);
+            break;
+        }
+    }
+    let _ = fs::remove_file(&probe_src);
+    let _ = fs::remove_file(&probe_bin);
+    selected
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn ensure_recursive_submodules(upstream_root: &Path) {
+    let required_files = [
+        upstream_root.join("third_party/Eigen/CMakeLists.txt"),
+        upstream_root.join("third_party/SPIRV-Reflect/CMakeLists.txt"),
+        upstream_root.join("third_party/glslang/CMakeLists.txt"),
+        upstream_root.join("third_party/quickjs/quickjs.c"),
+    ];
+    if required_files.iter().all(|path| path.is_file()) {
+        return;
+    }
+
     run(
         Command::new("git")
             .arg("-C")
@@ -234,6 +331,12 @@ fn ensure_recursive_submodules(upstream_root: &Path) {
             .arg("--recursive"),
         "initialize wallpaper-engine-renderer recursive submodules",
     );
+
+    for path in required_files {
+        if !path.is_file() {
+            panic!("missing initialized renderer dependency at {}", path.display());
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

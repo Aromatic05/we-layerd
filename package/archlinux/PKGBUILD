@@ -16,7 +16,6 @@ depends=(
   'gst-plugins-bad-libs'
   'gst-plugins-base-libs'
   'gst-plugins-good'
-  'gtk3'
   'libdrm'
   'libglvnd'
   'libva'
@@ -26,7 +25,6 @@ depends=(
   'pango'
   'vulkan-icd-loader'
   'wayland'
-  'xdotool'
 )
 optdepends=(
   'gst-plugin-va: VA-API hardware video decoding'

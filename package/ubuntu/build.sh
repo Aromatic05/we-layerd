@@ -47,19 +47,27 @@ source "${common_dir}/versions.env"
 rm -rf "${out_dir}"
 mkdir -p "${work_dir}" "${vendor_dir}/cef" "${vendor_dir}/dxc"
 
-source_archive="$("${common_dir}/prepare-source.sh" "${work_dir}")"
-orig_archive="${work_dir}/we-layerd_${version}.orig.tar.xz"
-cp -f "${source_archive}" "${orig_archive}"
-tar -xJf "${source_archive}" -C "${work_dir}"
 source_dir="${work_dir}/we-layerd-${version}"
+if [[ -n "${prebuilt_root}" ]]; then
+  mkdir -p "${source_dir}"
+  tar \
+    --exclude-vcs \
+    --exclude='./target' \
+    --exclude='./.deps' \
+    --exclude='./var' \
+    --exclude='./package/source-out' \
+    --exclude='./package/fedora/out' \
+    --exclude='./package/appimage/out' \
+    --exclude='./package/ubuntu/out' \
+    -C "${repo_root}" -cf - . | tar -C "${source_dir}" -xf -
+else
+  source_archive="$("${common_dir}/prepare-source.sh" "${work_dir}")"
+  orig_archive="${work_dir}/we-layerd_${version}.orig.tar.xz"
+  cp -f "${source_archive}" "${orig_archive}"
+  tar -xJf "${source_archive}" -C "${work_dir}"
+fi
 cp -a "${script_dir}/debian" "${source_dir}/debian"
 chmod 0755 "${source_dir}/debian/rules"
-mkdir -p "${source_dir}/debian/patches"
-cp -f "${common_dir}/build-without-git-metadata.patch" \
-  "${source_dir}/debian/patches/build-without-git-metadata.patch"
-printf '%s\n' \
-  build-without-git-metadata.patch \
-  > "${source_dir}/debian/patches/series"
 
 tar -xjf "${WE_LAYERD_DOWNLOAD_CACHE}/${CEF_ARCHIVE}" \
   -C "${vendor_dir}/cef" --strip-components=1

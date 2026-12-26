@@ -14,8 +14,6 @@
   fontconfig,
   freetype,
   gst_all_1,
-  gtk3,
-  libayatana-appindicator,
   libdrm,
   libglvnd,
   libva,
@@ -30,15 +28,12 @@
   wayland,
   wayland-scanner,
   wayland-protocols,
-  xdotool,
 }:
 let
   manifest = lib.importTOML ../../Cargo.toml;
   waylandRuntimeLibraryPath = lib.makeLibraryPath [ wayland ];
-  # iced's wgpu renderer dlopens libvulkan/libEGL at runtime; without them on
-  # LD_LIBRARY_PATH it silently falls back to tiny-skia/softbuffer CPU rendering.
+  # iced's wgpu renderer dlopens libvulkan/libEGL at runtime.
   guiRuntimeLibraryPath = lib.makeLibraryPath [
-    libayatana-appindicator
     libglvnd
     vulkan-loader
     wayland
@@ -63,7 +58,6 @@ let
       gst_all_1.gstreamer
       gst_all_1.gst-plugins-base
       gst_all_1.gst-plugins-bad
-      gtk3
       libdrm
       libglvnd
       libva
@@ -152,8 +146,6 @@ rustPlatform.buildRustPackage {
     gst_all_1.gst-plugins-base
     gst_all_1.gst-plugins-bad
     gst_all_1.gst-plugins-good
-    gtk3
-    libayatana-appindicator
     libdrm
     libglvnd
     libva
@@ -166,7 +158,6 @@ rustPlatform.buildRustPackage {
     vulkan-loader
     wayland
     wayland-protocols
-    xdotool
   ];
 
   preBuild = ''

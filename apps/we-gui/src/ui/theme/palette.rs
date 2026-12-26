@@ -232,56 +232,83 @@ pub fn current_theme() -> Theme {
 
 fn detect_appearance() -> Appearance {
     #[cfg(target_os = "linux")]
-    if let Some(appearance) = portal::read() {
-        return appearance;
+    {
+        portal::read().unwrap_or(Appearance { dark: true, accent: None })
     }
-    let dark = !matches!(dark_light::detect(), dark_light::Mode::Light);
-    Appearance { dark, accent: None }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dark = !matches!(dark_light::detect(), dark_light::Mode::Light);
+        Appearance { dark, accent: None }
+    }
 }
 
 #[cfg(target_os = "linux")]
 mod portal {
-    use gtk::gio;
-    use gtk::glib::Variant;
     use iced::Color;
+    use zbus::zvariant::{OwnedValue, Value};
 
     use super::Appearance;
 
     const NAMESPACE: &str = "org.freedesktop.appearance";
 
     pub(super) fn read() -> Option<Appearance> {
-        let connection = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok()?;
+        let connection = zbus::blocking::Connection::session().ok()?;
+        let proxy = zbus::blocking::Proxy::new(
+            &connection,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        )
+        .ok()?;
         // 1 = prefer dark, 2 = prefer light, 0 = no preference (GNOME: light).
-        let scheme = read_setting(&connection, "color-scheme")?.get::<u32>()?;
-        let accent = read_setting(&connection, "accent-color")
-            .and_then(|value| value.get::<(f64, f64, f64)>())
+        let scheme_value = read_setting(&proxy, "color-scheme")?;
+        let scheme = extract_u32(&scheme_value)?;
+        let accent = read_setting(&proxy, "accent-color")
+            .and_then(|value| extract_rgb(&value))
             .filter(|(r, g, b)| [r, g, b].iter().all(|c| (0.0..=1.0).contains(*c)))
             .map(|(r, g, b)| Color::from_rgb(r as f32, g as f32, b as f32));
         Some(Appearance { dark: scheme == 1, accent })
     }
 
-    fn read_setting(connection: &gio::DBusConnection, key: &str) -> Option<Variant> {
-        let call = |method: &str| {
-            connection
-                .call_sync(
-                    Some("org.freedesktop.portal.Desktop"),
-                    "/org/freedesktop/portal/desktop",
-                    "org.freedesktop.portal.Settings",
-                    method,
-                    Some(&(NAMESPACE, key).into()),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    500,
-                    None::<&gio::Cancellable>,
-                )
-                .ok()
-        };
-        // ReadOne returns (v); the deprecated Read returns (v) wrapping another v.
-        if let Some(reply) = call("ReadOne") {
-            return reply.child_value(0).as_variant();
+    fn read_setting(proxy: &zbus::blocking::Proxy<'_>, key: &str) -> Option<OwnedValue> {
+        proxy
+            .call::<_, _, OwnedValue>("ReadOne", &(NAMESPACE, key))
+            .or_else(|_| proxy.call::<_, _, OwnedValue>("Read", &(NAMESPACE, key)))
+            .ok()
+    }
+
+    fn extract_u32(value: &Value<'_>) -> Option<u32> {
+        match value {
+            Value::U32(v) => Some(*v),
+            Value::Value(inner) => extract_u32(inner),
+            _ => None,
         }
-        let outer = call("Read")?.child_value(0).as_variant()?;
-        Some(outer.as_variant().unwrap_or(outer))
+    }
+
+    fn extract_rgb(value: &Value<'_>) -> Option<(f64, f64, f64)> {
+        match value {
+            Value::Structure(structure) => {
+                let fields = structure.fields();
+                if fields.len() != 3 {
+                    return None;
+                }
+                let r = match &fields[0] {
+                    Value::F64(v) => *v,
+                    _ => return None,
+                };
+                let g = match &fields[1] {
+                    Value::F64(v) => *v,
+                    _ => return None,
+                };
+                let b = match &fields[2] {
+                    Value::F64(v) => *v,
+                    _ => return None,
+                };
+                Some((r, g, b))
+            }
+            Value::Value(inner) => extract_rgb(inner),
+            _ => None,
+        }
     }
 }
 

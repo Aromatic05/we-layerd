@@ -19,6 +19,8 @@ jobs:
   rust:
     name: Rust (clippy & test)
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -29,12 +31,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libfontconfig1-dev \
             libfreetype-dev \
-            libglib2.0-dev \
-            libgtk-3-dev \
             libpulse-dev \
             libwayland-dev \
-            libxdo-dev \
             libxkbcommon-dev \
+            mold \
             pkg-config
 
       - name: Install Rust toolchain
@@ -85,10 +85,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
-        run: cargo clippy --locked -p we-layerd -p we-gui -- -D clippy::correctness
-
-      - name: Build daemon and GUI
-        run: cargo build --locked -p we-layerd -p we-gui
+        run: cargo clippy --locked -p we-layerd -p we-gui -p we-workshop -- -D clippy::correctness
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
@@ -150,7 +147,7 @@ jobs:
         run: cargo build --locked --target ${{ matrix.target }} -p we-layerd -p we-gui -p we-workshop
 
       - name: Run workspace tests
-        run: cargo test --locked --target ${{ matrix.target }} -p we-core -p we-renderer-sys -p we-renderer -p we-workshop -p we-layerd -p we-gui
+        run: cargo test --locked --target ${{ matrix.target }} -p we-core -p we-renderer-sys -p we-renderer -p we-workshop-client -p we-workshop -p we-layerd -p we-gui
 
   gnome-extension:
     name: GNOME Shell extension tests
@@ -210,7 +207,21 @@ jobs:
           shellcheck -S error \
             package/common/*.sh \
             package/appimage/*.sh \
+            package/fedora/*.sh \
             package/macos/*.sh \
             package/ubuntu/*.sh \
             contrib/plasma-wallpaper-plugin/install.sh \
             contrib/plasma-wallpaper-plugin/tests/check_public_abi.sh
+
+      - name: Validate Fedora spec script sections
+        run: |
+          # Catch accidental bare file-list lines pasted into shell sections (%prep/%build/%install/%check).
+          awk '
+            /^%(prep|build|install|check)\b/ { in_script=1; next }
+            /^%[a-zA-Z]/ { in_script=0; next }
+            in_script && /^[[:space:]]*%\{_[a-zA-Z0-9_]+\}\/[^[:space:]]*[[:space:]]*$/ {
+              printf "Invalid bare path in spec script section at line %d: %s\n", NR, $0 > "/dev/stderr"
+              failed=1
+            }
+            END { exit failed }
+          ' package/fedora/we-layerd.spec

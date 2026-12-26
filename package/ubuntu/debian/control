@@ -16,7 +16,6 @@ Build-Depends:
  libgstreamer-plugins-bad1.0-dev,
  libgstreamer-plugins-base1.0-dev,
  libgstreamer1.0-dev,
- libgtk-3-dev,
  liblz4-dev,
  libpango1.0-dev,
  libpulse-dev,
@@ -24,7 +23,6 @@ Build-Depends:
  libvulkan-dev,
  libwayland-dev,
  libxkbcommon-dev,
- libxdo-dev,
  patchelf,
  pkg-config,
  qt6-base-dev,
@@ -43,8 +41,7 @@ Depends:
  gstreamer1.0-libav,
  gstreamer1.0-plugins-bad,
  gstreamer1.0-plugins-base,
- gstreamer1.0-plugins-good,
- xdotool
+ gstreamer1.0-plugins-good
 Suggests:
  gnome-shell,
  plasma-workspace

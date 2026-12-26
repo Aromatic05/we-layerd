@@ -46,7 +46,7 @@ tar \
 
 source_date_epoch="$(git -C "${repo_root}" log -1 --format=%ct 2>/dev/null || date +%s)"
 archive="${output_dir}/we-layerd-${version}.tar.xz"
-tar \
+XZ_OPT="${XZ_OPT:--T0}" tar \
   --sort=name \
   --mtime="@${source_date_epoch}" \
   --owner=0 --group=0 --numeric-owner \
