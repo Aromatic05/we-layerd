@@ -1199,7 +1199,7 @@ fn run_runtime_loop(cfg: &Config, inputs: RuntimeLoopInputs<'_>) -> Result<Runti
 fn resolve_renderer_assets_path(
     cfg: &mut Config,
     discover: impl FnOnce() -> Option<PathBuf>,
-    connected_outputs: impl FnOnce() -> Vec<String>,
+    connected_outputs: impl FnOnce() -> Option<Vec<String>>,
 ) -> Result<()> {
     if !cfg.renderer.assets_path.trim().is_empty() {
         return Ok(());
@@ -1218,28 +1218,51 @@ fn resolve_renderer_assets_path(
 
 /// A runtime switch can bring in the first scene, so check before saving or applying it.
 fn ensure_scene_assets(cfg: &mut Config) -> Result<()> {
-    if cfg.renderer.assets_path.trim().is_empty() && uses_scene_wallpaper(cfg, connected_outputs) {
-        resolve_renderer_assets_path(
-            cfg,
-            we_core::steam::discover_wallpaper_engine_path,
-            connected_outputs,
-        )?;
+    ensure_scene_assets_with(
+        cfg,
+        we_core::steam::discover_wallpaper_engine_path,
+        connected_outputs,
+    )
+}
+
+fn ensure_scene_assets_with(
+    cfg: &mut Config,
+    discover: impl FnOnce() -> Option<PathBuf>,
+    connected_outputs: impl FnOnce() -> Option<Vec<String>>,
+) -> Result<()> {
+    if !cfg.renderer.assets_path.trim().is_empty()
+        || !uses_scene_wallpaper(cfg, connected_outputs)
+    {
+        return Ok(());
     }
+    cfg.renderer.assets_path = discover()
+        .map(|path| path.join("assets").display().to_string())
+        .ok_or_else(|| {
+            anyhow!(
+                "renderer.assets_path is empty and Wallpaper Engine assets directory was not found; set assets_path in config"
+            )
+        })?;
     Ok(())
 }
 
-fn connected_outputs() -> Vec<String> {
-    outputs::list_output_names().unwrap_or_default()
+fn connected_outputs() -> Option<Vec<String>> {
+    outputs::list_output_names().ok().filter(|names| !names.is_empty())
 }
 
 /// Only scenes load Wallpaper Engine's shared assets; video and web wallpapers work without them.
-fn uses_scene_wallpaper(cfg: &Config, connected_outputs: impl FnOnce() -> Vec<String>) -> bool {
+fn uses_scene_wallpaper(
+    cfg: &Config,
+    connected_outputs: impl FnOnce() -> Option<Vec<String>>,
+) -> bool {
     let is_scene = |source: &str| {
         matches!(wallpaper_type_from_source(&expand_tilde(source)), Ok(WallpaperType::Scene))
     };
     let has_scene = |playlist: &Playlist| playlist.items.iter().any(|item| is_scene(&item.source));
     let playlist = |name: &String| cfg.playlists.definitions.get(name);
-    let is_bound = |binding: &OutputBinding| *binding != OutputBinding::default();
+    let is_bound = |binding: &OutputBinding| {
+        binding.source.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || binding.playlist.as_deref().is_some_and(|p| !p.trim().is_empty())
+    };
 
     let bound_scene = cfg.outputs.values().any(|binding| {
         binding.source.as_deref().is_some_and(is_scene)
@@ -1251,10 +1274,16 @@ fn uses_scene_wallpaper(cfg: &Config, connected_outputs: impl FnOnce() -> Vec<St
         _ => is_scene(&cfg.renderer.source),
     };
     // In independent mode, outputs with their own binding never show the global wallpaper.
+    // If connected outputs cannot be enumerated, conservatively assume the global wallpaper may show.
     let shows_global = || {
         cfg.general.multi_output_mode != MultiOutputMode::Independent
             || !cfg.outputs.values().any(is_bound)
-            || connected_outputs().iter().any(|name| !cfg.outputs.get(name).is_some_and(is_bound))
+            || match connected_outputs() {
+                Some(names) => {
+                    names.iter().any(|name| !cfg.outputs.get(name).is_some_and(is_bound))
+                }
+                None => true,
+            }
     };
 
     bound_scene || (global_scene && shows_global())
@@ -1262,7 +1291,7 @@ fn uses_scene_wallpaper(cfg: &Config, connected_outputs: impl FnOnce() -> Vec<St
 
 fn missing_assets_doctor_line(
     cfg: &Config,
-    connected_outputs: impl FnOnce() -> Vec<String>,
+    connected_outputs: impl FnOnce() -> Option<Vec<String>>,
 ) -> String {
     if uses_scene_wallpaper(cfg, connected_outputs) {
         "ERR renderer.assets_path = empty and auto-discovery failed".to_string()
@@ -2055,7 +2084,7 @@ user_properties = { enabled = false }
             we_core::config::OutputBinding::wallpaper("42", "/workshop/42"),
         );
 
-        resolve_renderer_assets_path(&mut cfg, || Some("/steam/wallpaper_engine".into()), Vec::new)
+        resolve_renderer_assets_path(&mut cfg, || Some("/steam/wallpaper_engine".into()), || None)
             .expect("resolve renderer assets path");
 
         let specs = crate::backend::layer_shell::orchestrator::build_output_specs(
@@ -2077,14 +2106,15 @@ user_properties = { enabled = false }
             fs::write(source.join("project.json"), format!(r#"{{"type":"{ty}"}}"#)).unwrap();
             source.display().to_string()
         };
-        let starts_on = |cfg: &Config, connected: &[&str]| {
-            let connected = || connected.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let starts_on = |cfg: &Config, connected: Option<&[&str]>| {
+            let connected =
+                || connected.map(|names| names.iter().map(|name| name.to_string()).collect());
             let starts = resolve_renderer_assets_path(&mut cfg.clone(), || None, connected).is_ok();
             let severity = if starts { "WARN" } else { "ERR" };
             assert!(super::missing_assets_doctor_line(cfg, connected).starts_with(severity));
             starts
         };
-        let starts = |cfg: &Config| starts_on(cfg, &["DP-1"]);
+        let starts = |cfg: &Config| starts_on(cfg, Some(&["DP-1"]));
 
         let mut cfg = Config::default();
         for (ty, expected) in [("scene", false), ("web", true), ("video", true)] {
@@ -2094,7 +2124,34 @@ user_properties = { enabled = false }
 
         cfg.renderer.source = wallpaper("scene");
         assert!(starts(&cfg), "old global scene, every output bound");
-        assert!(!starts_on(&cfg, &["DP-1", "HDMI-A-1"]), "global scene on an unbound output");
+        assert!(!starts_on(&cfg, Some(&["DP-1", "HDMI-A-1"])), "global scene on an unbound output");
+        assert!(
+            !starts_on(&cfg, None),
+            "unavailable output enumeration conservatively assumes global scene may show"
+        );
+
+        let mut id_only = cfg.clone();
+        id_only.outputs.insert(
+            "DP-1".into(),
+            OutputBinding { wallpaper_id: Some("42".into()), source: None, playlist: None },
+        );
+        assert!(
+            !starts(&id_only),
+            "binding without source or playlist does not override global scene"
+        );
+
+        let mut calls = 0usize;
+        let mut switch_cfg = cfg.clone();
+        let err = super::ensure_scene_assets_with(
+            &mut switch_cfg,
+            || None,
+            || {
+                calls += 1;
+                Some(vec!["DP-1".into(), "HDMI-A-1".into()])
+            },
+        );
+        assert!(err.is_err());
+        assert_eq!(calls, 1, "ensure_scene_assets should enumerate outputs once");
 
         for (name, ty) in [("Scenes", "scene"), ("Videos", "video")] {
             let item = PlaylistItem {
