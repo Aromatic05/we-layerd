@@ -32,6 +32,7 @@ pkgs.mkShell {
     vulkan-loader
     wayland
     wayland-protocols
+    zstd
   ];
 
   CEF_ROOT = "${pkgs.cef-binary}";

@@ -28,6 +28,7 @@
   wayland,
   wayland-scanner,
   wayland-protocols,
+  zstd,
 }:
 let
   manifest = lib.importTOML ../../Cargo.toml;
@@ -158,6 +159,7 @@ rustPlatform.buildRustPackage {
     vulkan-loader
     wayland
     wayland-protocols
+    zstd
   ];
 
   preBuild = ''
