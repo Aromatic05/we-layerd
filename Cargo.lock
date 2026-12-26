@@ -6689,7 +6689,7 @@ dependencies = [
 
 [[package]]
 name = "we-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -6700,7 +6700,7 @@ dependencies = [
 
 [[package]]
 name = "we-gui"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "ctrlc",
  "dark-light",
@@ -6725,7 +6725,7 @@ dependencies = [
 
 [[package]]
 name = "we-layerd"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "cc",
@@ -6754,7 +6754,7 @@ dependencies = [
 
 [[package]]
 name = "we-renderer"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libc",
  "serde",
@@ -6765,7 +6765,7 @@ dependencies = [
 
 [[package]]
 name = "we-renderer-sys"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "libloading 0.8.9",
  "thiserror 2.0.19",
@@ -6773,7 +6773,7 @@ dependencies = [
 
 [[package]]
 name = "we-workshop"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -6800,7 +6800,7 @@ dependencies = [
 
 [[package]]
 name = "we-workshop-client"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -7505,7 +7505,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.3.2"
+version = "0.3.3"
 
 [[package]]
 name = "yazi"

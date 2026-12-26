@@ -2,7 +2,7 @@
 %global __requires_exclude_from ^%{_datadir}/plasma/wallpapers/.*\\.so$
 
 Name:           we-layerd
-Version:        0.3.2
+Version:        0.3.3
 Release:        1%{?dist}
 Summary:        Native Wallpaper Engine wallpaper daemon for Wayland
 
@@ -151,6 +151,9 @@ contrib/plasma-wallpaper-plugin/tests/check_public_abi.sh \
 %license %{_licensedir}/%{name}/RENDERER-LICENSE
 
 %changelog
+* Sat Dec 26 2026 Aromatic05 <noreply@example.invalid> - 0.3.3-1
+- Prepare 0.3.3
+
 * Thu Dec 17 2026 Aromatic05 <noreply@example.invalid> - 0.3.2-1
 - Prepare 0.3.2
 
