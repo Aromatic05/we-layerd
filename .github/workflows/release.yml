@@ -112,13 +112,14 @@ jobs:
           apt-get -o Acquire::Retries=5 update
           apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             binutils build-essential bzip2 ca-certificates cmake curl debhelper \
-            devscripts dpkg-dev fakeroot file git libasound2-dev libdrm-dev \
+            devscripts dpkg-dev fakeroot file git libasound2-dev \
+            libatk-bridge2.0-dev libatk1.0-dev libatspi2.0-dev libdrm-dev \
             libfontconfig1-dev libfreetype-dev libgl-dev libpulse-dev \
             libgstreamer-plugins-bad1.0-dev libgstreamer-plugins-base1.0-dev \
             libgstreamer1.0-dev liblz4-dev libpango1.0-dev \
-            libva-dev libvulkan-dev libwayland-dev \
-            libxkbcommon-dev lld mold ninja-build patchelf pkg-config \
-            qt6-base-dev qt6-declarative-dev \
+            libva-dev libvulkan-dev libwayland-dev libxcomposite-dev \
+            libxdamage-dev libxkbcommon-dev libxrandr-dev lld mold ninja-build \
+            patchelf pkg-config qt6-base-dev qt6-declarative-dev \
             tar wayland-protocols \
             xz-utils zstd
 
@@ -248,13 +249,14 @@ jobs:
           apt-get -o Acquire::Retries=5 update
           apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             binutils build-essential bzip2 ca-certificates cmake curl debhelper \
-            devscripts dpkg-dev fakeroot file git libasound2-dev libdrm-dev \
+            devscripts dpkg-dev fakeroot file git libasound2-dev \
+            libatk-bridge2.0-dev libatk1.0-dev libatspi2.0-dev libdrm-dev \
             libfontconfig1-dev libfreetype-dev libgl-dev libpulse-dev \
             libgstreamer-plugins-bad1.0-dev libgstreamer-plugins-base1.0-dev \
             libgstreamer1.0-dev liblz4-dev libpango1.0-dev \
-            libva-dev libvulkan-dev libwayland-dev \
-            libxkbcommon-dev lld mold ninja-build patchelf pkg-config \
-            qt6-base-dev qt6-declarative-dev \
+            libva-dev libvulkan-dev libwayland-dev libxcomposite-dev \
+            libxdamage-dev libxkbcommon-dev libxrandr-dev lld mold ninja-build \
+            patchelf pkg-config qt6-base-dev qt6-declarative-dev \
             tar wayland-protocols \
             xz-utils zstd
 
@@ -388,13 +390,15 @@ jobs:
             if apt-get -o Acquire::Retries=5 update && \
               apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
                 binutils bison build-essential bzip2 ca-certificates cmake curl \
-                ffmpeg file flex git libasound2-dev libavcodec-dev libavfilter-dev \
+                ffmpeg file flex git libasound2-dev libatk-bridge2.0-dev \
+                libatk1.0-dev libatspi2.0-dev libavcodec-dev libavfilter-dev \
                 libavformat-dev libavutil-dev libdrm-dev libfontconfig1-dev \
                 libfreetype-dev libgl-dev libgudev-1.0-dev \
                 liblz4-dev libnss3 liborc-0.4-dev libpango1.0-dev libpulse-dev \
-                libva-dev libvulkan-dev libwayland-dev \
-                libxkbcommon-dev libxkbcommon-x11-0 lld patchelf pkg-config python3-pip \
-                qt6-base-dev qt6-declarative-dev tar \
+                libqt6opengl6-dev libva-dev libvulkan-dev libwayland-dev \
+                libxcomposite-dev libxdamage-dev libxkbcommon-dev \
+                libxkbcommon-x11-0 libxrandr-dev lld patchelf pkg-config \
+                python3-pip qt6-base-dev qt6-declarative-dev tar \
                 wayland-protocols xz-utils zstd; then
               break
             fi

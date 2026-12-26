@@ -62,6 +62,22 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=CoreMedia");
         println!("cargo:rustc-link-lib=framework=WebKit");
+        // Objective-C++ `@available` checks emit calls to `___isPlatformVersionAtLeast`,
+        // which lives in Clang's darwin runtime archive and may not be pulled in when
+        // rustc links with `-nodefaultlibs` under ThinLTO / `panic = "abort"`.
+        if let Ok(output) = std::process::Command::new("clang")
+            .arg("--print-resource-dir")
+            .output()
+        {
+            if output.status.success() {
+                let resource_dir = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                let darwin_lib = PathBuf::from(resource_dir).join("lib/darwin");
+                if darwin_lib.join("libclang_rt.osx.a").is_file() {
+                    println!("cargo:rustc-link-search=native={}", darwin_lib.display());
+                    println!("cargo:rustc-link-lib=static=clang_rt.osx");
+                }
+            }
+        }
         let install_prefix = configured_install_prefix();
         println!("cargo:rustc-env=WE_LAYERD_INSTALL_PREFIX={}", install_prefix.display());
         return;
