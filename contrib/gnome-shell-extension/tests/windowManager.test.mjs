@@ -42,13 +42,14 @@ class WindowStub {
     unminimize() { this.minimized = false; this.emit('notify::minimized'); }
     stick() { this.sticky = true; }
     lower() { ++this.lowerCount; }
+    get_layer() { return this.layer ?? 2; }
     hide_from_window_list() { this.hiddenFromWindowList = true; }
     show_in_window_list() { this.hiddenFromWindowList = false; ++this.restoreCount; }
     get_title() { return 'Renderer'; }
     get_pid() { return 123; }
 }
 
-async function harness(windows, matches, placement = null) {
+async function harness(windows, matches, placement = null, {hideFromActors = () => false} = {}) {
     let nextTimeout = 1;
     const timeouts = new Map();
     const GLib = {
@@ -62,11 +63,18 @@ async function harness(windows, matches, placement = null) {
         source_remove(id) { return timeouts.delete(id); },
     };
     const shellSignals = new WindowStub();
+    const display = new WindowStub();
+    display.list_all_windows = () => [...windows];
+    // `windows` doubles as the stacking order, bottom first.
+    display.sort_windows_by_stacking = list => windows.filter(window => list.includes(window));
     const context = vm.createContext({
         console: {log() {}},
         global: {
             window_manager: shellSignals,
-            get_window_actors: () => windows.map(window => ({get_meta_window: () => window})),
+            display,
+            get_window_actors: () => windows
+                .filter(window => !hideFromActors(window))
+                .map(window => ({get_meta_window: () => window})),
         },
     });
     const glib = new vm.SyntheticModule(['default'], function () {
@@ -83,6 +91,7 @@ async function harness(windows, matches, placement = null) {
     manager.enable();
     return {
         manager,
+        display,
         timeouts,
         flushLower() {
             const pending = [...timeouts.values()];
@@ -213,5 +222,56 @@ test('a raised renderer window is lowered synchronously, without waiting for a t
     wallpaper.emit('raised');
     assert.equal(wallpaper.lowerCount, before + 1);
     assert.equal(shell.timeouts.size, 0);
+    shell.manager.disable();
+});
+
+test('a renderer hidden from get_window_actors by another extension is still managed', async () => {
+    const wallpaper = new WindowStub();
+    // Desktop Icons NG replaces Shell.Global.get_window_actors and drops our
+    // "include managed windows" argument.
+    const shell = await harness([wallpaper], () => true, null, {hideFromActors: () => true});
+    assert.ok(wallpaper.managed);
+    shell.manager.disable();
+});
+
+function stackable(windows, window) {
+    window.lower = () => {
+        ++window.lowerCount;
+        windows.splice(windows.indexOf(window), 1);
+        const first = windows.findIndex(other => other.get_layer() >= window.get_layer());
+        windows.splice(first < 0 ? windows.length : first, 0, window);
+    };
+}
+
+test('the renderer goes back below desktop icons that were lowered after it', async () => {
+    const wallpaper = new WindowStub();
+    const icons = new WindowStub();
+    const windows = [wallpaper, icons];
+    stackable(windows, wallpaper);
+    const shell = await harness(windows, window => window === wallpaper);
+    shell.flushLower();
+
+    windows.reverse();
+    shell.display.emit('restacked');
+    assert.deepEqual(windows, [wallpaper, icons]);
+
+    const settled = wallpaper.lowerCount;
+    shell.display.emit('restacked');
+    assert.equal(wallpaper.lowerCount, settled, 'a renderer already at the bottom is left alone');
+    shell.manager.disable();
+    assert.equal(shell.display.signals.size, 0);
+});
+
+test('windows in a lower layer do not cause endless lowering', async () => {
+    const wallpaper = new WindowStub();
+    const keepBelow = new WindowStub();
+    keepBelow.layer = 1;
+    const windows = [keepBelow, wallpaper];
+    stackable(windows, wallpaper);
+    const shell = await harness(windows, window => window === wallpaper);
+    shell.flushLower();
+    const settled = wallpaper.lowerCount;
+    shell.display.emit('restacked');
+    assert.equal(wallpaper.lowerCount, settled);
     shell.manager.disable();
 });

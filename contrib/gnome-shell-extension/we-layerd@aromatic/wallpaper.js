@@ -180,9 +180,10 @@ export const LiveWallpaper = GObject.registerClass(
 
         _findRenderer() {
             const monitorIndex = this._backgroundActor.monitor;
-            for (const actor of global.get_window_actors(false)) {
-                const metaWindow = actor?.meta_window;
-                if (!metaWindow || !this._matchWindow(metaWindow))
+            // Not global.get_window_actors(), see WindowManager.refreshMatches().
+            for (const metaWindow of global.display.list_all_windows()) {
+                const actor = metaWindow.get_compositor_private();
+                if (!actor || !this._matchWindow(metaWindow))
                     continue;
                 // Match the window registered for this monitor's connector, not
                 // the monitor Mutter happens to report for its current position.
