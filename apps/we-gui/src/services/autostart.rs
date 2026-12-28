@@ -416,7 +416,7 @@ fn gui_executable() -> Result<PathBuf, String> {
 
 fn render_gui_unit(executable: &Path) -> String {
     format!(
-        "{MANAGED_UNIT_MARKER}\n[Unit]\nDescription=we-gui wallpaper picker (tray)\nPartOf=graphical-session.target\nAfter=graphical-session-pre.target\n\n[Service]\nType=simple\nKillMode=process\nExecStart={} --tray\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n",
+        "{MANAGED_UNIT_MARKER}\n[Unit]\nDescription=we-gui wallpaper picker (tray)\nPartOf=graphical-session.target\nAfter=graphical-session.target\n\n[Service]\nType=simple\nKillMode=process\nExecStart={} --tray\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n",
         unit_quote(executable),
     )
 }
@@ -522,7 +522,7 @@ fn render_unit(launcher: &Launcher, config_path: &Path) -> String {
         Launcher::AppImage(path) => format!("{} --cli", unit_quote(path)),
     };
     format!(
-        "{MANAGED_UNIT_MARKER}\n[Unit]\nDescription=we-layerd wallpaper daemon\nPartOf=graphical-session.target\nAfter=graphical-session-pre.target\nConditionPathExists={}\n\n[Service]\nType=simple\nExecStart={executable} run --config {}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n",
+        "{MANAGED_UNIT_MARKER}\n[Unit]\nDescription=we-layerd wallpaper daemon\nPartOf=graphical-session.target\nAfter=graphical-session.target\nConditionPathExists={}\n\n[Service]\nType=simple\nExecStart={executable} run --config {}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target\n",
         unit_quote(config_path),
         unit_quote(config_path),
     )
@@ -594,6 +594,7 @@ mod tests {
             "ExecStart=\"/home/test/My Wallpapers.AppImage\" --cli run --config \"/home/test/.config/we-layerd/config.toml\""
         ));
         assert!(unit.contains("PartOf=graphical-session.target"));
+        assert!(unit.contains("After=graphical-session.target"));
         assert!(unit.contains("WantedBy=graphical-session.target"));
     }
 
@@ -621,6 +622,7 @@ mod tests {
         assert!(unit.contains("KillMode=process"));
         assert!(!unit.contains("ConditionPathExists"));
         assert!(unit.contains("PartOf=graphical-session.target"));
+        assert!(unit.contains("After=graphical-session.target"));
         assert!(unit.contains("WantedBy=graphical-session.target"));
     }
 }

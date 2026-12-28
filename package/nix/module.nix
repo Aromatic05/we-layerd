@@ -34,7 +34,7 @@ in
       description = "we-layerd wallpaper daemon";
       wantedBy = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
-      after = [ "graphical-session-pre.target" ];
+      after = [ "graphical-session.target" ];
       unitConfig = {
         ConditionPathExists = "%h/.config/we-layerd/config.toml";
         "X-Managed-By" = "NixOS services.we-layerd.enable";
