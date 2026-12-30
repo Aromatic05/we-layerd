@@ -193,10 +193,17 @@ export class WindowManager {
 
     // Desktop icon windows also lower themselves to the bottom, e.g. when the
     // overview closes, which would leave them behind the wallpaper. Only compare
-    // windows in the same layer: lower() cannot move past a lower one.
+    // windows in the same layer and on the active workspace: lower() cannot move
+    // past any others, so trying would restack forever.
     _keepAtBottom() {
+        if (this._windows.size === 0)
+            return;
+
+        const workspace = global.workspace_manager.get_active_workspace();
+        const windows = global.display.list_all_windows()
+            .filter(window => window.located_on_workspace(workspace));
         const layersBelow = new Set();
-        for (const window of global.display.sort_windows_by_stacking(global.display.list_all_windows())) {
+        for (const window of global.display.sort_windows_by_stacking(windows)) {
             if (!this._windows.has(window))
                 layersBelow.add(window.get_layer());
             else if (layersBelow.has(window.get_layer()))

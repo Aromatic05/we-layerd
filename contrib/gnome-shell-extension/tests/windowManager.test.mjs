@@ -43,6 +43,7 @@ class WindowStub {
     stick() { this.sticky = true; }
     lower() { ++this.lowerCount; }
     get_layer() { return this.layer ?? 2; }
+    located_on_workspace(workspace) { return this.sticky || (this.workspace ?? 0) === workspace; }
     hide_from_window_list() { this.hiddenFromWindowList = true; }
     show_in_window_list() { this.hiddenFromWindowList = false; ++this.restoreCount; }
     get_title() { return 'Renderer'; }
@@ -72,6 +73,7 @@ async function harness(windows, matches, placement = null, {hideFromActors = () 
         global: {
             window_manager: shellSignals,
             display,
+            workspace_manager: {get_active_workspace: () => 0},
             get_window_actors: () => windows
                 .filter(window => !hideFromActors(window))
                 .map(window => ({get_meta_window: () => window})),
@@ -234,11 +236,13 @@ test('a renderer hidden from get_window_actors by another extension is still man
     shell.manager.disable();
 });
 
+// Mutter lowers a sticky window below the others on the active workspace only.
 function stackable(windows, window) {
     window.lower = () => {
         ++window.lowerCount;
         windows.splice(windows.indexOf(window), 1);
-        const first = windows.findIndex(other => other.get_layer() >= window.get_layer());
+        const first = windows.findIndex(other =>
+            other.located_on_workspace(0) && other.get_layer() >= window.get_layer());
         windows.splice(first < 0 ? windows.length : first, 0, window);
     };
 }
@@ -273,5 +277,28 @@ test('windows in a lower layer do not cause endless lowering', async () => {
     const settled = wallpaper.lowerCount;
     shell.display.emit('restacked');
     assert.equal(wallpaper.lowerCount, settled);
+    shell.manager.disable();
+});
+
+test('a window on another workspace does not make two renderers swap places forever', async () => {
+    const left = new WindowStub();
+    const right = new WindowStub();
+    const elsewhere = new WindowStub();
+    elsewhere.workspace = 1;
+    const icons = new WindowStub();
+    const windows = [elsewhere, icons, left, right];
+    stackable(windows, left);
+    stackable(windows, right);
+    const shell = await harness(windows, window => window === left || window === right);
+    shell.flushLower();
+
+    windows.splice(windows.indexOf(icons), 1);
+    windows.splice(1, 0, icons);
+    shell.display.emit('restacked');
+    assert.equal(windows.indexOf(icons), 3, 'both renderers are below the icons');
+
+    const settled = left.lowerCount + right.lowerCount;
+    shell.display.emit('restacked');
+    assert.equal(left.lowerCount + right.lowerCount, settled);
     shell.manager.disable();
 });
