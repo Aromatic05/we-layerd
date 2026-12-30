@@ -211,23 +211,23 @@ fn build_shared_output_specs(
 
     let primary_name = sorted_layouts[0].name.clone();
     let mut shared_config = base.clone();
-    if shared_config.renderer.source.trim().is_empty() {
-        if let Some(binding) = base
-            .outputs
-            .get(&primary_name)
-            .or_else(|| base.outputs.values().next())
-            .filter(|b| b.wallpaper_id.is_some() && b.source.is_some())
-        {
-            if let (Some(id), Some(source)) = (&binding.wallpaper_id, &binding.source) {
-                playlist::apply_selection_to_config(
-                    &mut shared_config,
-                    &PlaylistSelection {
-                        index: 0,
-                        wallpaper_id: id.clone(),
-                        source: source.clone(),
-                    },
-                )?;
-            }
+    if let Some(binding) = base
+        .outputs
+        .get(&primary_name)
+        .filter(|b| b.wallpaper_id.is_some() && b.source.is_some())
+        .or_else(|| {
+            base.outputs.values().find(|b| b.wallpaper_id.is_some() && b.source.is_some())
+        })
+    {
+        if let (Some(id), Some(source)) = (&binding.wallpaper_id, &binding.source) {
+            playlist::apply_selection_to_config(
+                &mut shared_config,
+                &PlaylistSelection {
+                    index: 0,
+                    wallpaper_id: id.clone(),
+                    source: source.clone(),
+                },
+            )?;
         }
     }
     if shared_config.renderer.source.trim().is_empty() {
@@ -948,10 +948,8 @@ fn spawn_worker(
                     Ok(config) => config.clone(),
                     Err(_) => break Err(anyhow::anyhow!("output desired config lock poisoned")),
                 };
-                let status_source = config.renderer.source.clone();
                 let status_playlist_runtime = worker_playlist_runtime.clone();
                 let mut sink = |mut snapshot: RuntimeStatusSnapshot| {
-                    snapshot.output_source = status_source.clone();
                     if let Ok(runtime) = status_playlist_runtime.lock() {
                         if let Some(runtime) = runtime.as_ref() {
                             snapshot.output_playlist_active =
@@ -1862,5 +1860,22 @@ mod tests {
             }
             ref other => panic!("unexpected follower role: {other:?}"),
         }
+
+        // Per-output bindings override a stale global renderer.source in shared modes,
+        // matching independent mode and GUI multi-output saves.
+        let mut bound_cfg = clone_cfg.clone();
+        bound_cfg.outputs.insert(
+            "DP-1".into(),
+            OutputBinding::wallpaper("wp-2", "/wallpapers/from-binding"),
+        );
+        bound_cfg.outputs.insert(
+            "HDMI-1".into(),
+            OutputBinding::wallpaper("wp-2", "/wallpapers/from-binding"),
+        );
+        let bound_specs = super::build_shared_output_specs(&bound_cfg, &layouts).unwrap();
+        assert_eq!(bound_specs["DP-1"].config.renderer.source, "/wallpapers/from-binding");
+        assert_eq!(bound_specs["HDMI-1"].config.renderer.source, "/wallpapers/from-binding");
+        assert_ne!(bound_specs["DP-1"].fingerprint, clone_specs["DP-1"].fingerprint);
+        assert_eq!(bound_specs["HDMI-1"].fingerprint, clone_specs["HDMI-1"].fingerprint);
     }
 }

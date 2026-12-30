@@ -167,6 +167,7 @@ impl Default for BufferBookkeeping {
 
 pub(crate) struct LayerShellState {
     pub(super) output_name: String,
+    pub(super) output_source: String,
     pub(super) objects: WaylandObjects,
     pub(super) output: OutputState,
     pub(super) presentation_geometry: PresentationGeometry,
@@ -330,7 +331,7 @@ impl LayerShellState {
     pub(super) fn snapshot(&self) -> RuntimeStatusSnapshot {
         RuntimeStatusSnapshot {
             output_name: self.output_name.clone(),
-            output_source: String::new(),
+            output_source: self.output_source.clone(),
             output_playlist_active: None,
             output_playlist_index: None,
             remove_output: false,
@@ -439,6 +440,7 @@ impl LayerShellState {
         let presentation_geometry = output.geometry;
         Self {
             output_name: String::new(),
+            output_source: String::new(),
             objects: WaylandObjects::default(),
             output,
             presentation_geometry,

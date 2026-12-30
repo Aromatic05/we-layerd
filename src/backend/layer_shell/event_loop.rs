@@ -492,6 +492,7 @@ pub(crate) fn run_output_with_shared(
     let tray_muted = host_integrations.manual_muted();
     let mut state = LayerShellState {
         output_name: target_output.to_string(),
+        output_source: cfg.renderer.source.clone(),
         objects: WaylandObjects::default(),
         output,
         presentation_geometry,
@@ -678,6 +679,10 @@ pub(crate) fn run_output_with_shared(
         rotation_degrees: cfg.renderer.rotation_degrees,
     })?;
     session.play()?;
+    if let Some(hub) = &shared_hub {
+        hub.begin_session(&state.output_source);
+    }
+    let mut synced_buffer_generation = state.buffers.generation;
     let renderer_frame_fd = session.frame_ready_fd()?;
     state.session = Some(session);
     let initial_fps_cap = apply_host_integrations(&mut state, &host_integrations);
@@ -986,6 +991,12 @@ pub(crate) fn run_output_with_shared(
         }
 
         if (poll_fds[1].revents & libc::POLLIN) != 0 && can_present_next_frame(&state) {
+            if let Some(hub) = shared_hub.as_ref() {
+                if state.buffers.generation != synced_buffer_generation {
+                    hub.begin_session(&state.output_source);
+                    synced_buffer_generation = state.buffers.generation;
+                }
+            }
             let local_reusable_mask = state.reusable_buffer_mask();
             let reusable_buffer_mask = match shared_hub.as_ref() {
                 Some(hub) => hub.effective_reusable_mask(local_reusable_mask),
@@ -1020,6 +1031,16 @@ pub(crate) fn run_output_with_shared(
         }
         status_sink(state.snapshot());
     }
+}
+
+fn take_follower_frame(state: &mut LayerShellState, receiver: &FollowerReceiver) -> Option<Frame> {
+    let (frame, new_source) = receiver.take_latest_frame()?;
+    if let Some(source) = new_source {
+        state.invalidate_reusable();
+        state.output_source = source;
+    }
+    note_frame_acquired(state, &frame);
+    Some(frame)
 }
 
 /// Lightweight Wayland presentation loop for a Clone or Span follower output.
@@ -1065,6 +1086,7 @@ pub(crate) fn run_follower_output(
 
     let mut state = LayerShellState {
         output_name: target_output.to_string(),
+        output_source: cfg.renderer.source.clone(),
         objects: WaylandObjects::default(),
         output,
         presentation_geometry,
@@ -1215,8 +1237,7 @@ pub(crate) fn run_follower_output(
         receiver.set_reusable_mask(state.reusable_buffer_mask());
 
         if can_present_next_frame(&state) {
-            if let Some(frame) = receiver.take_latest_frame() {
-                note_frame_acquired(&mut state, &frame);
+            if let Some(frame) = take_follower_frame(&mut state, &receiver) {
                 presenter::present_frame(&mut state, &qh, frame)
                     .context("failed to present shared follower frame")?;
                 status_sink(state.snapshot());
@@ -1278,8 +1299,7 @@ pub(crate) fn run_follower_output(
             }
         }
         if (poll_fds[1].revents & libc::POLLIN) != 0 && can_present_next_frame(&state) {
-            if let Some(frame) = receiver.take_latest_frame() {
-                note_frame_acquired(&mut state, &frame);
+            if let Some(frame) = take_follower_frame(&mut state, &receiver) {
                 presenter::present_frame(&mut state, &qh, frame)
                     .context("failed to present shared follower frame")?;
                 status_sink(state.snapshot());
@@ -1301,10 +1321,77 @@ mod tests {
 
     use super::{
         can_present_next_frame, frame_interval, poll_timeout, poll_wayland, renderer_poll_events,
-        LayerShellState,
+        take_follower_frame, LayerShellState, SharedFrameHub,
     };
-    use crate::config::ScaleMode;
-    use wayland_client::Connection;
+    use crate::{backend::layer_shell::state::WaylandBuffer, config::ScaleMode};
+    use wayland_client::{Connection, Proxy};
+    use we_renderer::{DmabufFrame, DmabufPlane, Frame};
+
+    #[test]
+    fn follower_only_reuses_dmabuf_ids_within_one_renderer_session() {
+        let (client, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let buffer = |id, generation| WaylandBuffer {
+            buffer: Proxy::inert(connection.backend().downgrade()),
+            released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            pending_fds: vec![],
+            dmabuf_key: None,
+            buffer_id: Some(id),
+            generation,
+        };
+        let frame = || Frame::Dmabuf(DmabufFrame {
+            width: 1280,
+            height: 720,
+            drm_fourcc: u32::from_le_bytes(*b"XR24"),
+            drm_modifier: 0,
+            flags: 0,
+            serial: 1,
+            pts_ns: 0,
+            buffer_id: Some(0),
+            fds_omitted: false,
+            planes: vec![DmabufPlane {
+                fd: UnixStream::pair().unwrap().0.into(),
+                offset: 0,
+                stride: 1280 * 4,
+            }],
+        });
+        let mut state = LayerShellState::test_default(ScaleMode::Fit);
+        let hub = SharedFrameHub::default();
+        let follower = hub.register_follower("DP-2").unwrap();
+        hub.begin_session("first");
+        hub.publish(&frame());
+        take_follower_frame(&mut state, &follower).unwrap();
+        let generation = state.buffers.generation;
+        state.buffers.reusable.push(buffer(0, generation));
+        state.buffers.in_flight.push(buffer(1, generation));
+        follower.set_reusable_mask(state.reusable_buffer_mask());
+        assert_eq!(hub.effective_reusable_mask(0b11), 0b01);
+        hub.publish(&frame());
+
+        hub.begin_session("second");
+        assert!(take_follower_frame(&mut state, &follower).is_none());
+        assert_eq!(state.snapshot().output_source, "first");
+        assert_eq!(hub.effective_reusable_mask(0b11), 0);
+        let next = frame();
+        hub.publish(&next);
+        follower.set_reusable_mask(state.reusable_buffer_mask());
+        assert_eq!(hub.effective_reusable_mask(0b11), 0);
+        hub.publish(&next);
+        take_follower_frame(&mut state, &follower).unwrap();
+        assert_eq!(state.snapshot().output_source, "second");
+        state.collect_released_buffers();
+        assert_eq!(state.reusable_buffer_mask(), 0);
+
+        state.buffers.reusable.push(buffer(0, state.buffers.generation));
+        hub.publish(&next);
+        take_follower_frame(&mut state, &follower).unwrap();
+        assert_eq!(state.reusable_buffer_mask(), 1);
+
+        hub.begin_session("second");
+        hub.publish(&frame());
+        take_follower_frame(&mut state, &follower).unwrap();
+        assert_eq!(state.reusable_buffer_mask(), 0);
+    }
 
     #[test]
     fn disconnected_wayland_poll_fails() {

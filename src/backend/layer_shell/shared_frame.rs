@@ -9,12 +9,14 @@ use we_renderer::{DmabufFrame, DmabufPlane, Frame, InputEvent, ShmFrame};
 
 struct FollowerSlot {
     latest_frame: Option<Frame>,
+    needs_reset: bool,
     reusable_mask: u32,
     wakeup_fd: OwnedFd,
 }
 
 #[derive(Default)]
 struct SharedFrameInner {
+    source: String,
     followers: BTreeMap<String, FollowerSlot>,
     forwarded_input: Vec<InputEvent>,
 }
@@ -34,6 +36,17 @@ pub(crate) struct FollowerReceiver {
 }
 
 impl SharedFrameHub {
+    /// Buffer IDs are local to a renderer session, even when its source is unchanged.
+    pub(crate) fn begin_session(&self, source: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        source.clone_into(&mut inner.source);
+        for slot in inner.followers.values_mut() {
+            slot.latest_frame = None;
+            slot.needs_reset = true;
+            slot.reusable_mask = 0;
+        }
+    }
+
     pub(crate) fn register_follower(
         &self,
         output_name: impl Into<String>,
@@ -50,7 +63,12 @@ impl SharedFrameHub {
         let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.followers.insert(
             output_name.clone(),
-            FollowerSlot { latest_frame: None, reusable_mask: 0, wakeup_fd: writer_fd },
+            FollowerSlot {
+                latest_frame: None,
+                needs_reset: true,
+                reusable_mask: 0,
+                wakeup_fd: writer_fd,
+            },
         );
         Ok(FollowerReceiver { output_name, hub: self.clone(), wakeup_fd: reader_fd })
     }
@@ -98,11 +116,14 @@ impl FollowerReceiver {
     pub(crate) fn set_reusable_mask(&self, mask: u32) {
         let mut inner = self.hub.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(slot) = inner.followers.get_mut(&self.output_name) {
-            slot.reusable_mask = mask;
+            // Until the first new frame is taken, the follower still owns the old cache.
+            if !slot.needs_reset {
+                slot.reusable_mask = mask;
+            }
         }
     }
 
-    pub(crate) fn take_latest_frame(&self) -> Option<Frame> {
+    pub(crate) fn take_latest_frame(&self) -> Option<(Frame, Option<String>)> {
         let mut drained: u64 = 0;
         let _ = unsafe {
             libc::read(
@@ -112,7 +133,10 @@ impl FollowerReceiver {
             )
         };
         let mut inner = self.hub.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.followers.get_mut(&self.output_name).and_then(|slot| slot.latest_frame.take())
+        let slot = inner.followers.get_mut(&self.output_name)?;
+        let frame = slot.latest_frame.take()?;
+        let new_source = std::mem::take(&mut slot.needs_reset).then(|| inner.source.clone());
+        Some((frame, new_source))
     }
 
     pub(crate) fn push_input(&self, events: impl IntoIterator<Item = InputEvent>) {
@@ -187,24 +211,26 @@ mod tests {
     #[test]
     fn shared_frame_hub_intersects_reusable_masks_and_delivers_latest_frame() {
         let hub = SharedFrameHub::default();
+        hub.begin_session("first");
         assert_eq!(hub.effective_reusable_mask(0b111), 0b111);
 
         let follower_a = hub.register_follower("HDMI-1").expect("register follower A");
         let follower_b = hub.register_follower("DP-2").expect("register follower B");
         assert_eq!(hub.effective_reusable_mask(0b111), 0);
 
-        follower_a.set_reusable_mask(0b101);
-        follower_b.set_reusable_mask(0b110);
-        assert_eq!(hub.effective_reusable_mask(0b111), 0b100);
-
         hub.publish(&test_shm_frame(1));
         hub.publish(&test_shm_frame(2));
-        let delivered = follower_a.take_latest_frame().expect("latest frame");
+        let (delivered, source) = follower_a.take_latest_frame().expect("latest frame");
+        assert_eq!(source.as_deref(), Some("first"));
         match delivered {
             Frame::Shm(shm) => assert_eq!(shm.serial, 2),
             Frame::Dmabuf(_) => panic!("expected SHM frame"),
         }
         assert!(follower_a.take_latest_frame().is_none());
+        follower_b.take_latest_frame().expect("latest frame");
+        follower_a.set_reusable_mask(0b101);
+        follower_b.set_reusable_mask(0b110);
+        assert_eq!(hub.effective_reusable_mask(0b111), 0b100);
 
         drop(follower_b);
         assert_eq!(hub.effective_reusable_mask(0b111), 0b101);
