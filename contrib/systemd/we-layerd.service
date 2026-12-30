@@ -1,7 +1,7 @@
 [Unit]
 Description=we-layerd wallpaper daemon
 PartOf=graphical-session.target
-After=graphical-session-pre.target
+After=graphical-session.target
 ConditionPathExists=%h/.config/we-layerd/config.toml
 
 [Service]
