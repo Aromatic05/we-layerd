@@ -38,6 +38,7 @@ let
     libglvnd
     vulkan-loader
     wayland
+    libxkbcommon
   ];
 
   renderer = stdenv.mkDerivation {
