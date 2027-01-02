@@ -162,6 +162,7 @@ export class WindowManager {
         this._placementFor = placementFor;
         this._windows = new Set();
         this._mapId = 0;
+        this._restackedId = 0;
     }
 
     enable() {
@@ -169,9 +170,9 @@ export class WindowManager {
         this._mapId = global.window_manager.connect_after('map', (_wm, actor) => {
             this._tryAddWindow(actor?.get_meta_window?.());
         });
+        this._restackedId = global.display.connect('restacked', () => this._keepAtBottom());
 
-        for (const actor of global.get_window_actors(false))
-            this._tryAddWindow(actor.get_meta_window());
+        this.refreshMatches();
     }
 
     disable() {
@@ -184,11 +185,37 @@ export class WindowManager {
             global.window_manager.disconnect(this._mapId);
             this._mapId = 0;
         }
+        if (this._restackedId) {
+            global.display.disconnect(this._restackedId);
+            this._restackedId = 0;
+        }
+    }
+
+    // Desktop icon windows also lower themselves to the bottom, e.g. when the
+    // overview closes, which would leave them behind the wallpaper. Only compare
+    // windows in the same layer and on the active workspace: lower() cannot move
+    // past any others, so trying would restack forever.
+    _keepAtBottom() {
+        if (this._windows.size === 0)
+            return;
+
+        const workspace = global.workspace_manager.get_active_workspace();
+        const windows = global.display.list_all_windows()
+            .filter(window => window.located_on_workspace(workspace));
+        const layersBelow = new Set();
+        for (const window of global.display.sort_windows_by_stacking(windows)) {
+            if (!this._windows.has(window))
+                layersBelow.add(window.get_layer());
+            else if (layersBelow.has(window.get_layer()))
+                window.lower();
+        }
     }
 
     refreshMatches() {
-        for (const actor of global.get_window_actors(false))
-            this._tryAddWindow(actor.get_meta_window());
+        // Not global.get_window_actors(): Desktop Icons NG before its GTK 4 port
+        // replaces it and drops our "include renderer windows" argument.
+        for (const window of global.display.list_all_windows())
+            this._tryAddWindow(window);
 
         for (const window of [...this._windows]) {
             if (!this._matchWindow(window)) {
